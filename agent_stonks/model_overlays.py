@@ -115,6 +115,7 @@ never an exception and never a fabricated line.
 from __future__ import annotations
 
 import importlib
+import logging
 from dataclasses import astuple, dataclass, replace
 from datetime import datetime, timedelta, timezone
 
@@ -125,7 +126,10 @@ from . import (
     apple_models, clock, event_days, intraday_vol_model, market_hours,
     momentum_regime, profile_model,
 )
+from .background import BackgroundJobs
 from .config import MODEL_OVERLAY_COLORS
+
+logger = logging.getLogger(__name__)
 
 
 # --- the catalogue ----------------------------------------------------------
@@ -2045,7 +2049,79 @@ def live_overlays(
     wanted = [k for k in (overlay_keys or []) if k in OVERLAYS]
     if not wanted or not bars:
         return {"items": [], "notes": []}
+    key, inputs = _live_overlay_inputs(sym_state, bars, wanted)
+    cached = getattr(sym_state, "model_overlay_cache", None)
+    if cached and cached.get("key") == key:
+        return cached["result"]
+    result = compute(*inputs[0], **inputs[1])
+    sym_state.model_overlay_cache = {
+        "key": key, "result": result, "version": overlay_version(sym_state),
+    }
+    return result
 
+
+# How long a chart waits for its overlays before drawing without the new ones.
+# Long enough for a new bar or a form edit with the forecasts already made, so
+# those look as they always did; what outlasts it is a model loading or a
+# download, which must not hold the page.
+OVERLAY_WAIT_SEC = 0.8
+
+_overlay_jobs = BackgroundJobs("chart-overlays")
+
+
+def overlay_version(sym_state) -> int:
+    """Grows each time `live_overlays_soon` finishes a result for `sym_state`."""
+    return getattr(sym_state, "model_overlay_version", 0)
+
+
+def live_overlays_soon(
+    sym_state,
+    bars: "list[dict]",
+    overlay_keys: "list[str] | None",
+    wait_sec: float = OVERLAY_WAIT_SEC,
+) -> dict:
+    """`live_overlays` for the page: worked out on a background thread, waiting
+    at most `wait_sec`. Until a new result is ready the last one is returned.
+    `version` is the `overlay_version` of what came back, so the chart can be
+    drawn again once a newer one exists."""
+    wanted = [k for k in (overlay_keys or []) if k in OVERLAYS]
+    if not wanted or not bars:
+        return {"items": [], "notes": [], "version": overlay_version(sym_state)}
+    key, inputs = _live_overlay_inputs(sym_state, bars, wanted)
+
+    def held() -> "dict | None":
+        cached = getattr(sym_state, "model_overlay_cache", None)
+        return cached if cached and cached.get("key") == key else None
+
+    ready = held()
+    if ready is None:
+        def work() -> None:
+            try:
+                result = compute(*inputs[0], **inputs[1])
+            except Exception as exc:  # a decoration must never take the chart down
+                logger.exception("Chart overlays for %s failed", sym_state.symbol)
+                result = {"items": [], "notes": [f"The model levels could not be drawn: {exc}"]}
+            version = overlay_version(sym_state) + 1
+            sym_state.model_overlay_cache = {"key": key, "result": result, "version": version}
+            sym_state.model_overlay_version = version
+
+        _overlay_jobs.submit(id(sym_state), key, work).done.wait(wait_sec)
+        ready = held()
+    if ready is not None:
+        return {**ready["result"], "version": ready.get("version", 0)}
+    last = getattr(sym_state, "model_overlay_cache", None)
+    if last:
+        return {**last["result"], "version": last.get("version", 0)}
+    return {
+        "items": [],
+        "notes": ["The model levels are still being worked out."],
+        "version": overlay_version(sym_state),
+    }
+
+
+def _live_overlay_inputs(sym_state, bars: "list[dict]", wanted: "list[str]") -> tuple:
+    """What `compute` is asked for the live chart: `(key, (args, kwargs))`, the
+    key being everything its answer depends on."""
     # The agent's configuration is in the key because `trader_levels` is a
     # picture of it: moving a distance in the sidebar has to move the lines on
     # the next rerun, not on the next bar. And the running agent's record,
@@ -2060,25 +2136,18 @@ def live_overlays(
         None if config is None else astuple(config),
         len(rows), tuple(rows[-1].values()) if rows else None, running,
     )
-    cached = getattr(sym_state, "model_overlay_cache", None)
-    if cached and cached.get("key") == key:
-        return cached["result"]
-
-    session_date = session_date_of(bars)
     app = getattr(sym_state, "app", None)
-    result = compute(
-        wanted,
-        sym_state.symbol,
-        bars,
-        daily_bars=list(sym_state.daily_bars or []),
-        session_date=session_date,
-        trader_config=config,
-        trader_history=history,
-        trader_running=running,
-        credentials=(getattr(app, "api_key", "") or None, getattr(app, "api_secret", "") or None),
+    return key, (
+        (wanted, sym_state.symbol, bars),
+        {
+            "daily_bars": list(sym_state.daily_bars or []),
+            "session_date": session_date_of(bars),
+            "trader_config": config,
+            "trader_history": history,
+            "trader_running": running,
+            "credentials": (getattr(app, "api_key", "") or None, getattr(app, "api_secret", "") or None),
+        },
     )
-    sym_state.model_overlay_cache = {"key": key, "result": result}
-    return result
 
 
 def live_trader_running(app) -> bool:

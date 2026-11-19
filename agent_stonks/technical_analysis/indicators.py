@@ -287,12 +287,19 @@ def piecewise_regimes(
     if segs[-1][1] < n - 1:
         segs[-1][1] = n - 1
 
+    # A merge changes only the pairs beside it, so every other pair's fit is
+    # still good on the next pass: a session's 420 bars take a few hundred line
+    # fits this way instead of tens of thousands (1.5 s per chart refresh).
+    fitted: dict[tuple[int, int], float] = {}
+
     while len(segs) > 1:
         best_j = 0
         best_rmse = float("inf")
         for j in range(len(segs) - 1):
             a, b = segs[j][0], segs[j + 1][1]
-            rmse = (_segment_sse(y, a, b) / (b - a + 1)) ** 0.5
+            rmse = fitted.get((a, b))
+            if rmse is None:
+                rmse = fitted[(a, b)] = (_segment_sse(y, a, b) / (b - a + 1)) ** 0.5
             if rmse < best_rmse:
                 best_rmse = rmse
                 best_j = j

@@ -29,6 +29,7 @@ from . import (
     session_store,
 )
 from . import apple_trader_ui
+from .background import BackgroundJobs
 from .model_catalogue_ui import model_catalogue_panel
 from .notifications_ui import notifications_panel
 from .agent import (
@@ -81,6 +82,7 @@ from .charts import (
 )
 from .config import (
     AGENT_EQUITY_HISTORY_MAXLEN,
+    AGENT_IDENTITY_POLL_SEC,
     AGENT_LOG_POLL_SEC,
     AGENT_PERFORMANCE_POLL_SEC,
     APPLE_TRADER_CYCLE_SEC,
@@ -111,7 +113,7 @@ from .config import (
 )
 from .datalog import log_fetch, log_fetch_failure
 from .decisions import DecisionTracker
-from .historical import fetch_intraday_history_bars, fetch_market_indicators
+from .historical import fetch_intraday_history_bars, market_indicators_nowait
 from .llm import DEFAULT_AGENT_MODELS, DEFAULT_NEWS_MODELS, ENV_KEYS, PROVIDERS, models_for
 from .news import YFINANCE_FEED, fetch_live_news, score_news_impacts
 from .premarket import (
@@ -214,6 +216,39 @@ def _volume_baseline(symbol: str, bars: "list[dict]", state: AppState) -> "dict 
     days = lookback_days(window)
     history = fetch_intraday_history_bars(symbol, days) if days else []
     return minute_volume_baseline(window, bars, history)
+
+
+# How long a chart waits for its volume reference: its week of minute bars is a
+# download the first time each day, and a parse-free read after that.
+_BASELINE_WAIT_SEC = 0.3
+_BASELINE_RETRY_SEC = 60.0
+_baseline_jobs = BackgroundJobs("volume-baseline")
+
+
+def _volume_baseline_soon(
+    symbol: str, bars: "list[dict]", state: AppState
+) -> "tuple[dict | None, int]":
+    """`_volume_baseline` without holding the page for its download: the newest
+    answer there is, and which job it came from (`_chart_news`)."""
+    window = state.volume_baseline_window
+    if window not in VOLUME_BASELINE_WINDOWS or window == "off":
+        return None, 0
+    key = _baseline_key(symbol, state)
+    token = (bars[-1].get("t"), len(bars)) if bars else None
+    last = _baseline_jobs.latest(key)
+    if last is None or last.token != token or last.error is not None:
+        _baseline_jobs.submit(
+            key, token, lambda: _volume_baseline(symbol, bars, state),
+            retry_after=_BASELINE_RETRY_SEC,
+        ).done.wait(_BASELINE_WAIT_SEC)
+        last = _baseline_jobs.latest(key)
+    if last is None:
+        return None, 0
+    return (None if last.error is not None else last.result), last.seq
+
+
+def _baseline_key(symbol: str, state: AppState) -> tuple:
+    return (symbol, state.volume_baseline_window, state.timeframe)
 
 
 # Which history each bar source's band is built from, best first. Finnhub has
@@ -828,7 +863,7 @@ def _price_ticker(symbol: str) -> None:
     sym_state = _get_state().sym(symbol)
     if sym_state is None:
         # Stopped and started on other symbols since the tab was laid out;
-        # `_live_symbols_watch` lays it out again.
+        # `_sidebar_status` lays it out again.
         return
     with sym_state.lock:
         last_price = sym_state.last_price
@@ -904,8 +939,9 @@ def _chart_fragment_ids() -> "dict[str, str]":
     return dict(ids) if isinstance(ids, dict) else {}
 
 
-def _redraw_live_chart() -> None:
-    """Have the live chart drawn again as soon as this run is over.
+def _redraw_live_chart(symbols: "list[str] | None" = None) -> None:
+    """Have the live chart (of `symbols`, or every symbol's) drawn again as
+    soon as this run is over.
 
     The rules forms are fragments, so an edit reruns the form alone, and the
     chart only polls every CHART_POLL_SEC -- in a full run it is even drawn
@@ -916,7 +952,12 @@ def _redraw_live_chart() -> None:
     fragment, so this goes through its runtime; anything unexpected there
     leaves the chart to its poll.
     """
-    fragment_ids = list(_chart_fragment_ids().values())
+    ids = _chart_fragment_ids()
+    _queue_fragments([fid for sym, fid in ids.items() if symbols is None or sym in symbols])
+
+
+def _queue_fragments(fragment_ids: "list[str]") -> None:
+    """Ask for these fragments to run, queued behind the run in progress."""
     if not fragment_ids:
         return
     try:
@@ -936,19 +977,34 @@ def _redraw_live_chart() -> None:
                 context_info=ctx.context_info,
             ))
     except Exception:
-        logging.getLogger(__name__).debug("Queuing the live chart's redraw failed", exc_info=True)
+        logging.getLogger(__name__).debug("Queuing a fragment's redraw failed", exc_info=True)
+
+
+def _polling_alone() -> bool:
+    """Whether this run is a fragment's own rerun, not a full run of the page."""
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+        ctx = get_script_run_ctx()
+        return bool(ctx and ctx.fragment_ids_this_run)
+    except Exception:
+        return False
+
+
+def _running_fragment_id() -> "str | None":
+    try:
+        from streamlit.runtime.scriptrunner_utils.script_run_context import ThreadState
+
+        return ThreadState.get().fragment_id
+    except Exception:
+        return None
 
 
 def _remember_chart_fragment(symbol: str) -> None:
     """Keep the running fragment's id as `symbol`'s chart's, for
     `_redraw_live_chart`."""
     ids = _chart_fragment_ids()
-    try:
-        from streamlit.runtime.scriptrunner_utils.script_run_context import ThreadState
-
-        fragment_id = ThreadState.get().fragment_id
-    except Exception:
-        fragment_id = None
+    fragment_id = _running_fragment_id()
     if fragment_id:
         ids[symbol] = fragment_id
     else:
@@ -967,6 +1023,33 @@ def _first_with_no_bars_anywhere(state: AppState, symbol: str) -> bool:
             if sym_state.bars:
                 return False
     return True
+
+
+# What each symbol's chart last drew from the background: {symbol: (overlay
+# version, volume baseline job)}.
+_CHART_DRAWN_KEY = "_live_chart_drawn"
+
+
+def _note_chart_drawn(symbol: str, overlay_version: int, baseline_seq: int) -> None:
+    drawn = dict(st.session_state.get(_CHART_DRAWN_KEY) or {})
+    drawn[symbol] = (overlay_version, baseline_seq)
+    st.session_state[_CHART_DRAWN_KEY] = drawn
+
+
+def _chart_news(state: AppState) -> "list[str]":
+    """The symbols whose chart was drawn before a background result it wants
+    had arrived, so that it need not wait for its next poll."""
+    due = []
+    for symbol, (overlay_seen, baseline_seen) in (st.session_state.get(_CHART_DRAWN_KEY) or {}).items():
+        sym_state = state.sym(symbol)
+        if sym_state is None:
+            continue
+        baseline = _baseline_jobs.latest(_baseline_key(symbol, state))
+        if model_overlays.overlay_version(sym_state) != overlay_seen or (
+            baseline is not None and baseline.seq != baseline_seen
+        ):
+            due.append(symbol)
+    return due
 
 
 @st.fragment(run_every=CHART_POLL_SEC)
@@ -1015,9 +1098,11 @@ def _chart_panel(symbol: str) -> None:
         if state.show_predicted_profile
         else None
     )
-    overlays = model_overlays.live_overlays(
+    overlays = model_overlays.live_overlays_soon(
         sym_state, bars, state.model_overlay_keys
     )
+    volume_baseline, baseline_seq = _volume_baseline_soon(sym, bars, state)
+    _note_chart_drawn(sym, overlays["version"], baseline_seq)
     option_walls = _live_option_walls(sym_state, state.option_walls)
     prior_profile_levels = _live_prior_profile(sym_state, bars, state.prior_profile)
     day_range_lines = _day_range_lines(sym, sym_state.daily_bars, bars)
@@ -1066,7 +1151,7 @@ def _chart_panel(symbol: str) -> None:
         minute_momentum_profile=sym_state.minute_momentum_profile,
         minute_momentum_change_profile=sym_state.minute_momentum_change_profile,
         **_agent_momentum_kwargs(state, sym_state),
-        volume_baseline=_volume_baseline(sym, bars, state),
+        volume_baseline=volume_baseline,
         option_walls=option_walls,
         day_range_lines=day_range_lines,
         net_gamma=net_gamma,
@@ -1938,22 +2023,12 @@ def _live_panel() -> None:
     st.session_state[_CHART_FRAGMENT_KEY] = {
         sym: fid for sym, fid in _chart_fragment_ids().items() if sym in symbols
     }
-    _live_symbols_watch()
     if not symbols:
         st.plotly_chart(empty_chart(), width='stretch', key="live_chart_empty")
         return
     for symbol in symbols:
         _price_ticker(symbol)
         _chart_panel(symbol)
-
-
-@st.fragment(run_every=POLL_SEC)
-def _live_symbols_watch() -> None:
-    """Lay the tab out again when the streamed symbols are no longer the ones
-    it has a quote and a chart for. A full run does that by itself; this is
-    for a change no full run follows. Draws nothing."""
-    if _live_symbols() != st.session_state.get(_LIVE_SYMBOLS_KEY):
-        st.rerun(scope="app")
 
 
 @st.fragment(run_every=CHART_POLL_SEC)
@@ -1973,8 +2048,12 @@ def _technical_analysis_panel(symbols: list[str]) -> None:
 
     # The broad-market read is symbol-independent -- compute it once.
     try:
-        market_series = fetch_market_indicators()
-        market = analyze_market(market_series.get("vix"), market_series.get("spy"), market_series.get("vix3m"))
+        market_series = market_indicators_nowait()
+        market = (
+            analyze_market(market_series.get("vix"), market_series.get("spy"), market_series.get("vix3m"))
+            if market_series is not None
+            else {"note": "Market indicators are still loading."}
+        )
     except Exception as exc:
         market = {"note": f"market indicators unavailable: {exc}"}
 
@@ -2051,8 +2130,18 @@ def _record_wall_snapshot(sym_state: SymbolState, call_wall: float, put_wall: fl
 # code save (see `as_config` in apple_trader). The agent and the live chart
 # read only the nearest-expiry `SymbolState.options_chain`.
 _walls_window_lock = threading.Lock()
-_walls_window_chains: dict[tuple[str, str], dict] = {}
+_walls_window_chains: dict[tuple, dict] = {}
 _walls_window_history: dict[tuple, list[dict]] = {}
+# The tab's downloads, one symbol and window at a time, off the page's thread:
+# a chain is a request per expiry, and Yahoo can take its time over each. The
+# tab waits this long for them, then draws what it has; a failure is not asked
+# again sooner than the retry.
+_WALLS_WAIT_SEC = 0.5
+_WALLS_RETRY_SEC = 60.0
+_walls_jobs = BackgroundJobs("option-walls-tab")
+# The fragment's id and the job counter it last drew, for `_walls_news`.
+_WALLS_FRAGMENT_KEY = "_walls_fragment_id"
+_WALLS_DRAWN_KEY = "_walls_drawn_seq"
 
 
 def _walls_analysis(data: dict, history: "list[dict] | None" = None) -> dict:
@@ -2065,6 +2154,26 @@ def _walls_analysis(data: dict, history: "list[dict] | None" = None) -> dict:
         spot=data["spot"],
         wall_history=history,
     )
+
+
+def _walls_news() -> "list[str]":
+    """The walls tab's fragment, when a download finished after it was drawn."""
+    fragment_id = st.session_state.get(_WALLS_FRAGMENT_KEY)
+    if fragment_id and st.session_state.get(_WALLS_DRAWN_KEY) != _walls_jobs.seq():
+        return [fragment_id]
+    return []
+
+
+def _fetch_walls(
+    sym: str, sym_state: "SymbolState | None", window: str, spot: "float | None", key: tuple
+) -> None:
+    """One symbol's downloads for the tab, on `_walls_jobs`' thread: the agent's
+    nearest-expiry chain, then the chosen window's. A failed window raises, for
+    the tab to read off the job; the last good chain stays."""
+    _refresh_agent_walls(sym, sym_state, spot)
+    data = fetch_options_window_data(sym, window, spot=spot)
+    with _walls_window_lock:
+        _walls_window_chains[key] = data
 
 
 def _refresh_agent_walls(sym: str, sym_state: "SymbolState | None", spot: "float | None") -> None:
@@ -2122,35 +2231,50 @@ def _options_walls_panel(symbols: list[str]) -> None:
     )
     first, last = expiry_window(window)
 
+    st.session_state[_WALLS_FRAGMENT_KEY] = _running_fragment_id()
+    jobs = {}
     for sym in symbols:
         sym_state = state.sym(sym)
-        st.subheader(sym)
         live_spot = None
         if sym_state is not None:
             with sym_state.lock:
                 live_spot = sym_state.last_price
-        _refresh_agent_walls(sym, sym_state, live_spot)
+        key = (sym, window, first, last)
+        jobs[sym] = _walls_jobs.submit(
+            key,
+            key,
+            lambda sym=sym, sym_state=sym_state, spot=live_spot, key=key: _fetch_walls(
+                sym, sym_state, window, spot, key
+            ),
+            retry_after=_WALLS_RETRY_SEC,
+        )
+    deadline = time.monotonic() + _WALLS_WAIT_SEC
+    for job in jobs.values():
+        job.done.wait(max(0.0, deadline - time.monotonic()))
+    st.session_state[_WALLS_DRAWN_KEY] = _walls_jobs.seq()
 
-        fresh = True
-        try:
-            data = fetch_options_window_data(sym, window, spot=live_spot)
-        except NoExpiryInWindow as exc:
-            st.info(str(exc))
+    for sym in symbols:
+        st.subheader(sym)
+        history_key = (sym, window, first, last)
+        finished = _walls_jobs.latest(history_key)
+        error = finished.error if finished is not None else None
+        fresh = finished is not None and error is None
+        if isinstance(error, NoExpiryInWindow):
+            st.info(str(error))
             st.divider()
             continue
-        except Exception as exc:
-            fresh = False
-            with _walls_window_lock:
-                data = _walls_window_chains.get((sym, window))
-            if not data:
-                st.error(f"Failed to fetch options chain for {sym}: {exc}")
-                continue
-            st.warning(f"Using last successful options fetch for {sym} -- refresh failed: {exc}")
-
-        history_key = (sym, window, first, last)
         with _walls_window_lock:
-            if fresh:
-                _walls_window_chains[(sym, window)] = data
+            data = _walls_window_chains.get(history_key)
+        if not data:
+            if error is not None:
+                st.error(f"Failed to fetch options chain for {sym}: {error}")
+            else:
+                st.caption(f"Loading the {sym} options chain…")
+            continue
+        if error is not None:
+            st.warning(f"Using last successful options fetch for {sym} -- refresh failed: {error}")
+
+        with _walls_window_lock:
             prior_history = list(_walls_window_history.get(history_key, []))
         analysis = _walls_analysis(data, prior_history)
         if fresh:
@@ -2510,8 +2634,19 @@ def _sidebar_status() -> None:
     the sidebar's Start/Stop -- on screen whichever tab is open. Polled,
     because all three change on other threads: a socket dropping, a news poll,
     the agent's session opening, a buy, a run that ends on its own (a
-    stop-out) and has to stop saying "running"."""
+    stop-out) and has to stop saying "running".
+
+    Also the page's one watcher, so that no fragment polls just to look: the
+    Live tab is laid out again when the streamed symbols are no longer the
+    ones it has a quote and a chart for (a change no full run follows), and
+    what finished on a background thread after it was last drawn is drawn."""
     state = _get_state()
+    if _polling_alone():  # A full run has just drawn all of it.
+        laid_out = st.session_state.get(_LIVE_SYMBOLS_KEY)
+        if laid_out is not None and _live_symbols() != laid_out:
+            st.rerun(scope="app")
+        _redraw_live_chart(_chart_news(state))
+        _queue_fragments(_walls_news())
     st.caption(f"Stream: {state.status}")
     if state.news_status not in ("Idle", state.status):
         st.caption(f"News: {state.news_status}")
@@ -2558,7 +2693,7 @@ def _agent_status_text(state: AppState) -> str:
     return f"{status}{venue}{watching}{doing}"
 
 
-@st.fragment(run_every=AGENT_LOG_POLL_SEC)
+@st.fragment(run_every=AGENT_IDENTITY_POLL_SEC)
 def _agent_identity_panel() -> None:
     """Avatar card for the personality currently in charge. Under the
     Strategist the face shown is the strategy it activated, not the Strategist
@@ -5432,6 +5567,10 @@ def _premarket_results(symbols: list[str], llm_key: str) -> None:
         )
 
 
+_CANDIDATES_WAIT_SEC = 0.5
+_candidates_jobs = BackgroundJobs("orchestra-candidates")
+
+
 @st.fragment(run_every=ORCHESTRA_CANDIDATES_POLL_SEC)
 def _orchestra_candidates_panel() -> None:
     """Orchestra's candidates for today: the pick it made at 09:34, or -- before
@@ -5473,16 +5612,26 @@ def _orchestra_candidates_panel() -> None:
             "the open and the first minutes are not in before 09:30, and a briefing that "
             "is still being written counts as none."
         )
-        try:
+        def provisional_pick() -> "list[dict]":
             today_date = date.fromisoformat(today)
             facts = [
                 candidates.gather_facts(r, racer_label(r), state, today_date, candidates.LIVE_SOURCES)
                 for r in form.racers
             ]
-            rows = candidates.to_rows(candidates.select_candidates(facts, form.selection))
-        except Exception as exc:  # a fetch that failed must not take the tab down
-            st.warning(f"Could not work out the candidates: {exc}")
+            return candidates.to_rows(candidates.select_candidates(facts, form.selection))
+
+        # Daily bars, the open and the earnings calendar: downloads, so off the
+        # page's thread. The tab's poll picks the answer up.
+        asked = (today, form)
+        _candidates_jobs.submit("provisional", asked, provisional_pick).done.wait(_CANDIDATES_WAIT_SEC)
+        finished = _candidates_jobs.latest("provisional")
+        if finished is None or finished.token != asked:
+            st.caption("Working out the candidates…")
             return
+        if finished.error is not None:  # a fetch that failed must not take the tab down
+            st.warning(f"Could not work out the candidates: {finished.error}")
+            return
+        rows = finished.result
     else:
         st.info(
             "Nothing to show yet. Pick **Orchestra** as the agent in the 🤖 Agent tab to "

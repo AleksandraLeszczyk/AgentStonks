@@ -1,0 +1,25 @@
+# Read for main.py and sim_main.py whatever directory they are started from:
+# Streamlit takes a .streamlit/config.toml beside the main script.
+
+[global]
+# Never send a "reuse the copy you already have" reference instead of an
+# element -- Streamlit's ForwardMsg cache, which is on for any element over
+# 10 KB (charts, the agent log). The browser names the elements it holds when
+# it asks for a run, then drops the old ones whenever any other run finishes;
+# with a dozen run_every fragments that drop lands between the ask and the
+# answer, the reference finds nothing, and the page dies for good with
+# "Failed to process a Websocket message. Error: Cached ForwardMsg MISS" while
+# the server, the stream and the agent run on unseen (2026-10-02). With no
+# element cacheable no reference is ever sent; re-sending a large element to
+# a browser on localhost costs nothing that matters. Must stay an integer-
+# sized number (Streamlit int()s it), so not inf.
+minCachedMessageSize = 1e15
+
+[runner]
+# Don't force a full garbage collection after every script run. Streamlit does
+# one by default, and every run_every fragment counts as a run: about three a
+# second here, each stopping every thread (the event loop, the stream, the
+# agent) for as long as it takes to walk the heap. Measured 2026-11-18: 32 s of
+# every 152 s, three quarters of all fragment time. Python still collects by
+# itself when allocation calls for it.
+postScriptGC = false

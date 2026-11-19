@@ -54,7 +54,7 @@ def _write(key: str) -> None:
     st.session_state[_SEEN_KEY] = asdict(settings)
 
 
-@st.fragment(run_every=10)
+@st.fragment(run_every=30)
 def _sent_log(state) -> None:
     log = notifications.sent_log(state)
     if not log:
@@ -158,7 +158,7 @@ def notifications_panel(state) -> None:
     _sent_log(state)
 
 
-@st.fragment(run_every=10)
+@st.fragment(run_every=30)
 def _stop_watch_status(state) -> None:
     if not st.session_state.get("notify_stop_by_email"):
         return

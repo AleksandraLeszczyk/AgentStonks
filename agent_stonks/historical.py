@@ -1,4 +1,5 @@
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -521,6 +522,26 @@ def fetch_market_indicators(days: int = 365, ttl_sec: int = 300) -> dict:
     _market_cache["ts"] = now
     _market_cache["data"] = data
     return data
+
+
+_market_refresh = threading.Lock()
+
+
+def market_indicators_nowait(days: int = 365, ttl_sec: int = 300) -> "dict | None":
+    """`fetch_market_indicators`' last answer, for a page that must not wait on
+    Yahoo: a stale one starts a refresh in the background, and None means the
+    first fetch is still under way."""
+    cached, cached_ts = _market_cache["data"], _market_cache["ts"]
+    age = None if cached_ts is None else (datetime.now(timezone.utc) - cached_ts).total_seconds()
+    if (cached is None or age is None or age >= ttl_sec) and _market_refresh.acquire(blocking=False):
+        def refresh() -> None:
+            try:
+                fetch_market_indicators(days, ttl_sec)
+            finally:
+                _market_refresh.release()
+
+        threading.Thread(target=refresh, name="market-indicators", daemon=True).start()
+    return cached
 
 
 _beta_cache: dict[str, dict] = {}

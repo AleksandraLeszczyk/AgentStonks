@@ -308,11 +308,13 @@ class TestOptionsWallsPanel:
 
     def _setup(self, monkeypatch, window_fetch):
         from agent_stonks import ui
+        from agent_stonks.background import BackgroundJobs
         state = AppState()
         state.set_symbols(["AAPL"])
         monkeypatch.setattr(ui, "_get_state", lambda: state)
         monkeypatch.setattr(ui, "_walls_window_chains", {})
         monkeypatch.setattr(ui, "_walls_window_history", {})
+        monkeypatch.setattr(ui, "_walls_jobs", BackgroundJobs("test-walls"))
         monkeypatch.setattr(ui, "fetch_options_walls_data", lambda sym, spot=None: self.NEAREST)
         asked = []
 
@@ -380,6 +382,80 @@ class TestOptionsWallsPanel:
         assert "refresh failed: Yahoo said no" in app.warning[0].value
         assert any("Expiries 2026-10-16, 2026-10-23, 2026-10-30" in c.value for c in app.caption)
         assert ui._walls_window_history == history  # a stale chain adds no snapshot
+
+
+    def test_a_slow_chain_does_not_hold_the_page(self, monkeypatch):
+        import threading
+        import time as _time
+        from streamlit.testing.v1 import AppTest
+        from agent_stonks import ui
+        release = threading.Event()
+
+        def fetch(window):
+            release.wait(10)
+            return self.MONTH
+
+        self._setup(monkeypatch, fetch)
+        monkeypatch.setattr(ui, "_WALLS_WAIT_SEC", 0.05)
+        started = _time.monotonic()
+        app = AppTest.from_function(_walls_tab_app).run()
+        try:
+            assert _time.monotonic() - started < 5
+            assert not app.exception
+            assert any("Loading the AAPL options chain" in c.value for c in app.caption)
+            assert not app.metric
+        finally:
+            release.set()
+        deadline = _time.monotonic() + 5
+        while ui._walls_jobs.latest(("AAPL", "tomorrow", *ui.expiry_window("tomorrow"))) is None:
+            assert _time.monotonic() < deadline
+            _time.sleep(0.01)
+        app.run()
+        assert app.metric[0].value == "$110.00"
+
+
+class TestBackgroundResultsAreDrawn:
+    """What finishes on a background thread after a chart or the walls tab was
+    drawn brings them back, once, without waiting for their slow poll."""
+
+    def _state(self, monkeypatch):
+        import streamlit as st
+        from agent_stonks import ui
+        from agent_stonks.background import BackgroundJobs
+        monkeypatch.setattr(st, "session_state", {})
+        monkeypatch.setattr(ui, "_baseline_jobs", BackgroundJobs("test-baseline"))
+        monkeypatch.setattr(ui, "_walls_jobs", BackgroundJobs("test-walls"))
+        state = AppState()
+        state.set_symbols(["AAPL", "MU"])
+        return ui, st, state
+
+    def test_a_chart_is_due_only_when_its_overlays_moved_on(self, monkeypatch):
+        ui, _, state = self._state(monkeypatch)
+        ui._note_chart_drawn("AAPL", 0, 0)
+        ui._note_chart_drawn("MU", 0, 0)
+        assert ui._chart_news(state) == []
+        state.sym("MU").model_overlay_version = 1
+        assert ui._chart_news(state) == ["MU"]
+        ui._note_chart_drawn("MU", 1, 0)
+        assert ui._chart_news(state) == []
+
+    def test_a_chart_is_due_when_its_volume_band_arrives_late(self, monkeypatch):
+        ui, _, state = self._state(monkeypatch)
+        ui._note_chart_drawn("AAPL", 0, 0)
+        job = ui._baseline_jobs.submit(ui._baseline_key("AAPL", state), "bar", lambda: {"band": 1})
+        assert job.done.wait(5)
+        assert ui._chart_news(state) == ["AAPL"]
+        ui._note_chart_drawn("AAPL", 0, job.seq)
+        assert ui._chart_news(state) == []
+
+    def test_the_walls_tab_is_due_after_a_late_download(self, monkeypatch):
+        ui, st, _ = self._state(monkeypatch)
+        assert ui._walls_news() == []
+        st.session_state[ui._WALLS_FRAGMENT_KEY] = "walls-fragment"
+        st.session_state[ui._WALLS_DRAWN_KEY] = ui._walls_jobs.seq()
+        assert ui._walls_news() == []
+        assert ui._walls_jobs.submit("k", "k", lambda: None).done.wait(5)
+        assert ui._walls_news() == ["walls-fragment"]
 
 
 class TestLivePriorProfile:

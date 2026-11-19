@@ -128,7 +128,7 @@ CHART_POLL_SEC = 30
 # off. Briefing a basket is several seconds of LLM time per symbol and results
 # land one symbol at a time, so this only has to be fast enough that a finished
 # symbol appears promptly.
-PREMARKET_POLL_SEC = 3
+PREMARKET_POLL_SEC = 10
 # How often the Candidates tab re-works Orchestra's provisional pick. Slower
 # than the briefing poll: it reads daily bars, the open and the earnings calendar.
 ORCHESTRA_CANDIDATES_POLL_SEC = 20
@@ -199,6 +199,8 @@ QUOTE_STALE_SEC = 120.0
 AGENT_RETRY_SEC = 300
 AGENT_WAKE_MAX_MINUTES = 390
 AGENT_LOG_POLL_SEC = 4
+# The avatar card only changes when the Strategist switches strategy.
+AGENT_IDENTITY_POLL_SEC = 15
 AGENT_PERFORMANCE_POLL_SEC = 60
 AGENT_EQUITY_HISTORY_MAXLEN = 5000
 AGENT_MAX_TOOL_ITERS = 8
