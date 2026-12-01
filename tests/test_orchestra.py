@@ -192,7 +192,7 @@ class TestFirstFillTakesTheRace:
 
     def test_a_later_buy_takes_what_is_left_and_each_sells_its_own(self, market_open, monkeypatch):
         broker = Broker2()
-        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker, trade_cost=1.15)  # the dollar figures below assume a flat fee
         tapes = Tapes(monkeypatch, ["AAPL", "INTC"], broker)
         state = make_state(["AAPL", "INTC"])
         race = make_race(racer("AAPL"), racer("INTC"))
@@ -227,7 +227,7 @@ class TestFirstFillTakesTheRace:
         bar, before INTC -- read after it -- has its levels. The cash left is
         open to INTC, and is said so once INTC has been read."""
         broker = Broker2()
-        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker, trade_cost=1.15)  # the dollar figures below assume a flat fee
         tapes = Tapes(monkeypatch, ["AAPL", "INTC"], broker)
         state = make_state(["AAPL", "INTC"])
         race = make_race(racer("AAPL"), racer("INTC"))
@@ -265,7 +265,7 @@ class TestFirstFillTakesTheRace:
         """At 100% the first buy leaves less than a share: the other pair is
         refused once, and buys when the holder's sale brings the cash back."""
         broker = Broker2()
-        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker, trade_cost=1.15)  # the dollar figures below assume a flat fee
         tapes = Tapes(monkeypatch, ["AAPL", "INTC"], broker)
         state = make_state(["AAPL", "INTC"])
         race = make_race(racer("AAPL", position_pct=100.0), racer("INTC", position_pct=100.0))
@@ -1350,7 +1350,7 @@ def flat_racer(ticker, model_key="highlow", **kwargs):
 class TestSplit:
     def test_every_pair_buys_at_once_on_its_own_share(self, market_open, monkeypatch):
         broker = Broker2()
-        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker, trade_cost=1.15)  # the dollar figures below assume a flat fee
         tapes = Tapes(monkeypatch, ["AAPL", "INTC"], broker)
         state = make_state(["AAPL", "INTC"])
         race = make_split(
@@ -1512,7 +1512,7 @@ class TestSplit:
         self, market_open, monkeypatch
     ):
         broker = Broker2()
-        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker, trade_cost=1.15)  # the dollar figures below assume a flat fee
         tapes = Tapes(monkeypatch, ["AAPL", "INTC"], broker)
         state = make_state(["AAPL", "INTC"])
         broker.prices["AAPL"] = 100.0

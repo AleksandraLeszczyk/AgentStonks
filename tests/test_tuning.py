@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from agent_stonks import momentum_regime
+from agent_stonks import momentum_regime, trading_costs
 from agent_stonks.apple_trader import (
     APPLE_TRADER_KEY, DOWN_GAMMA_LABEL, SPY_FALL_LABEL, AppleTraderConfig, config_settings,
 )
@@ -2816,6 +2816,7 @@ def stored_run(
             "cycle_minutes": 5,
             "rule_based": True,
             "rule_config": asdict(config) if rule_config is None else rule_config,
+            "fees": trading_costs.fee_model_name(),
         },
         "decisions": [
             {"action": "buy", "status": "filled", "ts": et(day, "10:00")} for day in days
@@ -3021,6 +3022,21 @@ class TestPriorRuns:
             config, [TUNE_DAY], rule_config={**asdict(config), "model_key": "persistence"},
         )
         assert tu.run_replay_key(run) is None
+
+    def test_a_run_whose_fills_paid_other_fees_is_never_reused(self):
+        """Runs stored before 2026-12-01 paid a flat $1.15 a fill and say
+        nothing about fees; a replay now pays Alpaca's. Their profits are not
+        the same quantity, so one cannot stand in for the other."""
+        job = self.job()
+        config = self.config(job, buy_k=0.5)
+        current = stored_run(config, [TUNE_DAY])
+        assert tu.run_replay_key(current) is not None
+        before = stored_run(config, [TUNE_DAY])
+        del before["config_summary"]["fees"]
+        assert tu.run_replay_key(before) is None
+        flat = stored_run(config, [TUNE_DAY])
+        flat["config_summary"]["fees"] = "flat 1.15"
+        assert tu.run_replay_key(flat) is None
 
     def test_runs_for_pair_is_one_symbol_and_one_saved_model(self):
         job = self.job()

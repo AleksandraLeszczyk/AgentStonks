@@ -590,7 +590,7 @@ class TestLedgerOnALiveBroker:
 
     def test_charges_no_modelled_fee_on_a_real_venue(self):
         # Alpaca takes no commission and the real fees are already inside the
-        # cash the account reports -- adding TRADE_FIXED_COST would double-count.
+        # cash the account reports -- charging a fee here would double-count.
         broker = _StubBroker(
             report={"status": "filled", "filled_qty": 10.0, "filled_price": 100.0},
             snapshot={"cash": 9000.0, "positions": {"AAPL": 10.0}, "buying_power": 9000.0},

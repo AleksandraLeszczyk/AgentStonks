@@ -242,6 +242,7 @@ def capture(state) -> dict:
                 "cash": tracker.cash,
                 "positions": dict(tracker.positions),
                 "trade_cost": tracker.trade_cost,
+                "fee_model": tracker.fee_model,
                 "decisions": [asdict(d) for d in tracker.decisions],
             }
     with state.lock:
@@ -345,10 +346,19 @@ def load(day: "str | None" = None) -> "dict | None":
 
 
 def _tracker_from(ledger: dict) -> DecisionTracker:
+    flat = float(ledger.get("trade_cost") or 0.0)
+    model = ledger.get("fee_model")
+    if model is None:
+        # Saved before 2026-12-01, when a local simulation charged a flat $1.15
+        # a fill and a real venue nothing: a ledger with a fee was a
+        # simulation's, and a simulation now pays Alpaca's fees.
+        alpaca = flat > 0
+    else:
+        alpaca = str(model).startswith("alpaca")
     tracker = DecisionTracker(
         starting_cash=float(ledger.get("cash") or 0.0),
         broker=PaperBroker(),
-        trade_cost=float(ledger.get("trade_cost") or 0.0),
+        trade_cost=None if alpaca else flat,
     )
     tracker.positions = {
         str(s): float(q) for s, q in (ledger.get("positions") or {}).items()

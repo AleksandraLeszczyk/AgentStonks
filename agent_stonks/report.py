@@ -336,7 +336,7 @@ def build_report_html(
     timeframe: str,
     session_start: datetime,
     starting_budget: float,
-    trade_fixed_cost: float,
+    fees: str,
     llm_provider: str,
     llm_model: str,
     llm_personality: str,
@@ -369,7 +369,7 @@ def build_report_html(
         # the one document where paper and live are easiest to confuse later.
         "Order execution": trading_venue or "—",
         "Starting budget": f"${starting_budget:,.2f}",
-        "Fee per trade": f"${trade_fixed_cost:.2f}",
+        "Fees": fees,
         "LLM provider": llm_provider,
         "LLM model": llm_model or "(default)",
         "Agent personality": llm_personality,

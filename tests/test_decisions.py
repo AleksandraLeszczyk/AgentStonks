@@ -1,7 +1,12 @@
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
+from agent_stonks import clock
 from agent_stonks.broker import Broker
 from agent_stonks.decisions import DecisionTracker
+from agent_stonks.trading_costs import ALPACA_EQUITY_FEES, estimate_fees
 
 
 class FakeBroker(Broker):
@@ -100,10 +105,61 @@ class TestRecordTradeSell:
             tracker.record_trade("AAPL", "hold", 5, "?", "k", "s")
 
 
-class TestTradeCostFee:
-    def test_default_trade_cost_is_1_15(self):
+class TestAlpacaFees:
+    """The default: a simulated fill pays Alpaca's pass-through fees, charged
+    as what it adds to each fee type's day total rounded up to the cent."""
+
+    @pytest.fixture(autouse=True)
+    def frozen_clock(self, monkeypatch):
+        self.now = datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc)  # 10:00 ET
+        monkeypatch.setattr(clock, "now", lambda: self.now)
+
+    def test_default_is_alpaca_not_a_flat_fee(self):
         tracker = DecisionTracker(broker=FakeBroker())
-        assert tracker.trade_cost == 1.15
+        assert tracker.fee_schedule is ALPACA_EQUITY_FEES
+        assert tracker.trade_cost == 0.0
+        assert tracker.fee_model == "alpaca 2026-11-17"
+        assert DecisionTracker(broker=FakeBroker(), trade_cost=1.15).fee_model == "flat 1.15"
+
+    def test_round_trip_pays_what_the_estimate_says(self):
+        tracker = DecisionTracker(starting_cash=20_000.0, broker=FakeBroker(price=200.0))
+        buy = tracker.record_trade("AAPL", "buy", 50, "in", "k", "s")
+        # CAT on 50 shares is $0.00015: the day's CAT total goes from $0 to $0.01.
+        assert buy.fee == 0.01
+        assert tracker.cash == pytest.approx(20_000.0 - 10_000.0 - 0.01)
+        sell = tracker.record_trade("AAPL", "sell", 50, "out", "k", "s")
+        # SEC $0.206 -> $0.21; CAT's day total is still within its first cent.
+        assert sell.fee == 0.21
+        assert tracker.cash == pytest.approx(20_000.0 - 0.22)
+        fills = [asdict(d) for d in tracker.decisions]
+        assert estimate_fees(fills).total == pytest.approx(buy.fee + sell.fee)
+
+    def test_the_day_total_is_rounded_not_each_fill(self):
+        tracker = DecisionTracker(starting_cash=0.0, broker=FakeBroker(price=100.0))
+        tracker.positions["AAPL"] = 100.0
+        fees = [tracker.record_trade("AAPL", "sell", 10, "x", "k", "s").fee for _ in range(10)]
+        # $0.0206 of SEC fee a sale: the day's total crosses a cent on some
+        # sales and not others, and ends at Alpaca's $0.21 (+ $0.01 CAT), not
+        # ten sales rounded up apiece ($0.40).
+        assert sum(fees) == pytest.approx(0.22)
+        assert fees[0] == 0.04  # $0.03 SEC + $0.01 CAT
+
+    def test_a_new_day_starts_its_totals_again(self):
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=FakeBroker(price=100.0))
+        assert tracker.record_trade("AAPL", "buy", 1, "x", "k", "s").fee == 0.01
+        assert tracker.record_trade("AAPL", "buy", 1, "x", "k", "s").fee == 0.0
+        self.now += timedelta(days=1)
+        assert tracker.record_trade("AAPL", "buy", 1, "x", "k", "s").fee == 0.01
+
+    def test_buy_leaves_room_for_its_own_fee(self):
+        tracker = DecisionTracker(starting_cash=1_000.0, broker=FakeBroker(price=100.0))
+        decision = tracker.record_trade("AAPL", "buy", 10, "all in", "k", "s")
+        # Ten shares would leave nothing for the $0.01 CAT fee.
+        assert decision.filled_quantity == 9.0
+        assert tracker.cash == pytest.approx(1_000.0 - 900.0 - 0.01)
+
+
+class TestTradeCostFee:
 
     def test_buy_deducts_fee_on_top_of_cost(self):
         tracker = DecisionTracker(starting_cash=1000.0, broker=FakeBroker(price=100.0), trade_cost=1.0)

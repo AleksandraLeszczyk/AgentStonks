@@ -88,7 +88,7 @@ from agent_stonks.config import (
     TAKE_TRIGGERS,
     TAKE_TRIGGER_LABELS,
 )
-from agent_stonks import apple_models, event_days, minute_momentum
+from agent_stonks import apple_models, event_days, minute_momentum, trading_costs
 from agent_stonks.apple_models import STRATEGY_DAYRANGE, STRATEGY_MOMENTUM, STRATEGY_PROBABILITY
 from agent_stonks.market_hours import MARKET_TZ
 
@@ -1037,8 +1037,10 @@ def run_replay_key(record: dict) -> "tuple | None":
     None covers every run that cannot stand in for a cell: an LLM run, a
     different rule agent, a run that errored or was interrupted before the end,
     a rule set this build can no longer decode or would refuse to run (a record
-    naming a removed model -- see `rule_agents._APPLE_LEGACY`), and a run whose
-    inputs have moved on under it (`run_is_stale`).
+    naming a removed model -- see `rule_agents._APPLE_LEGACY`), a run whose
+    fills paid other fees than a replay now would (`fees`; every run stored
+    before 2026-12-01 paid a flat $1.15 a fill), and a run whose inputs have
+    moved on under it (`run_is_stale`).
 
     A run whose day-range model could not forecast some sessions is *not*
     excluded: those days are an ordinary part of a replay and `score` reports
@@ -1048,6 +1050,8 @@ def run_replay_key(record: dict) -> "tuple | None":
     if config.get("personality") != APPLE_TRADER_KEY or not config.get("rule_based"):
         return None
     if record.get("error") or record.get("interrupted") or not (record.get("cycles_run") or 0):
+        return None
+    if config.get("fees") != trading_costs.fee_model_name():
         return None
     try:
         decoded = make_config(config.get("rule_config") or {}, {})

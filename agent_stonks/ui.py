@@ -109,7 +109,6 @@ from .config import (
     SIP_DELAY_MIN,
     TACTICS_MOMENTUM_WINDOW_MIN,
     TIMEFRAMES,
-    TRADE_FIXED_COST,
 )
 from .datalog import log_fetch, log_fetch_failure
 from .decisions import DecisionTracker
@@ -143,6 +142,7 @@ from .performance import (
     window_curves,
     window_points,
 )
+from .trading_costs import ALPACA_EQUITY_FEES, FEE_LABELS, charged_kinds, estimate_fees
 from .profile_model import predicted_open_profile
 from .report import build_report_html
 from .rest import fetch_bars, fetch_daily_bars, fetch_trades
@@ -2988,7 +2988,14 @@ def _agent_performance_panel(symbols: list[str]) -> None:
         f"${stats['current_value']:,.2f}",
         f"{stats['return_pct']:+.2f}%",
     )
-    c2.metric("Fees paid", f"${stats['total_fees']:,.2f}")
+    c2.metric(
+        "Fees paid",
+        f"${stats['total_fees']:,.2f}",
+        help="What the ledger charged. In local simulation, Alpaca's regulatory "
+        "fees as each fill lands; on Alpaca, nothing -- a paper account is not "
+        "charged them and a live one has them inside its cash. Trading costs, "
+        "under the holdings, estimates them for every venue.",
+    )
     c3.metric(_starting_value_label(state), f"${stats['starting_cash']:,.2f}")
 
     with st.container(horizontal=True, horizontal_alignment="distribute"):
@@ -3198,7 +3205,11 @@ def _holdings_panel() -> None:
             + "."
         )
     _breaker_controls(state)
+    costs = estimate_fees(fills)
+    for fill, fee in zip(fills, costs.per_fill):
+        fill["alpaca_fee"] = fee
     _fills_table(fills)
+    _trading_costs_panel(state, rows, costs)
 
 
 # How long a lift may wait untaken while the session is open before the row
@@ -3435,6 +3446,7 @@ def _fills_table(fills: list[dict]) -> None:
                         "Price": f["price"],
                         "Amount": f["filled_quantity"] * f["price"],
                         "Fee": f.get("fee") or 0.0,
+                        "Alpaca fee (est.)": f.get("alpaca_fee") or 0.0,
                         "Why": f.get("reasoning") or "",
                     }
                     for f in reversed(shown)
@@ -3446,10 +3458,186 @@ def _fills_table(fills: list[dict]) -> None:
                 "Shares": st.column_config.NumberColumn(format="%g"),
                 "Price": st.column_config.NumberColumn(format="$%.2f"),
                 "Amount": st.column_config.NumberColumn(format="dollar"),
-                "Fee": st.column_config.NumberColumn(format="dollar"),
+                "Fee": st.column_config.NumberColumn(
+                    format="dollar", help="What the ledger charged for the fill."
+                ),
+                "Alpaca fee (est.)": st.column_config.NumberColumn(
+                    format="$%.4f",
+                    help="This fill's exact SEC + CAT fees at Alpaca's rates. Alpaca "
+                    "rounds each fee type's day total up to the cent, not each fill.",
+                ),
                 "Why": st.column_config.TextColumn(width="large"),
             },
         )
+
+
+_FEE_HELP: dict[str, str] = {
+    "sec": "SEC Section 31 fee: on sales only, the sale's value × the SEC's rate.",
+    "taf": "FINRA Trading Activity Fee: per share sold, capped per trade.",
+    "cat": "Consolidated Audit Trail fee: per share bought or sold.",
+}
+
+
+def _trading_costs_note(state: AppState, costs, ledger_fees: float) -> str:
+    """Where the rates come from, how Alpaca rounds them, and what they mean
+    for the venue this run trades on."""
+    schedule = costs.schedule
+
+    def per_share(rate: float) -> str:
+        # $0.000003, not $3e-06.
+        return f"${rate:.8f}".rstrip("0")
+
+    rates = [f"SEC ${schedule.sec_rate * 1e6:,.2f} per $1M sold"]
+    if schedule.taf_per_share:
+        rates.append(f"TAF {per_share(schedule.taf_per_share)} a share sold")
+    if schedule.cat_per_share:
+        rates.append(f"CAT {per_share(schedule.cat_per_share)} a share")
+    note = (
+        f"Alpaca's fee schedule of {schedule.as_of}: no commission; "
+        + ", ".join(rates)
+        + ". Each fee type is added up per day and the day's total rounded up "
+        "to the cent. Spread and slippage are not included."
+    )
+    if state.trading_mode == "alpaca_paper":
+        return note + (
+            " Alpaca paper accounts are not charged these fees: this is what a "
+            "live account would have paid for the same fills."
+        )
+    if state.trading_mode == "alpaca_live":
+        return note + (
+            " Alpaca takes them from the account's cash as they accrue and posts "
+            "them at the end of the day, so the ledger's own Fees stay $0."
+        )
+    tracker = state.decision_tracker
+    if tracker is None:
+        return note
+    if tracker.fee_schedule is not None:
+        if ledger_fees > costs.total + 0.005:
+            return note + (
+                f" The simulation charges these fees as each fill lands; its "
+                f"${ledger_fees:,.2f} includes fills charged the flat fee it used "
+                "before."
+            )
+        return note + " The simulation charges these same fees as each fill lands: they are its Fees paid."
+    per_fill = tracker.trade_cost
+    if not per_fill:
+        return note
+    compared = (
+        f", {ledger_fees / costs.total:,.0f}× the Alpaca estimate"
+        if costs.total and ledger_fees > costs.total else ""
+    )
+    return note + (
+        f" The simulation charges a flat ${per_fill:,.2f} a fill instead: "
+        f"${ledger_fees:,.2f} so far{compared}."
+    )
+
+
+def _fees_description(state: AppState) -> str:
+    """The report's line on what the fills were charged."""
+    if state.trading_mode == "alpaca_paper":
+        return "None: Alpaca paper accounts are not charged regulatory fees"
+    if state.trading_mode == "alpaca_live":
+        return "Alpaca's, taken from the account's cash"
+    tracker = state.decision_tracker
+    if tracker is not None and tracker.fee_schedule is None:
+        return f"${tracker.trade_cost:,.2f} a fill"
+    return f"Alpaca's regulatory fees (fee schedule of {ALPACA_EQUITY_FEES.as_of})"
+
+
+def _trading_costs_panel(state: AppState, rows: list[dict], costs) -> None:
+    """What Alpaca would charge for the run's fills (`trading_costs`): the
+    total and each fee type, the value traded, and the P&L once they are
+    paid; then the same per symbol."""
+    if not costs.fills:
+        return
+    kinds = charged_kinds(costs.schedule)
+    gross = sum((r["closed_pnl"] or 0.0) + (r["open_pnl"] or 0.0) for r in rows)
+    ledger_fees = sum(r["fees"] or 0.0 for r in rows)
+
+    st.markdown("**Trading costs** · Alpaca fee estimate")
+    total, *fee_cols, traded, net = st.columns(3 + len(kinds))
+    total.metric(
+        "Fees",
+        f"${costs.total:,.2f}",
+        f"{costs.bps:.2f} bps of traded value" if costs.bps is not None else None,
+        delta_color="off",
+        delta_arrow="off",
+        help="What Alpaca's pass-through fees on these fills come to, as Alpaca "
+        f"posts them: each day's totals rounded up to the cent (exact: "
+        f"${costs.accrued:,.4f}).",
+    )
+    for col, kind in zip(fee_cols, kinds):
+        col.metric(FEE_LABELS[kind], f"${costs.by_kind[kind]:,.2f}", help=_FEE_HELP[kind])
+    traded.metric(
+        "Traded",
+        f"${costs.traded_value:,.0f}",
+        f"{costs.fills} fill{'' if costs.fills == 1 else 's'}",
+        delta_color="off",
+        delta_arrow="off",
+        help=f"Buys and sells together; ${costs.sold_value:,.0f} of it sold.",
+    )
+    net.metric(
+        "P&L after fees",
+        _signed_dollars(gross - costs.total),
+        help="Closed + open P&L less the Alpaca fee estimate -- what the run "
+        "would have made on a live Alpaca account.",
+    )
+    # Escaped: a caption is markdown, where two $ make LaTeX of what is between.
+    st.caption(_trading_costs_note(state, costs, ledger_fees).replace("$", "\\$"))
+
+    with st.expander("Trading costs by symbol"):
+        by_symbol = {r["symbol"]: r for r in rows}
+        frame = pd.DataFrame(
+            [
+                {
+                    "Symbol": sym,
+                    "Traded value": traded_value,
+                    **{
+                        FEE_LABELS[k]: costs.by_symbol_kind[sym][k] for k in kinds
+                    },
+                    "Alpaca fees": costs.by_symbol[sym],
+                    "bps": costs.by_symbol[sym] / traded_value * 1e4 if traded_value else None,
+                    "P&L after fees": (
+                        (by_symbol[sym]["closed_pnl"] or 0.0)
+                        + (by_symbol[sym]["open_pnl"] or 0.0)
+                        - costs.by_symbol[sym]
+                    ) if sym in by_symbol else None,
+                }
+                for sym, traded_value in sorted(
+                    costs.traded_by_symbol.items(), key=lambda kv: -kv[1]
+                )
+            ]
+        )
+        st.dataframe(
+            frame.style.map(_pnl_color, subset=["P&L after fees"]),
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Symbol": st.column_config.TextColumn(pinned=True),
+                "Traded value": st.column_config.NumberColumn(format="dollar"),
+                **{
+                    FEE_LABELS[k]: st.column_config.NumberColumn(format="$%.4f", help=_FEE_HELP[k])
+                    for k in kinds
+                },
+                "Alpaca fees": st.column_config.NumberColumn(
+                    format="$%.4f",
+                    help="The symbol's share of each day's rounded fee totals, in "
+                    "proportion to what its fills accrued -- Alpaca charges the "
+                    "account, not the symbol, so the shares are fractions of a cent.",
+                ),
+                "bps": st.column_config.NumberColumn(
+                    format="%.2f", help="Alpaca fees in basis points of the value traded."
+                ),
+                "P&L after fees": st.column_config.NumberColumn(
+                    format="dollar", help="Closed + open P&L less the Alpaca fees."
+                ),
+            },
+        )
+        if len(costs.by_day) > 1:
+            st.caption(
+                "By day: "
+                + " · ".join(f"{day:%b %d} ${amount:,.2f}" for day, amount in costs.by_day.items())
+            )
 
 
 def _report_briefing(state: AppState, syms: list[str]) -> dict:
@@ -3614,7 +3802,7 @@ def _build_agent_report_html(state: AppState, symbols: list[str]) -> str:
         session_start=agent_start,
         starting_budget=state.starting_budget,
         trading_venue=MODE_LABELS.get(state.trading_mode, state.trading_mode),
-        trade_fixed_cost=TRADE_FIXED_COST,
+        fees=_fees_description(state),
         llm_provider=state.llm_provider,
         llm_model=state.llm_model,
         llm_personality=_personality_label(state.llm_personality),
@@ -4886,9 +5074,10 @@ def _start_agent(
         tracker = DecisionTracker(
             starting_cash=starting_budget,
             broker=live_broker,
-            # A real venue applies its own costs inside the cash it reports;
-            # the modelled per-trade cost belongs to the simulation only.
-            trade_cost=TRADE_FIXED_COST if effective_mode == "local" else 0.0,
+            # A simulated fill pays Alpaca's fees (None: `trading_costs`). A
+            # real venue is charged nothing here: a live account has the fees
+            # inside the cash it reports, and paper is not charged them.
+            trade_cost=None if effective_mode == "local" else 0.0,
         )
         if continuing:
             tracker.carry_over(prior)
@@ -5141,7 +5330,8 @@ def _agent_panel(
         "continuously-updated values to wake up early the moment one is crossed, and it "
         "always wakes up early when fresh news breaks for any of its tickers. No real "
         "orders are ever placed. "
-        f"Each filled buy/sell costs a fixed ${TRADE_FIXED_COST:.2f}. "
+        "Each filled buy/sell pays the fees a live Alpaca account would: no "
+        "commission, the SEC fee on sales and the CAT fee per share. "
         "The exceptions are Apple Trader and Orchestra, which have no LLM at all: "
         "Apple Trader is a fixed loop over a saved day-range forecast on one "
         "instrument, and Orchestra runs those rules on several (ticker, model) pairs "

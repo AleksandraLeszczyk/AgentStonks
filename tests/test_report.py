@@ -51,7 +51,7 @@ def _base_kwargs(**overrides) -> dict:
         timeframe="1Min",
         session_start=SESSION_START,
         starting_budget=100_000.0,
-        trade_fixed_cost=1.15,
+        fees="Alpaca's regulatory fees",
         llm_provider="openai",
         llm_model="",
         llm_personality="Swing / Position Trader",

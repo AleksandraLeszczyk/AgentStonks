@@ -61,6 +61,25 @@ def test_session_date_is_the_et_trading_day():
     assert session_store.session_date(late) == "2026-09-28"
 
 
+def test_the_fee_model_comes_back_with_the_ledger():
+    state = _running_state()
+    state.decision_tracker = DecisionTracker(starting_cash=10_000.0)  # Alpaca's fees
+    session_store.save(state)
+    restored = AppState()
+    session_store.restore(restored)
+    assert restored.decision_tracker.fee_model == state.decision_tracker.fee_model
+    assert restored.decision_tracker.fee_schedule is not None
+
+
+@pytest.mark.parametrize("trade_cost, alpaca", [(1.15, True), (0.0, False)])
+def test_a_ledger_saved_before_fee_models_reads_its_flat_fee(trade_cost, alpaca):
+    """Before 2026-12-01 a day file said only `trade_cost`: $1.15 for a local
+    simulation, which now pays Alpaca's fees, and 0 for a real venue."""
+    tracker = session_store._tracker_from({"cash": 100.0, "trade_cost": trade_cost})
+    assert (tracker.fee_schedule is not None) is alpaca
+    assert tracker.trade_cost == 0.0
+
+
 def test_a_saved_session_comes_back_whole():
     state = _running_state()
     path = session_store.save(state)

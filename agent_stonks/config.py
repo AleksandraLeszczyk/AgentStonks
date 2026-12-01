@@ -219,7 +219,6 @@ AGENT_FINALIZE_ITERS = 3
 # hand over rather than one each model improvises.
 AGENT_RISK_PER_TRADE_PCT = 1.0
 PAPER_STARTING_CASH = 100_000.0
-TRADE_FIXED_COST = 1.15
 
 # Daily agent-accuracy scoring (see agent_stonks.scoring): a scoring session
 # runs at most once per UTC day, and only after the day has accumulated at

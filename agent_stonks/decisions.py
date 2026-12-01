@@ -18,9 +18,10 @@ import threading
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
-from . import clock
+from . import clock, trading_costs
 from .broker import Broker, PaperBroker
-from .config import TRADE_FIXED_COST, VENUE_VALUE_REFRESH_SEC
+from .config import VENUE_VALUE_REFRESH_SEC
+from .trading_costs import ALPACA_EQUITY_FEES, FeeSchedule
 
 logger = logging.getLogger(__name__)
 
@@ -83,13 +84,22 @@ class DecisionTracker:
         self,
         starting_cash: float = 100_000.0,
         broker: Optional[Broker] = None,
-        trade_cost: float = TRADE_FIXED_COST,
+        trade_cost: Optional[float] = None,
+        fee_schedule: FeeSchedule = ALPACA_EQUITY_FEES,
     ) -> None:
         self.broker = broker or PaperBroker()
         self.lock = threading.Lock()
         self.cash = starting_cash
         self.positions: dict[str, float] = {}
-        self.trade_cost = trade_cost
+        # What a simulated fill pays. By default Alpaca's pass-through fees
+        # (`trading_costs`), what a live Alpaca account would be charged for
+        # it; `trade_cost` charges that flat amount a fill instead (0.0: no
+        # fee), and `fee_schedule` is then None. Until 2026-12-01 every
+        # simulated fill paid a flat $1.15. A real venue is charged nothing
+        # here either way: it applies its own (`_record_broker_decision`).
+        # `trade_cost` is also what sizing holds back from cash for a fee.
+        self.fee_schedule: Optional[FeeSchedule] = fee_schedule if trade_cost is None else None
+        self.trade_cost = 0.0 if trade_cost is None else float(trade_cost)
         self.decisions: list[Decision] = []
         # Set once the book has been sold off on request (`halt_buys`). Stopping
         # an agent only asks its loop to stop, so a cycle already past that
@@ -103,6 +113,47 @@ class DecisionTracker:
         self._venue_value_at: float = 0.0
         self._venue_value_lock = threading.Lock()
         self._venue_value_refreshing = False
+
+    @property
+    def fee_model(self) -> str:
+        """Which fees simulated fills pay, as a session file or a SimLab run
+        records it: "alpaca <schedule date>" or "flat <dollars>"."""
+        if self.fee_schedule is not None:
+            return trading_costs.fee_model_name(self.fee_schedule)
+        return f"flat {self.trade_cost:g}"
+
+    def _fill_fee(self, action: str, shares: float, price: float) -> float:
+        """What a simulated fill of `shares` at `price` pays. Under Alpaca's
+        fees, what it adds to the day's rounded fee totals given the fills
+        already made that (ET) day. Call with the lock held."""
+        if self.fee_schedule is None:
+            return self.trade_cost
+        today = trading_costs.et_day(clock.now())
+        earlier = []
+        # The ledger is appended in clock order, so today's fills are its tail.
+        for d in reversed(self.decisions):
+            day = trading_costs.et_day(d.ts)
+            if day < today:
+                break
+            if (
+                day == today and d.status == "filled" and d.action in ("buy", "sell")
+                and d.price is not None and d.filled_quantity > 0
+            ):
+                earlier.append((d.action, d.filled_quantity, d.price))
+        return trading_costs.charge_on_fill(earlier, action, shares, price, self.fee_schedule)
+
+    def _affordable_shares(self, price: float) -> float:
+        """Whole shares the cash pays for at `price`, the buy's fee included.
+        Call with the lock held."""
+        if price <= 0:
+            return 0.0
+        shares = whole_shares(max(0.0, self.cash - self.trade_cost) / price)
+        if self.fee_schedule is not None:
+            # Alpaca's fee grows with the order, so the last share may leave
+            # no room for it.
+            while shares > 0 and shares * price + self._fill_fee("buy", shares, price) > self.cash:
+                shares -= 1.0
+        return shares
 
     # --- the venue's own account value ------------------------------------
     def venue_value(self) -> "float | None":
@@ -308,20 +359,18 @@ class DecisionTracker:
             status = "rejected"
             fee = 0.0
             if action == "buy":
-                affordable_cash = max(0.0, self.cash - self.trade_cost)
-                affordable = affordable_cash / price if price > 0 else 0.0
-                filled_qty = whole_shares(min(quantity, affordable))
+                filled_qty = whole_shares(min(quantity, self._affordable_shares(price)))
                 if filled_qty > 0:
+                    fee = self._fill_fee("buy", filled_qty, price)
                     self.broker.submit_order(symbol, "buy", filled_qty, price)
-                    fee = self.trade_cost
                     self.cash -= filled_qty * price + fee
                     position += filled_qty
                     status = "filled"
             else:  # sell
                 filled_qty = whole_shares(min(quantity, position))
                 if filled_qty > 0:
+                    fee = self._fill_fee("sell", filled_qty, price)
                     self.broker.submit_order(symbol, "sell", filled_qty, price)
-                    fee = self.trade_cost
                     self.cash += filled_qty * price - fee
                     position -= filled_qty
                     status = "filled"
@@ -449,10 +498,11 @@ class DecisionTracker:
                 status=status,
                 cash_after=self.cash,
                 position_after=self.positions.get(symbol, 0.0),
-                # Alpaca charges no commission on US equities, and the real
-                # regulatory fees are already inside the cash the account
-                # reports -- modelling TRADE_FIXED_COST on top would double-count
-                # a cost the broker has itself applied.
+                # Alpaca charges no commission on US equities. A live account
+                # has the regulatory fees inside the cash it reports, so
+                # charging them here as well would count them twice; a paper
+                # account is not charged them at all. The Portfolio tab
+                # estimates them (`trading_costs`).
                 fee=0.0,
                 positions_after=dict(self.positions),
                 limit_price=limit_price,

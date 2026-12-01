@@ -11,7 +11,7 @@ import pytest
 
 from agent_stonks import minute_momentum
 
-from agent_stonks import apple_models, apple_trader, clock
+from agent_stonks import apple_models, apple_trader, clock, trading_costs
 from agent_stonks.agent import MOMENTUM_SYSTEM_PROMPT
 from agent_stonks.apple_trader import (
     APPLE_TRADER_KEY,
@@ -1206,7 +1206,11 @@ class TestEngine:
         # Equity: one point per completed bar, valued in simulated time.
         assert len(result.equity) == 60
         assert result.equity[0]["ts"].startswith("2026-06-15")
-        fees = 2 * 1.15
+        # Each fill pays Alpaca's fees, which add up to the day's estimate.
+        assert result.config_summary["fees"] == trading_costs.fee_model_name()
+        fees = buy["fee"] + sell["fee"]
+        assert fees == pytest.approx(trading_costs.estimate_fees(result.decisions).total)
+        assert buy["fee"] == 0.01  # 10 sh of CAT fee: the day's first cent
         expected_final = 10_000.0 + 10 * (sell["price"] - buy["price"]) - fees
         assert result.final_value == pytest.approx(expected_final)
 

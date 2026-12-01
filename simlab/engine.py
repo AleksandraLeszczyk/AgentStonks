@@ -214,6 +214,9 @@ class SimulationEngine:
                 "prompt_overridden": self.config.system_prompt_override is not None,
                 "rule_based": self.rule_based,
                 "rule_config": self.config.rule_config if self.rule_based else None,
+                # Which fees the fills paid (`DecisionTracker.fee_model`). Runs
+                # stored before 2026-12-01 have none: a flat $1.15 a fill.
+                "fees": self.tracker.fee_model,
             },
             decisions=[asdict(d) for d in snap["decisions"]],
             agent_log=list(self.app.agent_log),
