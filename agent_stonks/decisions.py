@@ -453,6 +453,8 @@ class DecisionTracker:
             symbol, action, requested, filled_qty, fill_price, reasoning, status,
             limit_price=report.get("limit_price", limit_price),
             limit_missed=bool(report.get("limit_missed")),
+            # IBKR reports each fill's commission; Alpaca has none to report.
+            fee=float(report.get("commission") or 0.0),
         )
 
     def _record_broker_decision(
@@ -466,12 +468,16 @@ class DecisionTracker:
         status: str,
         limit_price: Optional[float] = None,
         limit_missed: bool = False,
+        fee: float = 0.0,
     ) -> Decision:
         """Append a decision whose cash and positions come from the venue.
 
         Falls back to applying the fill to the local ledger only when the
         account read fails -- an unreachable broker should leave the app with a
         stale-but-plausible ledger rather than a zeroed one.
+
+        `fee` is what the venue says the fill cost (IBKR's commission). It is
+        recorded, not charged: the venue's cash already has it taken out.
         """
         snapshot = self.broker.account_snapshot()
         if snapshot is not None:
@@ -485,7 +491,7 @@ class DecisionTracker:
                 self.positions = dict(snapshot["positions"])
             elif filled_qty > 0:
                 signed = filled_qty if action == "buy" else -filled_qty
-                self.cash -= signed * price
+                self.cash -= signed * price + fee
                 self.positions[symbol] = self.positions.get(symbol, 0.0) + signed
             decision = Decision(
                 ts=clock.now().isoformat(),
@@ -498,12 +504,15 @@ class DecisionTracker:
                 status=status,
                 cash_after=self.cash,
                 position_after=self.positions.get(symbol, 0.0),
-                # Alpaca charges no commission on US equities. A live account
-                # has the regulatory fees inside the cash it reports, so
-                # charging them here as well would count them twice; a paper
-                # account is not charged them at all. The Portfolio tab
-                # estimates them (`trading_costs`).
-                fee=0.0,
+                # What the venue reported, never charged a second time: the
+                # cash above is the venue's, with the fee already out of it.
+                # Alpaca charges no commission on US equities and reports
+                # nothing (a live account has the regulatory fees inside its
+                # cash; paper is not charged them; the Portfolio tab estimates
+                # them, `trading_costs`). IBKR reports each fill's commission.
+                # Recording it keeps Orchestra's split accounts, which book a
+                # fill's fee, in step with the account's cash.
+                fee=fee,
                 positions_after=dict(self.positions),
                 limit_price=limit_price,
                 limit_missed=limit_missed,

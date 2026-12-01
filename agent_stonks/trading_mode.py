@@ -13,15 +13,34 @@ LIVE_TRADING_ENV_FLAG is set in the environment.
 That gate lives outside the app on purpose. An agent loop that starts itself on
 a timer must not be able to reach the live account just because the process is
 running; arming it is a thing the user does to the environment, not something
-any code path here can do for itself.
+any code path here can do for itself. Each broker's live account has a flag of
+its own (LIVE_TRADING_ENV_FLAGS).
+
+Interactive Brokers adds a check Alpaca does not need. An Alpaca key pair is
+paper or live by the host it belongs to; a TWS / IB Gateway login is whatever
+account it is logged in to, and the port the app connects to proves nothing.
+So an IBKR venue is resolved only once the account id the gateway reports
+agrees with the choice -- paper ids start with "D" -- and refused, toward
+simulation, when it does not.
 """
 from __future__ import annotations
 
 import logging
 import os
 
-from .broker import AlpacaBroker, Broker, PaperBroker
-from .config import DEFAULT_TRADING_MODE, LIVE_TRADING_ENV_FLAG, TRADING_MODES
+from . import ibkr_trading
+from .broker import AlpacaBroker, Broker, IbkrBroker, PaperBroker
+from .config import (
+    DEFAULT_TRADING_MODE,
+    IBKR_DEFAULT_CLIENT_ID,
+    IBKR_DEFAULT_HOST,
+    IBKR_LIVE_PORTS,
+    IBKR_PAPER_PORTS,
+    LIVE_TRADING_ENV_FLAG,
+    LIVE_TRADING_ENV_FLAGS,
+    TRADING_MODES,
+)
+from .ibkr_trading import IbkrConnection, IbkrError, is_paper_account
 from .trading_rest import TradingCredentials, TradingError, get_account
 
 logger = logging.getLogger(__name__)
@@ -30,7 +49,14 @@ MODE_LABELS: dict[str, str] = {
     "local": "Local simulation (no orders sent)",
     "alpaca_paper": "Alpaca paper account (real orders, fake money)",
     "alpaca_live": "Alpaca LIVE account (real orders, real money)",
+    "ibkr_paper": "IBKR paper account (real orders, fake money)",
+    "ibkr_live": "IBKR LIVE account (real orders, real money)",
 }
+
+ALPACA_MODES: tuple[str, ...] = ("alpaca_paper", "alpaca_live")
+IBKR_MODES: tuple[str, ...] = ("ibkr_paper", "ibkr_live")
+# Real money. Each needs its own LIVE_TRADING_ENV_FLAGS flag.
+LIVE_MODES: tuple[str, ...] = tuple(LIVE_TRADING_ENV_FLAGS)
 
 # Env vars per venue. Paper and live are separate Alpaca accounts with separate
 # key pairs.
@@ -53,9 +79,121 @@ ENV_KEYS: dict[str, tuple[str, str]] = {
 PAPER_FALLBACK_ENV: tuple[str, str] = ("ALPACA_API_KEY", "ALPACA_SECRET")
 
 
-def live_trading_enabled() -> bool:
-    """Whether the environment permits live trading at all."""
-    return os.getenv(LIVE_TRADING_ENV_FLAG, "").strip().lower() in ("1", "true", "yes", "on")
+def live_flag_for(mode: str) -> str:
+    """The environment variable that arms `mode`'s live account."""
+    return LIVE_TRADING_ENV_FLAGS.get(mode, LIVE_TRADING_ENV_FLAG)
+
+
+def live_trading_enabled(mode: str = "alpaca_live") -> bool:
+    """Whether the environment permits live trading on `mode`'s broker."""
+    return os.getenv(live_flag_for(mode), "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_live_mode(mode: str) -> bool:
+    return mode in LIVE_MODES
+
+
+# --- Interactive Brokers ----------------------------------------------------------
+
+# Where each IBKR venue's gateway is. Paper and live are separate logins (IB
+# Gateway and TWS each listen on a paper and a live port), with separate
+# account ids, so each has its own port and account variable; host and client
+# id are shared.
+IBKR_PORT_ENV: dict[str, str] = {"ibkr_paper": "IBKR_PAPER_PORT", "ibkr_live": "IBKR_LIVE_PORT"}
+IBKR_ACCOUNT_ENV: dict[str, str] = {
+    "ibkr_paper": "IBKR_PAPER_ACCOUNT", "ibkr_live": "IBKR_LIVE_ACCOUNT",
+}
+IBKR_HOST_ENV = "IBKR_HOST"
+IBKR_CLIENT_ID_ENV = "IBKR_CLIENT_ID"
+
+
+def ibkr_connection_for(mode: str) -> IbkrConnection:
+    """Where `mode`'s gateway is, from the environment. Raises ValueError on a
+    port or client id that is not a number."""
+    live = mode == "ibkr_live"
+    port_var = IBKR_PORT_ENV[mode]
+    raw_port = os.getenv(port_var, "").strip()
+    raw_id = os.getenv(IBKR_CLIENT_ID_ENV, "").strip()
+    try:
+        ports = (int(raw_port),) if raw_port else (IBKR_LIVE_PORTS if live else IBKR_PAPER_PORTS)
+        client_id = int(raw_id) if raw_id else IBKR_DEFAULT_CLIENT_ID
+    except ValueError:
+        raise ValueError(
+            f"{port_var}={raw_port!r} / {IBKR_CLIENT_ID_ENV}={raw_id!r} must be whole numbers"
+        ) from None
+    return IbkrConnection(
+        host=os.getenv(IBKR_HOST_ENV, "").strip() or IBKR_DEFAULT_HOST,
+        ports=ports,
+        client_id=client_id,
+        account=os.getenv(IBKR_ACCOUNT_ENV[mode], "").strip().upper(),
+        live=live,
+    )
+
+
+def verify_ibkr_account(client) -> "tuple[bool, str]":
+    """Can this IBKR account be read right now? Returns (ok, message)."""
+    try:
+        state = client.account_state()
+    except IbkrError as exc:
+        return False, str(exc)
+    converted = (
+        f" (converted from {state['currency']})"
+        if state.get("currency") and state["currency"] != "USD" else ""
+    )
+    return True, (
+        f"{client.conn.venue} account {state['account']} ready on "
+        f"{client.conn.host}:{client.port} — cash ${state['cash']:,.2f}, net "
+        f"liquidation ${state['equity']:,.2f}{converted}"
+    )
+
+
+def _sentence(text: str) -> str:
+    text = str(text).strip()
+    return text if text.endswith((".", "?", "!")) else text + "."
+
+
+def _resolve_ibkr(mode: str) -> "tuple[Broker, str, str]":
+    """An IBKR venue, once the gateway answers and is logged in to the kind of
+    account picked. Every refusal falls back to local simulation."""
+    label = MODE_LABELS[mode]
+    try:
+        conn = ibkr_connection_for(mode)
+    except ValueError as exc:
+        return PaperBroker(), "local", f"{label}: {_sentence(exc)} Falling back to local simulation."
+    try:
+        client = ibkr_trading.client_for(conn)
+        client.connect()
+    except IbkrError as exc:
+        return PaperBroker(), "local", f"{_sentence(exc)} Falling back to local simulation."
+
+    account = client.account
+    where = f"{conn.host}:{client.port}"
+    if is_paper_account(account) == conn.live:
+        # Closed, so no connection to an account nobody chose stays open.
+        ibkr_trading.release(client)
+        if conn.live:
+            reason = (
+                f"IBKR LIVE refused: the gateway at {where} is logged in to {account}, "
+                "a PAPER account. Pick IBKR paper for it, or point "
+                f"{IBKR_PORT_ENV['ibkr_live']} at the live login."
+            )
+        else:
+            reason = (
+                f"IBKR paper refused: the gateway at {where} is logged in to {account}, "
+                "a LIVE account — real money — and nothing was sent to it. Log it in "
+                f"to your paper account, or arm ({live_flag_for('ibkr_live')}) and pick "
+                "IBKR LIVE."
+            )
+        return PaperBroker(), "local", f"{reason} Falling back to local simulation."
+
+    ok, message = verify_ibkr_account(client)
+    if not ok:
+        return PaperBroker(), "local", f"{_sentence(message)} Falling back to local simulation."
+    if conn.live:
+        logger.warning(
+            "LIVE TRADING ARMED — orders will be sent to IBKR account %s", account
+        )
+    return IbkrBroker(client), mode, message
 
 
 def credentials_for(mode: str) -> TradingCredentials:
@@ -109,12 +247,15 @@ def resolve_broker(mode: str) -> "tuple[Broker, str, str]":
     if mode == "local":
         return PaperBroker(), "local", "Local simulation — no orders leave this app."
 
-    if mode == "alpaca_live" and not live_trading_enabled():
+    if is_live_mode(mode) and not live_trading_enabled(mode):
         return (
             PaperBroker(), "local",
-            f"LIVE trading refused: {LIVE_TRADING_ENV_FLAG} is not set in the "
+            f"LIVE trading refused: {live_flag_for(mode)} is not set in the "
             "environment. Falling back to local simulation.",
         )
+
+    if mode in IBKR_MODES:
+        return _resolve_ibkr(mode)
 
     creds = credentials_for(mode)
     if not creds.configured:

@@ -10,6 +10,11 @@ yfinance>=1.2.2,<1.3.0
 curl_cffi>=0.15
 lxml>=5.0.0
 
+# Optional — Interactive Brokers order routing (agent_stonks/ibkr_trading.py):
+# the TWS API client, for the "IBKR paper" / "IBKR LIVE" Order execution
+# choices. Without it those choices fall back to local simulation and say so.
+ib_async>=2.1.0
+
 # Testing
 pytest>=7.4.0
 pytest-mock>=3.12.0

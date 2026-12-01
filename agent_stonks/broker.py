@@ -6,10 +6,11 @@ decision-tracking logic serves three very different places an order can go:
 
     PaperBroker   real prices, invented fills, nothing leaves the process
     SimBroker     (simlab) fills against a stored historical tape
-    AlpacaBroker  a real order to a real broker, paper or live account
+    AlpacaBroker  a real order to Alpaca, paper or live account
+    IbkrBroker    a real order to Interactive Brokers, through TWS / IB Gateway
 
 The first two are *simulated*: they always say yes, at the price asked, for the
-quantity asked. The third can say no. That difference is the whole reason
+quantity asked. The real ones can say no. That difference is the whole reason
 `is_simulated` exists -- a simulated broker lets the local ledger stay the
 record of truth, while a real one makes the broker's account the truth and
 demotes the ledger to a mirror of it. See `DecisionTracker.record_trade`.
@@ -25,6 +26,8 @@ import requests
 
 from .config import ORDER_FILL_TIMEOUT_SEC
 from . import trading_rest
+from . import ibkr_trading
+from .ibkr_trading import IbkrError
 from .rest import fetch_latest_trade
 from .trading_rest import TradingCredentials, TradingError
 
@@ -373,6 +376,215 @@ class AlpacaBroker(Broker):
         except TradingError as exc:
             logger.warning("%s: could not re-read order %s: %s", self.venue, order_id, exc)
             return last
+
+
+class IbkrBroker(Broker):
+    """Routes orders to an Interactive Brokers account through TWS or IB
+    Gateway (`ibkr_trading.IbkrClient`) -- paper or live, whichever account
+    the gateway is logged in to (`trading_mode` has checked which).
+
+    The same contract as `AlpacaBroker`, and the same refusals reported rather
+    than smoothed over: buying power is the account's, an order can be
+    rejected, fill partially, or queue while the market is closed. A market
+    order still working when the wait runs out is left with the broker; a
+    limit order is cancelled, for the reason `AlpacaBroker.submit_order` gives.
+
+    Two differences. IBKR charges a commission, and reports it per fill: it is
+    passed on as the report's `commission`, which the tracker records as the
+    fill's fee (the account's cash already has it taken out). And the API takes
+    whole shares only, so a quantity is rounded down to one.
+
+    Prices still come from the app's market-data API. A gateway's own quotes
+    need a market-data subscription the account may not have, and the fill
+    price that matters is the one IBKR reports back.
+    """
+
+    def __init__(self, client, fill_timeout_sec: float = ORDER_FILL_TIMEOUT_SEC) -> None:
+        self.client = client
+        self.fill_timeout_sec = fill_timeout_sec
+
+    # --- identity -------------------------------------------------------
+    @property
+    def is_simulated(self) -> bool:
+        return False
+
+    @property
+    def venue(self) -> str:
+        return self.client.conn.venue
+
+    @property
+    def is_live(self) -> bool:
+        return bool(self.client.conn.live)
+
+    @property
+    def account(self) -> str:
+        return self.client.account
+
+    # --- prices ---------------------------------------------------------
+    def get_current_price(self, symbol: str, key: str, secret: str, feed: str = "iex") -> float:
+        trade = fetch_latest_trade(symbol, key, secret, feed)
+        price = trade.get("p")
+        if price is None:
+            raise RuntimeError(f"No latest trade price available for {symbol}")
+        return float(price)
+
+    # --- account --------------------------------------------------------
+    def _state(self) -> "dict | None":
+        try:
+            return self.client.account_state()
+        except IbkrError as exc:
+            # Not "the account is empty": None leaves the ledger on its last
+            # known values (see AlpacaBroker.account_snapshot).
+            logger.warning("%s: account read failed: %s", self.venue, exc)
+            return None
+
+    def account_snapshot(self) -> "dict | None":
+        state = self._state()
+        if state is None:
+            return None
+        return {
+            "cash": float(state["cash"]),
+            "positions": dict(state["positions"]),
+            "buying_power": float(state["buying_power"]),
+            "equity": float(state["equity"]),
+            # TWS has no "trading blocked" flag to read; a restricted account
+            # shows up as rejected orders, each with IBKR's reason.
+            "blocked": False,
+            "status": f"account {state['account']}",
+        }
+
+    def account_value(self) -> "float | None":
+        """IBKR's net liquidation value for this account, in dollars."""
+        state = self._state()
+        return None if state is None else float(state["equity"])
+
+    def max_quantity(self, symbol: str, side: str, price: float) -> "float | None":
+        snap = self.account_snapshot()
+        if snap is None:
+            return None
+        if side == "buy":
+            return snap["buying_power"] / price if price > 0 else 0.0
+        return max(0.0, snap["positions"].get(symbol.upper(), 0.0))
+
+    # --- orders ---------------------------------------------------------
+    def submit_order(
+        self,
+        symbol: str,
+        side: str,
+        quantity: float,
+        price: float,
+        limit_price: "float | None" = None,
+    ) -> dict:
+        """Place a DAY market order -- or a limit order at `limit_price` -- and
+        report what IBKR actually did. A refusal is a result, not an error."""
+        symbol = symbol.upper()
+        qty = float(math.floor(quantity + 1e-9)) if quantity > 0 else 0.0
+        if qty <= 0:
+            return {
+                "status": "rejected", "filled_qty": 0.0, "filled_price": price,
+                "reason": f"IBKR takes whole shares and {quantity:.4f} rounds down to none",
+            }
+        limit = None if limit_price is None else _limit_cents(side, limit_price)
+        try:
+            order_id = self.client.place_order(
+                symbol, side, qty, limit_price=limit,
+                order_ref=f"{ibkr_trading.ORDER_REF_PREFIX}{uuid.uuid4().hex[:20]}",
+            )
+        except (IbkrError, ValueError) as exc:
+            return {
+                "status": "rejected", "filled_qty": 0.0, "filled_price": price,
+                "reason": str(exc),
+            }
+
+        try:
+            final = self.client.wait_for_order(order_id, self.fill_timeout_sec)
+            # An order TWS holds on a validation warning -- the API set to
+            # read-only, a precautionary limit -- will not move on its own;
+            # cancelled, like a limit nobody reached, rather than left to fill
+            # some time after nobody is watching it.
+            stuck = final["status"] == "ValidationError"
+            if not final["done"] and (limit is not None or stuck):
+                final = self._cancel(order_id, final)
+        except IbkrError as exc:
+            # Out there, but not readable back: nothing invented. The next
+            # account sync reconciles whatever it turns into.
+            logger.warning("%s: could not follow order %s: %s", self.venue, order_id, exc)
+            return {
+                "status": "unknown", "filled_qty": 0.0, "filled_price": price,
+                "order_id": str(order_id), "reason": str(exc),
+            }
+
+        filled_qty = float(final["filled"])
+        avg = final["avg_fill_price"]
+        status = final["status"]
+        report = {
+            "status": "filled" if filled_qty > 0 else "rejected",
+            "filled_qty": filled_qty,
+            # IBKR's average fill, not the pre-trade quote.
+            "filled_price": float(avg) if avg else price,
+            "order_id": str(order_id),
+            "broker_status": status,
+            "commission": float(final["commission"]),
+        }
+        if limit is not None:
+            report["limit_price"] = limit
+        if filled_qty <= 0:
+            if final.get("cancel_failed"):
+                # Not `limit_missed`: the order may still be resting at IBKR,
+                # and a caller that took it as missed could send another.
+                report["reason"] = (
+                    f"nothing filled within {self.fill_timeout_sec:.0f}s and the cancel "
+                    f"could not be sent ({final['cancel_failed']}); the order may still "
+                    "be working at IBKR until the connection is back, when it is "
+                    "cancelled. The next account sync picks up any fill"
+                )
+            elif limit is not None and not final["message"]:
+                report["limit_missed"] = True
+                report["reason"] = (
+                    f"the ${limit:,.2f} limit was not reached within "
+                    f"{self.fill_timeout_sec:.0f}s (order {status}); nothing filled"
+                )
+            else:
+                report["reason"] = _ibkr_no_fill_reason(final, self.fill_timeout_sec)
+        elif filled_qty < qty:
+            report["reason"] = (
+                f"partial fill: {filled_qty:g} of {qty:g} shares "
+                f"(order {status}); the rest is still with the broker"
+                if limit is None and not final["done"] else
+                f"partial fill: {filled_qty:g} of {qty:g} shares "
+                f"(order {status}); the rest was cancelled"
+            )
+        if filled_qty > 0 and not final["commission_complete"]:
+            logger.info(
+                "%s: order %s reported before all its commission reports arrived",
+                self.venue, order_id,
+            )
+        return report
+
+    def _cancel(self, order_id: int, last: dict) -> dict:
+        """Cancel a working order and return how it ended (it may have filled
+        meanwhile). When the cancel cannot be sent, the last state seen comes
+        back marked `cancel_failed`; the client cancels the order on its next
+        connection (`IbkrClient._cancel_orphans`)."""
+        try:
+            return self.client.cancel_order(order_id, LIMIT_CANCEL_WAIT_SEC)
+        except IbkrError as exc:
+            logger.warning("%s: cancel of order %s failed: %s", self.venue, order_id, exc)
+            return {**last, "cancel_failed": str(exc)}
+
+
+def _ibkr_no_fill_reason(final: dict, timeout_sec: float) -> str:
+    """Why an IBKR order produced nothing, in IBKR's words where it has any."""
+    if final.get("message"):
+        return str(final["message"])
+    status = final.get("status") or "unknown"
+    if not final.get("done"):
+        held = f", held: {final['why_held']}" if final.get("why_held") else ""
+        return (
+            f"still working after {timeout_sec:.0f}s (order {status}{held}) — it was "
+            "NOT cancelled and may yet fill; the next account sync will pick it up"
+        )
+    return f"order finished as {status} with nothing filled"
 
 
 #: How long a cancelled limit order is polled for its final state.

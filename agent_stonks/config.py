@@ -84,12 +84,15 @@ TRADING_REST_LIVE = "https://api.alpaca.markets"
 #   "alpaca_paper"  real orders against Alpaca's paper account -- real routing,
 #                   real fills, real rejections, fake money.
 #   "alpaca_live"   real orders against the live account. Real money.
+#   "ibkr_paper"    real orders against an Interactive Brokers paper account,
+#                   through TWS or IB Gateway running beside the app.
+#   "ibkr_live"     the same against a live IBKR account. Real money.
 #
 # The default is the paper account rather than the local ledger: the point of
 # routing orders at all is to find out what the broker does with them -- partial
 # fills, rejections, buying-power limits, queued-until-open -- and none of that
 # shows up in a ledger that always says yes.
-TRADING_MODES = ["local", "alpaca_paper", "alpaca_live"]
+TRADING_MODES = ["local", "alpaca_paper", "alpaca_live", "ibkr_paper", "ibkr_live"]
 DEFAULT_TRADING_MODE = "alpaca_paper"
 
 # Live trading is off unless this environment variable is truthy. It is set
@@ -98,6 +101,45 @@ DEFAULT_TRADING_MODE = "alpaca_paper"
 # Picking "Alpaca LIVE" in the UI is then the deliberate act; the run is still
 # announced in red for as long as it lasts.
 LIVE_TRADING_ENV_FLAG = "ALPACA_ENABLE_LIVE_TRADING"
+# IBKR's live account has a flag of its own: arming Alpaca live must not arm a
+# second broker's real money as a side effect, and the other way round.
+IBKR_LIVE_TRADING_ENV_FLAG = "IBKR_ENABLE_LIVE_TRADING"
+# Which flag arms which live mode.
+LIVE_TRADING_ENV_FLAGS: dict[str, str] = {
+    "alpaca_live": LIVE_TRADING_ENV_FLAG,
+    "ibkr_live": IBKR_LIVE_TRADING_ENV_FLAG,
+}
+
+# Interactive Brokers is reached through the TWS API: TWS or IB Gateway runs
+# beside the app, logged in to one account, and the app connects to its socket
+# (agent_stonks.ibkr_trading). Which account it is logged in to decides paper
+# or live, not anything the app sends -- so the ports are only where to look,
+# and the account id the gateway reports is what is checked (paper ids start
+# with "D"). Without IBKR_PAPER_PORT / IBKR_LIVE_PORT the usual ports are
+# tried in turn: IB Gateway's first, then TWS's.
+IBKR_DEFAULT_HOST = "127.0.0.1"
+IBKR_PAPER_PORTS: tuple[int, ...] = (4002, 7497)
+IBKR_LIVE_PORTS: tuple[int, ...] = (4001, 7496)
+# The API client id this app connects as. TWS refuses a second connection on
+# an id already in use, so the next few are tried after it (a Streamlit reload
+# can leave the old connection open in a running agent's broker).
+IBKR_DEFAULT_CLIENT_ID = 101
+IBKR_CLIENT_ID_TRIES = 4
+# Per attempt: the socket, the API handshake, and the initial sync of
+# positions, orders and account values.
+IBKR_CONNECT_TIMEOUT_SEC = 8.0
+# How long a request to the gateway (an account read, placing or cancelling an
+# order) may take before it counts as failed. Waiting for a fill is
+# ORDER_FILL_TIMEOUT_SEC on top.
+IBKR_REQUEST_TIMEOUT_SEC = 10.0
+# A fill's commission arrives in a report of its own, shortly after the fill.
+# This is how long a filled order waits for them before it is reported anyway.
+IBKR_COMMISSION_WAIT_SEC = 3.0
+# TWS pushes account values (cash, buying power) at most every 3 minutes, so
+# the cash it reports can predate this app's own last fill. Until the reported
+# cash changes, that fill is applied to it here; after this long it is assumed
+# to be in it whatever the cash did.
+IBKR_PENDING_FILL_MAX_AGE_SEC = 240.0
 
 # A market order is accepted immediately and fills asynchronously. The tracker
 # waits this long for a terminal state before recording whatever filled so far;

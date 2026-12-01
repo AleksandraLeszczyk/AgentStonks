@@ -795,6 +795,14 @@ trade -- an alert costs nothing and a bad fill does not.
 }
 
 
+# Interactive Brokers behaves as Alpaca does for everything the agent is told:
+# real routing, real rejections, and on the live account real money.
+EXECUTION_VENUE_ADDENDA["ibkr_paper"] = EXECUTION_VENUE_ADDENDA["alpaca_paper"].replace(
+    "ALPACA PAPER ACCOUNT", "IBKR PAPER ACCOUNT"
+)
+EXECUTION_VENUE_ADDENDA["ibkr_live"] = EXECUTION_VENUE_ADDENDA["alpaca_live"]
+
+
 def execution_venue_addendum(trading_mode: str) -> str:
     """What this run's orders actually do, in the agent's own prompt."""
     return EXECUTION_VENUE_ADDENDA.get(trading_mode, EXECUTION_VENUE_ADDENDA["local"])

@@ -10,7 +10,7 @@ the agent never gets to pick its own fill price.
 
 Where those decisions go is not this module's business: `DecisionTracker` holds
 a `Broker`, which may be the in-process paper ledger, a simulated tape, or a
-real Alpaca account (see `agent_stonks.trading_mode`). The one place the venue
+real Alpaca or IBKR account (see `agent_stonks.trading_mode`). The one place the venue
 does reach the agent is its system prompt — an agent that believes its orders
 are inert would reason differently from one spending real money, so
 `execution_venue_addendum` tells it which it is.

@@ -182,6 +182,11 @@ docker run -p 8501:8501 --env-file .env agentstonks
 | `ALPACA_PAPER_API_KEY` / `ALPACA_PAPER_SECRET` | (optional) Alpaca **paper** trading keys. Orders default to the paper account; if `ALPACA_API_KEY` is already a paper key these are unnecessary — paper falls back to it |
 | `ALPACA_ENABLE_LIVE_TRADING` | Set truthy to make **live** trading selectable at all. Off by default, and set outside the app, so no run can arm itself |
 | `ALPACA_LIVE_API_KEY` / `ALPACA_LIVE_SECRET` | (optional) Alpaca **live** trading keys — real money. Never inherited from the data or paper variables |
+| `IBKR_HOST` | (optional) where TWS / IB Gateway runs for the **IBKR paper** / **IBKR LIVE** venues — defaults to `127.0.0.1`. Needs `ib_async` installed |
+| `IBKR_PAPER_PORT` / `IBKR_LIVE_PORT` | (optional) the gateway's API port — default: IB Gateway's then TWS's (paper `4002`, `7497`; live `4001`, `7496`) |
+| `IBKR_CLIENT_ID` | (optional) the API client id the app connects as — defaults to `101`; the next few are tried when it is in use |
+| `IBKR_PAPER_ACCOUNT` / `IBKR_LIVE_ACCOUNT` | (optional) the account to trade, needed only when the login manages several |
+| `IBKR_ENABLE_LIVE_TRADING` | Set truthy to make **IBKR live** trading selectable. Separate from Alpaca's flag: arming one broker's live account never arms the other's |
 | `FINNHUB_API_KEY` | Finnhub API key — powers the default live data source (trades → locally built candles). Without it the app streams bars from Alpaca instead |
 | `GEMINI_API_KEY` | (optional) Gemini key — for LLM news scoring and/or the trading agent |
 | `OPENAI_API_KEY` | (optional) OpenAI key — for LLM news scoring and/or the trading agent |
@@ -197,6 +202,17 @@ docker run -p 8501:8501 --env-file .env agentstonks
 
 Credentials can also be entered directly in the sidebar (Alpaca) or the Agent tab (LLM provider); env vars are used as fallback. At least one LLM provider key is required to use the Agent tab or LLM news impact scoring.
 
+### Trading at Interactive Brokers
+
+The sidebar's **Order execution** offers **IBKR paper** and **IBKR LIVE** beside Alpaca's. Orders go through the TWS API, so TWS or IB Gateway has to be running on `IBKR_HOST`, logged in, with *Configure → API → Settings → Enable ActiveX and Socket Clients* on and *Read-Only API* off. There are no keys: whatever account the gateway is logged in to is the account traded. Market data still comes from Alpaca / Finnhub.
+
+- **Paper or live is checked, not assumed.** ▶ Start connects, reads the account id the gateway reports, and refuses — falling back to local simulation, like every other misconfiguration — when it is not the kind picked: paper ids start with `D` (`DU…`), live ones do not. Live also needs `IBKR_ENABLE_LIVE_TRADING`.
+- **Dollars.** Cash, buying power and net liquidation come in the account's base currency and are converted with the account's own USD exchange rate, so a euro account is sized in dollars like the rest of the app. Only US-dollar stock positions reach the ledger; options, futures and other-currency listings are left out.
+- **Cash between pushes.** TWS sends account values at most every three minutes, positions at once. The app's own fills (and their commissions) are applied to the reported cash until TWS's cash changes, so a buy is not sized on money the last buy spent.
+- **Orders** are DAY market or limit orders for whole shares, tagged `agentstonks-…` in `orderRef`. As on Alpaca, an unfilled limit is cancelled after `ORDER_FILL_TIMEOUT_SEC` and a market order still working is left with the broker; an order TWS holds on a validation warning (a read-only API, a precautionary limit) is cancelled and IBKR's message recorded.
+- **Commission.** IBKR's commission report for each fill is recorded as the fill's Fee. It is already out of the account's cash, so it is not charged again. The Portfolio tab's Trading costs still shows Alpaca's estimate, for comparison.
+- **One connection per gateway**, on its own event-loop thread; it reconnects on the next request after IB Gateway's daily restart, and a connection left open by a Streamlit reload is reused rather than doubled.
+
 > **Note:** Free Alpaca accounts stream the IEX feed only, and only during US market hours (9:30–16:00 ET). They *do* get the consolidated SIP tape over REST outside a trailing 15-minute window, which is what the history/backfill source uses by default — IEX's ~4% share of consolidated volume makes it a poor match for a consolidated live stream.
 
 ## Project layout
@@ -211,11 +227,17 @@ agent_stonks/
   rest.py       — Alpaca market-data REST helpers (fetch_bars, fetch_trades, fetch_daily_bars, fetch_news)
   trading_rest.py — Alpaca *Trading* API (accounts, positions, orders) — a different host and a
                   different key pair per venue; the only module that can move money
-  trading_mode.py — picks the venue for a run (local / Alpaca paper / Alpaca live) and refuses
-                  toward simulation on every misconfiguration; live needs the
-                  ALPACA_ENABLE_LIVE_TRADING env flag, set outside the app
+  ibkr_trading.py — Interactive Brokers through the TWS API (ib_async): one connection per
+                  gateway on its own event-loop thread, account values in USD, positions,
+                  orders, and the cash reconciliation between TWS's 3-minute pushes
+  trading_mode.py — picks the venue for a run (local / Alpaca paper / Alpaca live / IBKR paper /
+                  IBKR live) and refuses toward simulation on every misconfiguration; each live
+                  account needs its own env flag (ALPACA_ENABLE_LIVE_TRADING,
+                  IBKR_ENABLE_LIVE_TRADING), set outside the app, and an IBKR login must be the
+                  kind of account picked (paper ids start with D)
   broker.py     — the Broker abstraction: PaperBroker (invented fills), SimBroker (stored tape),
-                  AlpacaBroker (real orders, real rejections, account is the source of truth)
+                  AlpacaBroker / IbkrBroker (real orders, real rejections, account is the source
+                  of truth)
   stream.py     — Alpaca's WebSocket streaming threads (bars/trades/quotes, news), plus the REST
                   safety nets every source shares: the stream-down fallback poll, the periodic
                   bar backfill, and the quote poll the Finnhub source runs on
@@ -271,7 +293,7 @@ agent_stonks/
                   (one cycle per distinct strategy, run sequentially over a shared cash
                   balance). A stand-down re-assesses only that strategy's tickers
   agent_prompts.py — what each personality is told, plus the per-run addenda: multi-symbol,
-                  tactics, market-closed, the EXECUTION VENUE (local / Alpaca paper / live —
+                  tactics, market-closed, the EXECUTION VENUE (local / paper / live —
                   an agent that thinks its orders are inert reasons differently from one
                   spending real money), and the day's research briefing rendered as prose
   agent.py      — LLM trading agent loop (personalities, tool calls, reasoning, one decision

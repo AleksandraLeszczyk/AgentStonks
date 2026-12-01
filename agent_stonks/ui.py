@@ -165,11 +165,17 @@ from .page_watchdog import WATCHDOG_BEAT_SEC, describe_reload, page_watchdog
 from .quote_card import quote_card
 from .session_timer import SYNC_SEC as SESSION_TIMER_SYNC_SEC, session_timer
 from .agent_log_view import agent_log_view
+from . import ibkr_trading
 from .trading_mode import (
     ENV_KEYS as TRADING_ENV_KEYS,
+    IBKR_ACCOUNT_ENV,
+    IBKR_MODES,
+    IBKR_PORT_ENV,
     MODE_LABELS,
     PAPER_FALLBACK_ENV,
     credentials_for,
+    ibkr_connection_for,
+    live_flag_for,
     live_trading_enabled,
     resolve_broker,
 )
@@ -2765,12 +2771,14 @@ def _agent_identity_panel() -> None:
 
 
 # Which account the money figures on this page belong to. Spelled out rather
-# than left as a bare "Portfolio value": paper and live are two separate Alpaca
-# accounts with separate balances, and a number that does not say which one it
-# came from is a number the user has to guess about.
+# than left as a bare "Portfolio value": paper and live are separate accounts
+# with separate balances, at Alpaca and at IBKR alike, and a number that does
+# not say which one it came from is a number the user has to guess about.
 _ACCOUNT_SUFFIX: dict[str, str] = {
     "alpaca_paper": " (Alpaca paper)",
     "alpaca_live": " (Alpaca LIVE)",
+    "ibkr_paper": " (IBKR paper)",
+    "ibkr_live": " (IBKR LIVE)",
 }
 
 
@@ -2792,6 +2800,8 @@ _VENUE_BADGE: dict[str, str] = {
     "local": "💻 local simulation",
     "alpaca_paper": "📝 Alpaca paper",
     "alpaca_live": "🔴 Alpaca LIVE",
+    "ibkr_paper": "📝 IBKR paper",
+    "ibkr_live": "🔴 IBKR LIVE",
 }
 
 
@@ -2800,11 +2810,9 @@ def _venue_badge(mode: str) -> str:
 
 
 def _cash_label(state: AppState) -> str:
-    if state.trading_mode == "alpaca_live":
-        return "Alpaca LIVE cash"
-    if state.trading_mode == "alpaca_paper":
-        return "Alpaca paper cash"
-    return "Paper cash"
+    suffix = _ACCOUNT_SUFFIX.get(state.trading_mode)
+    # "Alpaca LIVE cash", "IBKR paper cash": the suffix without its brackets.
+    return f"{suffix.strip()[1:-1]} cash" if suffix else "Paper cash"
 
 
 @st.fragment(run_every=AGENT_LOG_POLL_SEC)
@@ -2976,7 +2984,7 @@ def _agent_performance_panel(symbols: list[str]) -> None:
     _record_live_equity_point(state)
     points = compute_equity_curve(bars_by_symbol, decisions, state.starting_budget, agent_start)
     points = _merge_live_history(state, points, agent_start)
-    # On a real Alpaca account the account itself is what the portfolio is
+    # On a real broker account the account itself is what the portfolio is
     # worth; the curve above is a replay of this session's decisions and cannot
     # see holdings it did not open, unstreamed symbols or outside cash moves.
     # The whole run's, whatever window the chart shows.
@@ -2993,8 +3001,10 @@ def _agent_performance_panel(symbols: list[str]) -> None:
         f"${stats['total_fees']:,.2f}",
         help="What the ledger charged. In local simulation, Alpaca's regulatory "
         "fees as each fill lands; on Alpaca, nothing -- a paper account is not "
-        "charged them and a live one has them inside its cash. Trading costs, "
-        "under the holdings, estimates them for every venue.",
+        "charged them and a live one has them inside its cash; on IBKR, the "
+        "commission IBKR reported for each fill, already out of the account's "
+        "cash. Trading costs, under the holdings, estimates Alpaca's for every "
+        "venue.",
     )
     c3.metric(_starting_value_label(state), f"${stats['starting_cash']:,.2f}")
 
@@ -3459,7 +3469,9 @@ def _fills_table(fills: list[dict]) -> None:
                 "Price": st.column_config.NumberColumn(format="$%.2f"),
                 "Amount": st.column_config.NumberColumn(format="dollar"),
                 "Fee": st.column_config.NumberColumn(
-                    format="dollar", help="What the ledger charged for the fill."
+                    format="dollar",
+                    help="What the ledger charged for the fill -- on IBKR, the "
+                    "commission IBKR reported for it.",
                 ),
                 "Alpaca fee (est.)": st.column_config.NumberColumn(
                     format="$%.4f",
@@ -3508,6 +3520,13 @@ def _trading_costs_note(state: AppState, costs, ledger_fees: float) -> str:
             " Alpaca takes them from the account's cash as they accrue and posts "
             "them at the end of the day, so the ledger's own Fees stay $0."
         )
+    if state.trading_mode in IBKR_MODES:
+        return note + (
+            " This run trades at IBKR, which charges by its own schedule: the "
+            f"commission it reported for each fill is in the fills' Fee column "
+            f"(${ledger_fees:,.2f} so far) and already out of the account's cash. "
+            "The estimate above is what the same fills would have cost at Alpaca."
+        )
     tracker = state.decision_tracker
     if tracker is None:
         return note
@@ -3538,6 +3557,8 @@ def _fees_description(state: AppState) -> str:
         return "None: Alpaca paper accounts are not charged regulatory fees"
     if state.trading_mode == "alpaca_live":
         return "Alpaca's, taken from the account's cash"
+    if state.trading_mode in IBKR_MODES:
+        return "IBKR's commission as reported per fill, taken from the account's cash"
     tracker = state.decision_tracker
     if tracker is not None and tracker.fee_schedule is None:
         return f"${tracker.trade_cost:,.2f} a fill"
@@ -4842,7 +4863,13 @@ def _execution_controls() -> str:
             "routing, real fills, real rejections, fake money. Needs "
             "`ALPACA_PAPER_API_KEY` / `ALPACA_PAPER_SECRET`.\n\n"
             "**Alpaca LIVE** sends real orders with real money. Needs "
-            f"`{LIVE_TRADING_ENV_FLAG}=true` in the environment."
+            f"`{LIVE_TRADING_ENV_FLAG}=true` in the environment.\n\n"
+            "**IBKR paper / IBKR LIVE** send real orders to Interactive Brokers "
+            "through TWS or IB Gateway, which must be running and logged in, with "
+            "its API enabled. The account it is logged in to must be the kind "
+            "picked (paper ids start with D), or the run falls back to local "
+            "simulation. IBKR LIVE also needs "
+            f"`{live_flag_for('ibkr_live')}=true` in the environment."
         ),
     )
 
@@ -4851,6 +4878,9 @@ def _execution_controls() -> str:
     # ▶ Start and discover the run quietly degraded to simulation. A venue
     # that works says nothing more: the option's name and its help already
     # say where orders go.
+    if mode in IBKR_MODES:
+        _ibkr_controls_note(mode)
+        return mode
     keyed = credentials_for(mode).configured if mode != "local" else True
 
     if mode == "alpaca_live":
@@ -4877,6 +4907,38 @@ def _execution_controls() -> str:
             "your paper keys). Until then this run falls back to local simulation."
         )
     return mode
+
+
+def _ibkr_controls_note(mode: str) -> None:
+    """What the sidebar can tell about an IBKR venue before ▶ Start: whether
+    it is armed, whether the API library is there, and where the gateway is
+    looked for. Whether it is running, and logged in to the right kind of
+    account, only connecting finds out (`trading_mode.resolve_broker`)."""
+    if mode == "ibkr_live" and not live_trading_enabled(mode):
+        st.error(
+            f"Live trading is disabled. Set `{live_flag_for(mode)}=true` in your "
+            "environment and restart the app to enable it. Until then this run "
+            "falls back to local simulation."
+        )
+        return
+    if not ibkr_trading.available():
+        st.error(
+            "**IBKR needs the `ib_async` package** (`pip install ib_async`). Until "
+            "it is installed this run falls back to local simulation."
+        )
+        return
+    try:
+        conn = ibkr_connection_for(mode)
+    except ValueError as exc:
+        st.error(f"{exc}. Until that is fixed this run falls back to local simulation.")
+        return
+    account = conn.account or "its only account"
+    st.caption(
+        f"Connects to TWS / IB Gateway at {conn.where()} (`{IBKR_PORT_ENV[mode]}`) "
+        f"as API client {conn.client_id} and trades {account} "
+        f"(`{IBKR_ACCOUNT_ENV[mode]}`). It must be running and logged in to "
+        + ("a live account." if conn.live else "a paper account (id DU…).")
+    )
 
 
 # How long ▶ Start Agent / 🔄 Refresh Agent wait for a running agent's cycle to
@@ -5107,7 +5169,7 @@ def _start_agent(
         if effective_mode != "local":
             # Open on the account's real balance and holdings rather than a
             # configured budget, and surface a position the app did not open
-            # (left over from a previous run, or placed in Alpaca directly).
+            # (left over from a previous run, or placed at the broker directly).
             if state.decision_tracker.sync_from_broker():
                 snap = state.decision_tracker.snapshot()
                 # The baseline every return percentage is measured against
@@ -5230,7 +5292,7 @@ def _refresh_agent(state: AppState, syms: "list[str]", **start) -> bool:
     It is ▶ Start Agent on a running agent, with three differences. Today's
     ledger always carries on, whatever the Continue box says: a refresh is not
     a fresh start. Settings that cannot start leave the old run trading rather
-    than stopping it. And it does not walk away from an Alpaca account with
+    than stopping it. And it does not walk away from a broker account with
     open positions: a different venue opens its own ledger, so whatever the
     old one holds would be left with no stop under it."""
     if not state.agent_running:
@@ -5445,7 +5507,7 @@ def _agent_panel(
             help="The cash the simulated ledger opens with.",
         )
     else:
-        # Not drawn on an Alpaca account, whose balance, holdings and value
+        # Not drawn on a broker account, whose balance, holdings and value
         # come from the account itself. Still passed on: a run that falls back
         # to local simulation, or that cannot read the balance, opens on it.
         # (Undrawn, Streamlit drops the key; last_setup puts a changed value
@@ -6194,17 +6256,17 @@ def _agent_buttons(state: AppState) -> "tuple[bool, bool, bool, bool]":
         "Order execution account (local, paper or live), the personality and its "
         "model, Apple Trader's or Orchestra's rules, the symbols. Nothing is sold "
         "and today's ledger carries on; a different account opens its own. Moving "
-        "off an Alpaca account that still holds positions is refused, so they are "
-        "not left without the agent's stop.",
+        "off a broker account (Alpaca or IBKR) that still holds positions is "
+        "refused, so they are not left without the agent's stop.",
     )
     sell_all = st.button(
         "Sell everything and stop",
         width="stretch",
         key="agent_sell_all_stop",
         disabled=state.decision_tracker is None,
-        help="Stops the agent, then sells every open position at market. On an "
-        "Alpaca account that is everything the account holds, not only what this "
-        "session bought.",
+        help="Stops the agent, then sells every open position at market. On a "
+        "broker account (Alpaca or IBKR) that is everything the account holds, "
+        "not only what this session bought.",
     )
     return start, stop, refresh, sell_all
 

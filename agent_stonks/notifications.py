@@ -59,6 +59,8 @@ _VENUES = {
     "local": "local simulation",
     "alpaca_paper": "Alpaca paper",
     "alpaca_live": "Alpaca LIVE",
+    "ibkr_paper": "IBKR paper",
+    "ibkr_live": "IBKR LIVE",
 }
 
 

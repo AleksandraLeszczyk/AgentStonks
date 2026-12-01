@@ -37,6 +37,42 @@ def _no_real_alpaca_credentials(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+# Everything that says where an IBKR gateway is, or arms its live account.
+_IBKR_ENV_VARS = (
+    "IBKR_HOST",
+    "IBKR_PAPER_PORT",
+    "IBKR_LIVE_PORT",
+    "IBKR_CLIENT_ID",
+    "IBKR_PAPER_ACCOUNT",
+    "IBKR_LIVE_ACCOUNT",
+    "IBKR_ENABLE_LIVE_TRADING",
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ibkr_gateway(monkeypatch):
+    """No test may reach a real TWS / IB Gateway, which needs no credentials
+    at all -- only one running on this machine. The real `ib_async.IB` is
+    never made: a test that wants a gateway passes a fake `ib_factory`. Each
+    test gets an empty client registry, adopts nothing left running by
+    another, and has its clients closed afterwards."""
+    from agent_stonks import ibkr_trading
+
+    for var in _IBKR_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+    def refuse():
+        raise ibkr_trading.IbkrError("tests may not connect to a real TWS / IB Gateway")
+
+    clients: dict = {}
+    monkeypatch.setattr(ibkr_trading, "_default_ib_factory", refuse)
+    monkeypatch.setattr(ibkr_trading, "_clients", clients)
+    monkeypatch.setattr(ibkr_trading, "ADOPT_RUNNING", False)
+    yield
+    for client in list(clients.values()):
+        client.close()
+
+
 @pytest.fixture(autouse=True)
 def _no_live_bar_tiers(monkeypatch):
     """Stub the network tiers `bar_history.fetch_live_bars` adds on top of the
