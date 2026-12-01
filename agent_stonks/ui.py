@@ -140,6 +140,8 @@ from .performance import (
     decision_markers,
     holdings,
     summarize,
+    window_curves,
+    window_points,
 )
 from .profile_model import predicted_open_profile
 from .report import build_report_html
@@ -2974,10 +2976,10 @@ def _agent_performance_panel(symbols: list[str]) -> None:
     _record_live_equity_point(state)
     points = compute_equity_curve(bars_by_symbol, decisions, state.starting_budget, agent_start)
     points = _merge_live_history(state, points, agent_start)
-    markers = decision_markers(decisions, agent_start, points)
     # On a real Alpaca account the account itself is what the portfolio is
     # worth; the curve above is a replay of this session's decisions and cannot
     # see holdings it did not open, unstreamed symbols or outside cash moves.
+    # The whole run's, whatever window the chart shows.
     stats = summarize(points, decisions, state.starting_budget, snap.get("venue_value"))
 
     c1, c2, c3 = st.columns(3)
@@ -2989,18 +2991,35 @@ def _agent_performance_panel(symbols: list[str]) -> None:
     c2.metric("Fees paid", f"${stats['total_fees']:,.2f}")
     c3.metric(_starting_value_label(state), f"${stats['starting_cash']:,.2f}")
 
-    view = st.segmented_control(
-        "Chart",
-        list(_PORTFOLIO_CHART_VIEWS),
-        format_func=_PORTFOLIO_CHART_VIEWS.get,
-        default="value",
-        required=True,
-        key="portfolio_chart_view",
-        label_visibility="collapsed",
-    )
+    with st.container(horizontal=True, horizontal_alignment="distribute"):
+        view = st.segmented_control(
+            "Chart",
+            list(_PORTFOLIO_CHART_VIEWS),
+            format_func=_PORTFOLIO_CHART_VIEWS.get,
+            default="value",
+            required=True,
+            key="portfolio_chart_view",
+            label_visibility="collapsed",
+        )
+        window = st.segmented_control(
+            "Show",
+            list(_PORTFOLIO_CHART_WINDOWS),
+            format_func=_PORTFOLIO_CHART_WINDOWS.get,
+            default="run",
+            required=True,
+            key="portfolio_chart_window",
+            label_visibility="collapsed",
+        )
+    # Drawn in this fragment, whose reruns skip the full run's save.
+    last_setup.remember()
+    window_start = _portfolio_window_start(window)
     label = _basket_label(symbols or state.symbols)
     if view == "value":
-        fig = build_performance_chart(points, markers, label)
+        shown = points if window_start is None else window_points(points, window_start)
+        marked_from = agent_start if window_start is None else max(
+            pd.Timestamp(agent_start), pd.Timestamp(window_start)
+        )
+        fig = build_performance_chart(shown, decision_markers(decisions, marked_from, shown), label)
     else:
         curves = compute_symbol_curves(
             bars_by_symbol,
@@ -3009,6 +3028,8 @@ def _agent_performance_panel(symbols: list[str]) -> None:
             agent_start,
             live_prices={sym: state.mark_price(sym) for sym in bars_by_symbol},
         )
+        if window_start is not None:
+            curves = window_curves(curves, window_start)
         build = build_symbol_pnl_chart if view == "pnl" else build_exposure_chart
         fig = build(curves, label)
     st.plotly_chart(fig, width='stretch')
@@ -3021,6 +3042,27 @@ _PORTFOLIO_CHART_VIEWS: dict[str, str] = {
     "pnl": "P&L by symbol",
     "exposure": "Exposure by symbol",
 }
+
+# How much of the run the Portfolio chart shows: all of it (the agent's start,
+# which may be pre-market or an earlier day), from the latest 09:30 ET open,
+# or the last two hours. Only the chart narrows: the figures above it and the
+# holdings below stay the whole run's, and P&L still counts from the run's
+# start (`window_curves`).
+_PORTFOLIO_CHART_WINDOWS: dict[str, str] = {
+    "run": "Whole run",
+    "session": "Since session start",
+    "2h": "Last 2 hours",
+}
+
+
+def _portfolio_window_start(window: "str | None") -> "datetime | None":
+    """Where the Portfolio chart's window starts; None for the whole run."""
+    now = clock.now()
+    if window == "session":
+        return market_hours.last_session_open(now)
+    if window == "2h":
+        return now - timedelta(hours=2)
+    return None
 
 
 def _basket_label(symbols: list[str]) -> str:

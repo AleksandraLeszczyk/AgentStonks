@@ -95,6 +95,8 @@ KEYS = frozenset({
     "agent_trade_sound_volume",
     "agent_starting_budget",
     "agent_auto_resume",
+    # Portfolio tab
+    "portfolio_chart_window",
 })
 # Keys built from the instrument, the model or the provider on screen.
 PREFIXES = ("apple_trader_", "orchestra_", "agent_llm_model_", "premarket_model_")

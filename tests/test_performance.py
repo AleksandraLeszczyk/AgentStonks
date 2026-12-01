@@ -12,6 +12,8 @@ from agent_stonks.performance import (
     summarize,
     symbol_books,
     total_fees_paid,
+    window_curves,
+    window_points,
 )
 
 SESSION_START = datetime(2024, 1, 15, 13, 20, tzinfo=timezone.utc)
@@ -350,3 +352,54 @@ class TestAppendLivePoint:
             "2026-11-12T15:00", "2026-11-12T15:01", "2026-11-12T15:02",
             "2026-11-13T06:33", "2026-11-13T06:39",
         ]
+
+
+class TestWindowPoints:
+    POINTS = compute_equity_curve({"AAPL": BARS}, [], 10_000.0, SESSION_START)
+
+    def test_the_last_point_before_the_window_is_carried_to_its_start(self):
+        start = datetime(2024, 1, 15, 14, 0, 30, tzinfo=timezone.utc)
+        shown = window_points(self.POINTS, start)
+        assert [p["ts"] for p in shown] == [
+            "2024-01-15T14:00:30+00:00", "2024-01-15T14:01:00+00:00", "2024-01-15T14:02:00+00:00",
+        ]
+        assert shown[0]["value"] == self.POINTS[0]["value"]
+        assert shown[1:] == self.POINTS[1:]
+
+    def test_a_window_starting_on_a_point_carries_nothing(self):
+        start = datetime(2024, 1, 15, 14, 1, tzinfo=timezone.utc)
+        assert window_points(self.POINTS, start) == self.POINTS[1:]
+
+    def test_a_curve_starting_inside_the_window_is_whole(self):
+        assert window_points(self.POINTS, SESSION_START) == self.POINTS
+
+    def test_a_window_after_the_last_point_holds_its_value(self):
+        start = datetime(2024, 1, 15, 15, 0, tzinfo=timezone.utc)
+        (only,) = window_points(self.POINTS, start)
+        assert only["ts"] == "2024-01-15T15:00:00+00:00"
+        assert only["value"] == self.POINTS[-1]["value"]
+
+    def test_the_carried_point_keeps_the_curves_time_zone(self):
+        from agent_stonks.market_hours import MARKET_TZ
+
+        start = datetime(2024, 1, 15, 9, 0, 30, tzinfo=MARKET_TZ)  # 14:00:30 UTC
+        assert window_points(self.POINTS, start)[0]["ts"] == "2024-01-15T14:00:30+00:00"
+
+    def test_nothing_in_nothing_out(self):
+        assert window_points([], SESSION_START) == []
+
+
+class TestWindowCurves:
+    def test_fills_before_the_window_go_but_their_pnl_stays(self):
+        curves = compute_symbol_curves(
+            {"AAPL": BARS, "NVDA": NVDA_BARS}, BASKET, 10_000.0, SESSION_START
+        )
+        start = datetime(2024, 1, 15, 14, 0, 50, tzinfo=timezone.utc)
+        shown = window_curves(curves, start)
+        assert [(f["symbol"], f["action"]) for f in shown["fills"]] == [("AAPL", "sell")]
+        first = shown["points"][0]
+        assert first["ts"] == "2024-01-15T14:00:50+00:00"
+        # As right after the NVDA buy at 14:00:40: each symbol marked at its
+        # fill, so down only its fee -- counted before the window, still there.
+        assert first["pnl"] == pytest.approx({"AAPL": -1.0, "NVDA": -1.0})
+        assert shown["points"][-1] == curves["points"][-1]

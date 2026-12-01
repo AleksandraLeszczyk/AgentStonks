@@ -211,6 +211,43 @@ def decision_markers(
     return markers
 
 
+def window_points(points: list[dict], start: datetime) -> list[dict]:
+    """Time-ordered curve `points` (each with an ISO "ts") as a chart that
+    starts at `start` shows them -- the Portfolio tab's "Since session start"
+    and "Last 2 hours". Every point at or after `start`, led by the last one
+    before it moved to `start`: what the portfolio was worth as the window
+    opens, so the line starts at the window's left edge even when the next
+    point is far off (a night's flat stretch keeps only its ends). With no
+    point before `start` the curve already starts inside the window, and is
+    returned whole."""
+    cutoff = pd.Timestamp(start)
+    before: "dict | None" = None
+    kept: list[dict] = []
+    for point in points:
+        if pd.Timestamp(point["ts"]) < cutoff:
+            before = point
+        else:
+            kept.append(point)
+    if before is not None and (not kept or pd.Timestamp(kept[0]["ts"]) > cutoff):
+        # In the curve's own time zone, so the chart reads one ts format.
+        tz = pd.Timestamp(before["ts"]).tz
+        edge = cutoff.tz_convert(tz) if tz is not None and cutoff.tz is not None else cutoff
+        kept.insert(0, {**before, "ts": edge.isoformat()})
+    return kept
+
+
+def window_curves(curves: dict, start: datetime) -> dict:
+    """`compute_symbol_curves` output from `start` on: its points as
+    `window_points` keeps them, and the fills made at or after `start`. Each
+    symbol's P&L still counts from the run's start -- the window narrows what
+    is shown, not what is counted."""
+    cutoff = pd.Timestamp(start)
+    return {
+        "points": window_points(curves.get("points") or [], start),
+        "fills": [f for f in curves.get("fills") or [] if pd.Timestamp(f["ts"]) >= cutoff],
+    }
+
+
 def total_fees_paid(decisions: list[dict]) -> float:
     return sum(d.get("fee", 0.0) for d in decisions)
 

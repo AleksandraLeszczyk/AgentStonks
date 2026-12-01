@@ -80,6 +80,22 @@ def session_open(now: "datetime | None" = None) -> "datetime | None":
     ).astimezone(timezone.utc)
 
 
+def last_session_open(now: "datetime | None" = None) -> datetime:
+    """The latest regular-session open at or before `now`, in UTC: today's
+    09:30 ET from the bell on, else the last weekday's -- the session in
+    progress, or after the close and before the next bell, the one that ran
+    last. Holidays are not known here, as nowhere else in this module."""
+    et = _as_market_time(now)
+    candidate = et.replace(
+        hour=MARKET_OPEN.hour, minute=MARKET_OPEN.minute, second=0, microsecond=0
+    )
+    if et.time() < MARKET_OPEN:
+        candidate -= timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate.astimezone(timezone.utc)
+
+
 def seconds_until_next_open(now: "datetime | None" = None) -> float:
     """Seconds from `now` to the next regular-session open (always > 0)."""
     base = (now or clock.now()).astimezone(timezone.utc)
