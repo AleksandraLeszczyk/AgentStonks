@@ -642,6 +642,38 @@ APPLE_TRADER_BREACH_UPDATE_BY_TICKER: "dict[str, str]" = {}
 APPLE_TRADER_BREACH_HOLD_BARS = 2
 APPLE_TRADER_BREACH_HOLD_K = 0.05
 
+# How much of the Brownian reach ADR x sqrt(session left)/2 the "brownian" and
+# "conditional" extensions add past the extreme (2026-12-03, the user's
+# request: "current brown movements are too strong"). 1 is the reach as
+# derived -- the expected further run of a driftless walk -- and 0 is no
+# extension at all, the extreme so far: "shift" under `keep_width`. Measured
+# on SIP minute bars that day (399 breakouts, 9 tickers): the walk's *mean* is
+# about right (the further run averaged 0.88 of it) but it is skewed, so a
+# level at the whole reach is reached only a third of the time; 0.5 of it
+# 60%, 0.75 of it 44%. A level the price has to reach to sell is a median
+# question, not a mean one. 1 by default so no pair changes until a tuning
+# job says so; a record from before it replays at 1 (`_APPLE_LEGACY`).
+APPLE_TRADER_BREACH_REACH_K = 1.0
+# Whether an extension shrinks as the session runs down (2026-12-03). Without
+# it the reach is the one left at the minute of the breach and stays: a 10:00
+# extension of half an ADR still stands at 15:00, when a walk is expected to
+# add a third of that. With it, each bar an extended side is pulled in to the
+# session's extreme plus the reach left at that bar -- inward only, never past
+# the extreme, and the side that follows at the unit's width with it. Off by
+# default and in every record from before it.
+APPLE_TRADER_BREACH_DECAY = False
+# Whether a buy level the range update moved onto the price must be re-armed
+# before it buys (2026-12-03). An update moves both levels, so on the bar of a
+# breach the buy level can land at or over where that bar traded -- above the
+# breakout itself under a Brownian extension larger than buy_k x the unit, or
+# back up over the price as a shrinking extension of the low pulls the range
+# up -- and the same bar then "touches" it. (A low breach itself moves both
+# levels down, never onto the price.) With
+# this on, such a level buys only after a bar has traded wholly above it and
+# the price has come back down to it: a dip, not a level that moved onto the
+# price. Off by default and in every record from before it.
+APPLE_TRADER_BREACH_REARM = False
+
 # Whether the forecast is always widened to hold what the session has actually
 # printed (`day_range.contain_session`). The 9:35 forecast is already
 # clipped to contain the opening five minutes; this

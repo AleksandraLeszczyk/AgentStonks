@@ -286,6 +286,15 @@ _APPLE_LEGACY = {
     # whatever the forecast did after (before 2026-10-25). False is that rule,
     # and it is left out of the signature.
     "breaker_until_revised": False,
+    # And a Brownian extension was the whole reach left at the minute of the
+    # breach, held there however late the day got, and the bar of an update
+    # could buy at a level the update had just moved onto the price (before
+    # 2026-12-03). 1, False and False are those rules, also today's defaults,
+    # kept here so they mean the same if the defaults move; each is left out
+    # of the signature at that value.
+    "breach_reach_k": 1.0,
+    "breach_decay": False,
+    "breach_rearm": False,
 }
 
 

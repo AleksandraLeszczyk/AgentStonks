@@ -299,3 +299,117 @@ class TestMarketDate:
             assert D.market_date() == pd.Timestamp("2026-08-07")
         finally:
             clock.clear()
+
+
+class TestReachScale:
+    """`reach_k` (2026-12-03): the share of the Brownian reach an extension
+    adds past the extreme -- 1 the reach as derived, 0 none at all."""
+
+    FORECAST = {"pred_high": 110.0, "pred_low": 100.0, "adr14_abs": 10.0}
+    NOON = 240.0
+
+    def _update(self, policy, high, low, reach_k, width=10.0, extend=(False, False)):
+        return D.updated_range(
+            self.FORECAST, session_high=high, session_low=low, minutes_left=self.NOON,
+            policy=policy, width=width, extend=extend, reach_k=reach_k,
+        )
+
+    @pytest.mark.parametrize("width", [10.0, None])
+    def test_it_scales_the_brownian_extension(self, width):
+        reach = D.brownian_reach(10.0, self.NOON)
+        high, _ = self._update(D.BREACH_BROWNIAN, 112.5, 107.0, 0.5, width)
+        assert high == pytest.approx(112.5 + 0.5 * reach)
+        _, low = self._update(D.BREACH_BROWNIAN, 103.0, 99.0, 0.25, width)
+        assert low == pytest.approx(99.0 - 0.25 * reach)
+
+    def test_and_a_held_conditional_one(self):
+        reach = D.brownian_reach(10.0, self.NOON)
+        high, low = self._update(D.BREACH_CONDITIONAL, 112.5, 107.0, 0.5, extend=(True, False))
+        assert high == pytest.approx(112.5 + 0.5 * reach)
+        assert high - low == pytest.approx(10.0)
+
+    def test_one_is_the_reach_as_it_always_was(self):
+        for policy in (D.BREACH_BROWNIAN, D.BREACH_CONDITIONAL):
+            assert self._update(policy, 112.5, 107.0, 1.0, extend=(True, False)) == (
+                D.updated_range(
+                    self.FORECAST, session_high=112.5, session_low=107.0,
+                    minutes_left=self.NOON, policy=policy, width=10.0, extend=(True, False),
+                )
+            )
+
+    def test_zero_is_the_extreme_so_far(self):
+        """With the unit's width kept, no extension is "shift" exactly."""
+        for high, low in ((112.5, 107.0), (104.0, 97.0), (113.0, 98.0)):
+            assert self._update(D.BREACH_BROWNIAN, high, low, 0.0) == self._update(
+                D.BREACH_SHIFT, high, low, 0.0
+            )
+
+    def test_policies_without_an_extension_ignore_it(self):
+        for policy in (D.BREACH_SHIFT, D.BREACH_EXTREME, D.BREACH_OFF):
+            assert self._update(policy, 112.5, 107.0, 0.3) == self._update(
+                policy, 112.5, 107.0, 1.0
+            )
+
+
+class TestDecayedRange:
+    """`decayed_range` (2026-12-03): an extended side pulled in to the
+    session's extreme plus the reach left now -- inward only, never inside the
+    extreme, the other side following at the width."""
+
+    ADR = 10.0
+
+    def _decay(self, high, low, minutes_left, extended, session=(112.0, 103.0),
+               width=10.0, reach_k=1.0):
+        return D.decayed_range(
+            high, low, session_high=session[0], session_low=session[1], adr=self.ADR,
+            minutes_left=minutes_left, reach_k=reach_k, extended=extended, width=width,
+        )
+
+    def test_an_extended_high_comes_in_to_the_reach_left_now(self):
+        # Extended at 10:00 by the 10:00 reach; at 14:00 only the 14:00 one is left.
+        morning = D.brownian_reach(self.ADR, 360.0)
+        high = 112.0 + morning
+        afternoon = D.brownian_reach(self.ADR, 120.0)
+        new_high, new_low = self._decay(high, high - 10.0, 120.0, (True, False))
+        assert new_high == pytest.approx(112.0 + afternoon)
+        # The low follows at the width, held to what the session printed.
+        assert new_low == pytest.approx(min(new_high - 10.0, 103.0))
+
+    def test_it_never_pushes_a_side_out(self):
+        """A side already nearer the extreme than the reach left -- one a
+        smaller earlier reach put there -- stays where it is."""
+        assert self._decay(112.5, 102.5, 300.0, (True, False)) == (112.5, 102.5)
+
+    def test_it_never_goes_inside_the_extreme(self):
+        """At the bell there is no reach left: the side sits on the extreme,
+        so a decay alone can never make the next bar a breach."""
+        high, _ = self._decay(115.0, 105.0, 0.0, (True, False))
+        assert high == 112.0
+
+    def test_a_side_that_is_no_extension_is_left_alone(self):
+        """The model's own number, or a side that followed: nothing to shrink."""
+        assert self._decay(116.0, 100.0, 60.0, (False, False)) == (116.0, 100.0)
+
+    def test_an_extended_low_comes_in_and_the_high_follows(self):
+        session = (108.0, 99.0)
+        low = 99.0 - D.brownian_reach(self.ADR, 360.0)
+        new_high, new_low = self._decay(low + 10.0, low, 60.0, (False, True), session=session)
+        assert new_low == pytest.approx(99.0 - D.brownian_reach(self.ADR, 60.0))
+        assert new_high == pytest.approx(max(new_low + 10.0, 108.0))
+
+    def test_without_a_width_only_the_extended_side_moves(self):
+        high = 112.0 + D.brownian_reach(self.ADR, 360.0)
+        new_high, new_low = self._decay(high, 100.0, 60.0, (True, False), width=None)
+        assert new_high == pytest.approx(112.0 + D.brownian_reach(self.ADR, 60.0))
+        assert new_low == 100.0
+
+    def test_both_sides_extended_each_shrink_on_their_own(self):
+        far = D.brownian_reach(self.ADR, 360.0)
+        near = D.brownian_reach(self.ADR, 60.0)
+        high, low = self._decay(112.0 + far, 103.0 - far, 60.0, (True, True))
+        assert (high, low) == pytest.approx((112.0 + near, 103.0 - near))
+
+    def test_the_reach_is_scaled_like_the_extension(self):
+        high = 112.0 + 0.5 * D.brownian_reach(self.ADR, 360.0)
+        new_high, _ = self._decay(high, high - 10.0, 60.0, (True, False), reach_k=0.5)
+        assert new_high == pytest.approx(112.0 + 0.5 * D.brownian_reach(self.ADR, 60.0))

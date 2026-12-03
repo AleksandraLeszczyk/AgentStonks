@@ -363,3 +363,46 @@ class TestTuningSwitches:
         assert list(app.dataframe[0].value["status"]) == ["never traded"]
         assert list(app.dataframe[0].value["shown"]) == [None]  # nothing selected
         assert self.read(app)["skip_events"] == ["cpi"]
+
+
+class TestForecastBreach:
+    """Which sessions traded outside their morning forecast (2026-12-03): what
+    the Tuning tab's breach-day switches sort a job's sessions by."""
+
+    MADE = "2026-10-14 09:34"   # the forecast is made at the close of 9:34
+
+    @staticmethod
+    def bar(hhmm: str, high: float, low: float) -> dict:
+        """A stored minute bar, stamped in UTC as the store keeps them (EDT)."""
+        hour, minute = map(int, hhmm.split(":"))
+        return {"t": f"2026-10-14T{hour + 4:02d}:{minute:02d}:00Z", "h": high, "l": low}
+
+    def test_a_session_inside_its_forecast_is_a_no_breach_day(self):
+        bars = [self.bar("09:40", 104.0, 101.0), self.bar("15:59", 109.5, 103.0)]
+        read = sd.forecast_breach(bars, 110.0, 100.0, self.MADE)
+        assert read == {"kind": sd.NO_BREACH, "high": None, "low": None,
+                        "top": 109.5, "bottom": 101.0}
+
+    def test_the_first_bar_through_each_side_is_named(self):
+        bars = [self.bar("10:15", 110.5, 108.0), self.bar("11:00", 111.0, 107.0),
+                self.bar("13:20", 104.0, 99.5)]
+        read = sd.forecast_breach(bars, 110.0, 100.0, self.MADE)
+        assert read["kind"] == sd.BREACH
+        assert (read["high"], read["low"]) == ("10:15", "13:20")
+        assert (read["top"], read["bottom"]) == (111.0, 99.5)
+
+    def test_the_opening_window_and_the_after_hours_do_not_count(self):
+        """The window is inside the forecast by its 9:35 clip; 16:00 on is not
+        the session any trader reads."""
+        bars = [self.bar("09:31", 112.0, 98.0), self.bar("09:34", 111.0, 99.0),
+                self.bar("12:00", 105.0, 104.0), self.bar("16:00", 115.0, 95.0)]
+        read = sd.forecast_breach(bars, 110.0, 100.0, self.MADE)
+        assert read["kind"] == sd.NO_BREACH
+        assert (read["top"], read["bottom"]) == (105.0, 104.0)
+
+    def test_no_bars_is_no_breach_and_no_extremes(self):
+        read = sd.forecast_breach([], 110.0, 100.0, self.MADE)
+        assert read["kind"] == sd.NO_BREACH and read["top"] is None
+
+    def test_both_kinds_are_labelled(self):
+        assert set(sd.BREACH_LABELS) == set(sd.BREACH_KINDS) == {sd.BREACH, sd.NO_BREACH}

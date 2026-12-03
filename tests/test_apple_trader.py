@@ -2876,6 +2876,363 @@ class TestConditionalBrownian:
             AppleTraderConfig(model_key="highlow", breach_update="conditional", **bad)
 
 
+def _brownian_reach(ts) -> float:
+    """The whole Brownian reach FORECAST's $10 ADR has left at bar `ts`."""
+    return at.day_range.brownian_reach(10.0, at.day_range.minutes_left_at(ts))
+
+
+class TestBreachReach:
+    """`breach_reach_k` (2026-12-03): how much of the Brownian reach an
+    extension adds past the extreme. 1 is the reach as it always was; 0 leaves
+    the breached side at the extreme. A bar printing $111 breaches FORECAST's
+    $110 predicted high at 10:35, with about $4.60 of reach left on its $10 ADR.
+    Measured on 2026-12-03 the run past a breach averaged 0.88 of the reach but
+    reached it only a third of the time, which is what a smaller share is for."""
+
+    def _breach(self, state, monkeypatch, **kwargs):
+        tape = Tape(monkeypatch)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=FakeBroker(108.0))
+        trader = at.DayRangeTrader(dayrange_config(**kwargs))
+        tape.append(110.8, low=110.5, high=111.0)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        return tape, trader
+
+    def test_half_the_reach_extends_half_as_far(self, state, market_open, monkeypatch):
+        tape, trader = self._breach(
+            state, monkeypatch, breach_update="brownian", breach_reach_k=0.5
+        )
+        reach = _brownian_reach(tape.index[-1])
+        assert trader.plan["pred_high"] == pytest.approx(111.0 + 0.5 * reach)
+        assert trader.plan["buy_level"] == pytest.approx(trader.plan["pred_high"] - 7.5)
+        line = next(e["text"] for e in state.agent_log if "forecast updated" in e["text"])
+        assert f"${0.5 * reach:,.2f} — 0.5 × the ${reach:,.2f} a driftless walk" in line
+
+    def test_the_whole_reach_is_the_extension_as_it_was(self, state, market_open, monkeypatch):
+        tape, trader = self._breach(state, monkeypatch, breach_update="brownian")
+        reach = _brownian_reach(tape.index[-1])
+        assert trader.plan["pred_high"] == pytest.approx(111.0 + reach)
+        line = next(e["text"] for e in state.agent_log if "forecast updated" in e["text"])
+        assert f"extended by the ${reach:,.2f} a driftless walk" in line
+        assert " × the " not in line
+
+    def test_no_reach_leaves_the_breached_side_at_the_extreme(
+        self, state, market_open, monkeypatch
+    ):
+        _, trader = self._breach(state, monkeypatch, breach_update="brownian", breach_reach_k=0.0)
+        assert trader.plan["pred_high"] == pytest.approx(111.0)
+        assert trader.plan["pred_low"] == pytest.approx(95.0)
+
+    def test_a_held_breach_is_extended_by_the_same_share(self, state, market_open, monkeypatch):
+        """Under "conditional" the share applies to the extension a held
+        breach earns: $111 then $110.60, both $0.50 past the $110 it broke."""
+        tape = Tape(monkeypatch)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=FakeBroker(108.0))
+        trader = at.DayRangeTrader(dayrange_config(
+            breach_update="conditional", breach_reach_k=0.5,
+        ))
+        for high in (111.0, 110.6):
+            tape.append(high - 0.2, high=high, low=high - 0.2)
+            trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert trader.plan["pred_high"] == pytest.approx(
+            111.0 + 0.5 * _brownian_reach(tape.index[-1])
+        )
+
+    def test_its_signature(self):
+        brownian = config_signature(dayrange_config(breach_update="brownian"))
+        assert ",reach=" not in brownian and ",decay" not in brownian
+        assert ",breach=brownian,reach=0.5" in config_signature(
+            dayrange_config(breach_update="brownian", breach_reach_k=0.5)
+        )
+        assert ",reach=0.5" in config_signature(
+            dayrange_config(breach_update="conditional", breach_reach_k=0.5)
+        )
+        # The policies that extend nothing have nothing for it to scale.
+        assert config_signature(
+            dayrange_config(breach_update="shift", breach_reach_k=0.5)
+        ) == config_signature(dayrange_config(breach_update="shift"))
+
+    def test_it_is_bounded(self):
+        with pytest.raises(ValueError):
+            dayrange_config(breach_update="brownian", breach_reach_k=-0.1)
+        with pytest.raises(ValueError):
+            dayrange_config(breach_update="brownian", breach_reach_k=3.5)
+
+    def test_a_record_from_before_the_three_replays_as_it_was(self):
+        from simlab.rule_agents import _apple_from_record
+
+        old = asdict(dayrange_config(breach_update="brownian", keep_width=True))
+        for key in ("breach_reach_k", "breach_decay", "breach_rearm"):
+            old.pop(key)
+        replayed = _apple_from_record(old)
+        assert (replayed.breach_reach_k, replayed.breach_decay, replayed.breach_rearm) == (
+            1.0, False, False,
+        )
+        assert config_signature(replayed) == config_signature(
+            dayrange_config(breach_update="brownian", keep_width=True)
+        )
+
+
+class TestBreachDecay:
+    """`breach_decay` (2026-12-03): an extension shrinks with the time left. At
+    each bar the extended side stands at the session's extreme plus the reach
+    left at that bar -- never further out than it was -- so a breach at 10:35
+    still hangs $4.60 over the $111 extreme at 10:35 but only $2.77 by 14:00.
+    The tape broke nothing on those bars: a shrink is neither logged as an
+    update nor counted, and a circuit breaker's pause waits on for one it did."""
+
+    CONFIG = dict(breach_update="brownian", breach_decay=True)
+
+    def _run(self, state, monkeypatch, broker=None, **kwargs):
+        broker = broker or FakeBroker(108.0)
+        tape = Tape(monkeypatch, broker)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
+        trader = at.DayRangeTrader(dayrange_config(**{**self.CONFIG, **kwargs}))
+        tape.append(110.8, low=110.5, high=111.0)            # 10:35, through $110
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        return tape, tracker, trader
+
+    @staticmethod
+    def _updates(state) -> list:
+        return [e["text"] for e in state.agent_log if "forecast updated" in e.get("text", "")]
+
+    def test_the_extension_shrinks_with_the_clock(self, state, market_open, monkeypatch):
+        tape, tracker, trader = self._run(state, monkeypatch)
+        breach_at = tape.index[-1]
+        assert trader.plan["pred_high"] == pytest.approx(111.0 + _brownian_reach(breach_at))
+        assert "shrinking with the time left from here" in self._updates(state)[0]
+
+        tape.append(108.0, low=107.8, high=108.2, offset=270)   # 14:00, inside it
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert trader.plan["pred_high"] == pytest.approx(111.0 + _brownian_reach(tape.index[-1]))
+        assert trader.plan["buy_level"] == pytest.approx(trader.plan["pred_high"] - 7.5)
+        assert trader.plan["pred_low"] == pytest.approx(95.0)
+        assert trader.plan["range_updates"] == 1
+        assert len(self._updates(state)) == 1
+
+    def test_without_it_the_extension_stays_where_the_breach_left_it(
+        self, state, market_open, monkeypatch
+    ):
+        tape, tracker, trader = self._run(state, monkeypatch, breach_decay=False)
+        held = 111.0 + _brownian_reach(tape.index[-1])
+        tape.append(108.0, low=107.8, high=108.2, offset=270)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert trader.plan["pred_high"] == pytest.approx(held)
+
+    def test_a_new_breach_extends_again_from_the_new_extreme(
+        self, state, market_open, monkeypatch
+    ):
+        tape, tracker, trader = self._run(state, monkeypatch)
+        tape.append(108.0, low=107.8, high=108.2, offset=270)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        shrunk = trader.plan["pred_high"]
+        tape.append(shrunk + 0.3, low=shrunk, high=shrunk + 0.5, offset=271)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert trader.plan["pred_high"] == pytest.approx(
+            shrunk + 0.5 + _brownian_reach(tape.index[-1])
+        )
+        assert trader.plan["range_updates"] == 2
+
+    def test_a_side_moved_only_to_the_extreme_does_not_shrink(
+        self, state, market_open, monkeypatch
+    ):
+        """With no reach there is no extension: the high stays the $111 the
+        session printed, however late it gets."""
+        tape, tracker, trader = self._run(state, monkeypatch, breach_reach_k=0.0)
+        assert not trader.plan.get("extended")
+        tape.append(108.0, low=107.8, high=108.2, offset=270)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert trader.plan["pred_high"] == pytest.approx(111.0)
+
+    def test_the_rows_carry_it_and_a_restart_goes_on_shrinking_it(
+        self, state, market_open, monkeypatch
+    ):
+        tape, tracker, _ = self._run(state, monkeypatch)
+        row = state.apple_trader_levels["rows"][-1]
+        assert row["extended"] == ["high"] and row["revised_at"]
+
+        restarted = at.DayRangeTrader(dayrange_config(**self.CONFIG))
+        tape.append(108.0, low=107.8, high=108.2, offset=270)
+        restarted.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert restarted.plan["pred_high"] == pytest.approx(
+            111.0 + _brownian_reach(tape.index[-1])
+        )
+        assert len(self._updates(state)) == 1
+
+    def test_the_rows_say_nothing_of_it_while_it_is_off(self, state, market_open, monkeypatch):
+        self._run(state, monkeypatch, breach_decay=False)
+        row = state.apple_trader_levels["rows"][-1]
+        assert "extended" not in row and "revised_at" not in row
+
+    def test_a_breakers_pause_holds_while_it_shrinks_and_ends_on_a_breach(
+        self, state, market_open, monkeypatch
+    ):
+        """Bought $0.50 over the extended buy level and closed flat at the fill
+        by the closing rule: nothing won, so paused until the tape revises the
+        forecast -- which the clock shrinking it is not. (Flat, not at the sell
+        level: a sale up there would lift the session's high, and the shrink
+        is towards that high plus the reach left.)"""
+        broker = FakeBroker(108.0)
+        tape, tracker, trader = self._run(
+            state, monkeypatch, broker=broker, min_win_k=0.8, breaker_until_revised=True,
+        )
+        buy = trader.plan["buy_level"]
+        tape.append(buy + 0.5, low=buy - 0.05, high=buy + 0.6)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
+        tape.append(buy + 0.5)
+        monkeypatch.setattr(at.DayRangeTrader, "closing_soon", lambda self: True)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "sold"
+        monkeypatch.setattr(at.DayRangeTrader, "closing_soon", lambda self: False)
+        assert trader.plan.get("paused")
+
+        shrunk_buy = 111.0 + _brownian_reach(Tape.OPEN + pd.Timedelta(minutes=270)) - 7.5
+        tape.append(shrunk_buy + 0.1, low=shrunk_buy - 0.2, high=shrunk_buy + 0.3, offset=270)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        assert trader.plan["buy_level"] == pytest.approx(shrunk_buy)
+        assert trader.plan.get("paused")
+
+        high = trader.plan["pred_high"]
+        tape.append(high + 0.3, low=high, high=high + 0.5, offset=271)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert not trader.plan.get("paused")
+        assert any("the forecast has been revised" in e.get("text", "") for e in state.agent_log)
+
+    def test_a_session_high_since_the_breach_holds_it_up(self, state, market_open, monkeypatch):
+        """The shrink is towards the extreme so far plus the reach left, and
+        a bar that ran up to $114 without breaching raised that extreme: at
+        14:00 $114 + $2.77 is over the $115.56 the breach left, so it holds."""
+        tape, tracker, trader = self._run(state, monkeypatch)
+        held = trader.plan["pred_high"]
+        tape.append(113.8, low=113.5, high=114.0)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        tape.append(108.0, low=107.8, high=108.2, offset=270)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert trader.plan["pred_high"] == pytest.approx(held, abs=0.05)
+        assert trader.plan["pred_high"] <= held
+
+    def test_its_signature(self):
+        on = config_signature(dayrange_config(**self.CONFIG))
+        assert ",breach=brownian,decay" in on
+        assert ",decay" not in config_signature(dayrange_config(breach_update="brownian"))
+        # Nothing to shrink: no reach, or a policy that never extends.
+        assert ",decay" not in config_signature(
+            dayrange_config(**self.CONFIG, breach_reach_k=0.0)
+        )
+        assert config_signature(
+            dayrange_config(breach_update="shift", breach_decay=True)
+        ) == config_signature(dayrange_config(breach_update="shift"))
+
+
+class TestBreachRearm:
+    """`breach_rearm` (2026-12-03): a buy level the bar's own range update moved
+    onto the price waits for a dip. At buy_k 0.3 under "brownian", a bar
+    printing $111 moves the $110 high to $111 plus the $4.60 of reach left at
+    10:35, and the buy level from $107 to about $112.60 -- over the whole bar
+    that moved it, which then "touches" a level it never dipped to."""
+
+    OLD_BUY = 107.0     # 110 - 0.3 x 10
+
+    def _config(self, **kwargs):
+        return dayrange_config(**{
+            "breach_update": "brownian", "buy_k": 0.3, "breach_rearm": True, **kwargs,
+        })
+
+    def _breach(self, state, monkeypatch, low=110.5, **kwargs):
+        broker = FakeBroker(110.8)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
+        tape = Tape(monkeypatch, broker)
+        trader = at.DayRangeTrader(self._config(**kwargs))
+        tape.append(110.8, low=low, high=111.0)
+        return tape, tracker, trader, trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+
+    def test_the_bar_that_moved_it_does_not_buy(self, state, market_open, monkeypatch):
+        tape, tracker, trader, result = self._breach(state, monkeypatch)
+        buy = trader.plan["buy_level"]
+        assert buy == pytest.approx(111.0 + _brownian_reach(tape.index[-1]) - 3.0)
+        assert result == "hold" and not tracker.position_for(TICKER)
+        assert trader.plan["disarmed"]["level"] == pytest.approx(buy)
+        line = next(e["text"] for e in state.agent_log if "onto the price" in e.get("text", ""))
+        assert f"from ${self.OLD_BUY:,.2f} to ${buy:,.2f}" in line
+
+    def test_without_it_that_bar_buys(self, state, market_open, monkeypatch):
+        _, tracker, trader, result = self._breach(state, monkeypatch, breach_rearm=False)
+        assert result == "bought" and tracker.position_for(TICKER) > 0
+        assert "disarmed" not in trader.plan
+
+    def test_it_waits_for_a_bar_wholly_above_then_the_next_dip_buys(
+        self, state, market_open, monkeypatch
+    ):
+        tape, tracker, trader, _ = self._breach(state, monkeypatch)
+        buy = trader.plan["buy_level"]
+
+        tape.append(buy + 0.1, low=buy - 0.2, high=buy + 0.3)   # still on it
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        assert trader.plan.get("disarmed")
+
+        tape.append(buy + 0.6, low=buy + 0.4, high=buy + 0.8)   # wholly above
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        assert "disarmed" not in trader.plan
+        assert any("armed again" in e.get("text", "") for e in state.agent_log)
+
+        tape.append(buy + 0.1, low=buy - 0.2, high=buy + 0.3)   # a dip to it
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
+
+    def test_a_bar_that_reached_the_old_level_dipped_anyway(
+        self, state, market_open, monkeypatch
+    ):
+        _, tracker, trader, result = self._breach(state, monkeypatch, low=self.OLD_BUY - 0.1)
+        assert result == "bought"
+        assert "disarmed" not in trader.plan
+
+    def test_a_restart_keeps_it_waiting(self, state, market_open, monkeypatch):
+        tape, tracker, trader, _ = self._breach(state, monkeypatch)
+        trader.publish_memory(state)
+        assert state.apple_trader_levels["memory"]["disarmed"]
+        buy = trader.plan["buy_level"]
+
+        restarted = at.DayRangeTrader(self._config())
+        tape.append(buy + 0.1, low=buy - 0.2, high=buy + 0.3)
+        assert restarted.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        assert restarted.plan.get("disarmed")
+
+    def test_a_restart_with_it_off_forgets_it(self, state, market_open, monkeypatch):
+        tape, tracker, trader, _ = self._breach(state, monkeypatch)
+        trader.publish_memory(state)
+        buy = trader.plan["buy_level"]
+
+        restarted = at.DayRangeTrader(self._config(breach_rearm=False))
+        tape.append(buy + 0.1, low=buy - 0.2, high=buy + 0.3)
+        assert restarted.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
+
+    @pytest.mark.parametrize("rearm", [True, False])
+    def test_a_late_start_finds_it_waiting(self, state, market_open, monkeypatch, rearm):
+        """Started after the breach: the catch-up walks the bar that moved the
+        level, and the first bar it trades on is still on it."""
+        broker = FakeBroker(110.8)
+        tape = Tape(monkeypatch, broker)
+        tape.append(110.8, low=110.5, high=111.0)
+        buy = 111.0 + _brownian_reach(tape.index[-1]) - 3.0
+        tape.append(buy + 0.1, low=buy - 0.2, high=buy + 0.3)
+        trader = at.DayRangeTrader(self._config(breach_rearm=rearm))
+        result = trader.run_cycle(
+            DAYRANGE_BUNDLE, state, DecisionTracker(starting_cash=10_000.0, broker=broker)
+        )
+        caught_up = next(e["text"] for e in state.agent_log if "caught up" in e.get("text", ""))
+        if rearm:
+            assert result == "hold" and trader.plan.get("disarmed")
+            assert "waits for one before it buys" in caught_up
+        else:
+            assert result == "bought"
+            assert "waits for one" not in caught_up
+
+    def test_its_signature(self):
+        assert ",rearm" in config_signature(self._config())
+        assert ",rearm" not in config_signature(self._config(breach_rearm=False))
+        # With the forecast held all day nothing can move a level onto the price.
+        assert config_signature(dayrange_config(breach_rearm=True)) == config_signature(
+            dayrange_config()
+        )
+
+
 class TestOpeningWindowRevision:
     """The opening window is read as the forecast read it (`or_high`/`or_low`).
 

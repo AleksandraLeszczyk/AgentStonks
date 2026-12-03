@@ -66,7 +66,7 @@ import sys
 import time
 import uuid
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timezone
 from itertools import combinations, product
 from pathlib import Path
@@ -188,6 +188,13 @@ TUNABLES: "dict[str, Tunable]" = {
         ),
         Tunable(
             "stop_gain_fraction", "Stop loss (× the predicted gain)", 0.0, 3.0, 0.05,
+            (0.0, 1.0, 0.25),
+        ),
+        # Under "brownian" or "conditional": the share of the Brownian reach an
+        # extension adds past the extreme. 0 is the extreme so far, 1 the walk's
+        # expected further run (2026-12-03).
+        Tunable(
+            "breach_reach_k", "Breach extension (× Brownian reach)", 0.0, 3.0, 0.05,
             (0.0, 1.0, 0.25),
         ),
         Tunable(
@@ -350,6 +357,9 @@ class Choice:
     #: an earlier rule stays a valid option so a stored job still reads back,
     #: but is not offered again.
     offered: "tuple[str, ...]" = ()
+    #: option -> a chart tick, for options that are not words themselves: a
+    #: switch's True and False tick as "on" and "off".
+    ticks: "dict" = field(default_factory=dict)
 
     @property
     def pickable(self) -> "tuple[str, ...]":
@@ -369,6 +379,20 @@ CHOICES: "dict[str, Choice]" = {
             "take_trigger", "Take short of the sell level",
             tuple(TAKE_TRIGGERS), dict(TAKE_TRIGGER_LABELS), short="Take trigger",
         ),
+        # Two switches as two-option rules (2026-12-03): the options are the
+        # field's own values, so a cell's overrides are a config's as they are.
+        Choice(
+            "breach_decay", "Breach extension shrinks with the time left",
+            (False, True),
+            {False: "Held where the breach left it", True: "Shrinks with the time left"},
+            short="Extension shrinks", ticks={False: "off", True: "on"},
+        ),
+        Choice(
+            "breach_rearm", "A buy level moved onto the price waits for a dip",
+            (False, True),
+            {False: "Buys on the bar that moved it", True: "Waits for a dip"},
+            short="Re-arm after update", ticks={False: "off", True: "on"},
+        ),
     )
 }
 
@@ -385,6 +409,9 @@ SWEEPABLE: "tuple[str, ...]" = (
     "sell_k",
     "sell_gain_k",
     "breach_update",
+    "breach_reach_k",
+    "breach_decay",
+    "breach_rearm",
     "stop_gain_fraction",
     "momentum_confirmation_bars",
     "take_fraction",
@@ -424,7 +451,7 @@ PROBABILITY_AXES: "tuple[str, ...]" = (
 )
 # A hybrid on GoodMoments' rules (`apple_models.levels_of`) reads those, plus
 # the buy level its second vote is made at and how a breach moves it.
-HYBRID_LEVEL_AXES: "tuple[str, ...]" = ("buy_k", "breach_update")
+HYBRID_LEVEL_AXES: "tuple[str, ...]" = ("buy_k", "breach_update", "breach_reach_k", "breach_decay")
 # What a new grid on each rule set starts from.
 DEFAULT_AXES = {
     STRATEGY_DAYRANGE: ("buy_k", "sell_k"),
@@ -510,7 +537,10 @@ def axis_tick(name: str, value) -> str:
     The sentence in `Choice.labels` is the axis *title*'s job; repeated down
     the side of a heatmap it is most of the chart.
     """
-    return str(value) if name in CHOICES else value_label(name, value)
+    choice = CHOICES.get(name)
+    if choice is not None:
+        return choice.ticks.get(value, str(value))
+    return value_label(name, value)
 
 
 # Wall-clock seconds one worker spends replaying one session, for the form's
@@ -1776,10 +1806,19 @@ def combine(overrides: dict, parts: "list[dict | None]") -> "dict | None":
 # day, so the question needs no replay.
 
 
-def exclude_days(cell: "dict | None", days, starting_cash: float) -> "dict | None":
+def exclude_days(
+    cell: "dict | None", days, starting_cash: float, drop: bool = False,
+) -> "dict | None":
     """`cell` as if its configuration had sat `days` out: each one's profit
     taken back out, and the session kept as one that did not trade -- what the
     days-off rule does, so a profit a session still counts it.
+
+    With `drop` the sessions leave the count as well: not sat out but not
+    looked at -- the breach-day switches (2026-12-03), which read a job over
+    the sessions the tape did (or did not) trade outside the forecast. No
+    configuration can sit out a day it learns the kind of only at 10:15, so a
+    profit a session, a Sharpe ratio and the worst day are then the kept
+    sessions' alone (`dropped_days` lists the rest).
 
     Exact for the day itself. The days after it are kept as replayed, though
     sitting one out would have left them a different cash to size from; the
@@ -1796,16 +1835,21 @@ def exclude_days(cell: "dict | None", days, starting_cash: float) -> "dict | Non
     days = set(days)
     daily = dict(cell.get("daily") or {})
     counts = cell.get("day_counts")
+    present = sorted(days & set(daily))
     gone = [
-        day for day in sorted(days & set(daily))
+        day for day in present
         if float(daily[day]) != 0.0 or day in (counts or {})
     ]
-    if not gone:
+    if not gone and not (drop and present):
         return cell
     out = {**cell}
     removed = sum(float(daily[day]) for day in gone)
     for day in gone:
         daily[day] = 0.0
+    if drop:
+        for day in present:
+            del daily[day]
+        out.update(days=int(cell["days"]) - len(present), dropped_days=present)
     profits = list(daily.values())
     out.update(
         profit=round(float(cell["profit"]) - removed, 2),
@@ -1817,8 +1861,9 @@ def exclude_days(cell: "dict | None", days, starting_cash: float) -> "dict | Non
         days_down=sum(1 for p in profits if p < -_FLAT_DAY_USD),
         worst_day=min(profits) if profits else 0.0,
         best_day=max(profits) if profits else 0.0,
-        excluded_days=sorted(days & set(daily)),
     )
+    if not drop:
+        out["excluded_days"] = sorted(days & set(daily))
     if counts is not None:
         lost = [counts[day] for day in gone if day in counts]
         minus = lambda field, key: (  # noqa: E731
@@ -1839,31 +1884,42 @@ def exclude_days(cell: "dict | None", days, starting_cash: float) -> "dict | Non
     return out
 
 
-def without_days(record: dict, days, skip_events=()) -> dict:
+def without_days(record: dict, days, skip_events=(), drop: bool = False) -> dict:
     """The job as if its base had also sat out the `skip_events` categories,
     which take `days` out of every replay (`exclude_days`): every dataset's
     cells and baseline, the base configuration's days-off rule, and the pick
     re-read off the new sum. The stored record is not touched; with no days
     and no categories it comes back as it is.
+
+    With `drop` the days leave every replay's session count too
+    (`exclude_days`) and the base is left as it is: the job read over the other
+    sessions only, which no days-off rule could trade (`dropped_days`).
     """
     days = set(days)
     if not days and not skip_events:
         return record
     cash = float(record["spec"].get("starting_cash") or 0.0)
     base = dict(record["spec"]["base"])
-    base["skip_events"] = list(event_days.normalise([*(base.get("skip_events") or ()), *skip_events]))
+    if not drop:
+        base["skip_events"] = list(
+            event_days.normalise([*(base.get("skip_events") or ()), *skip_events])
+        )
     out = {
         **record,
         "spec": {**record["spec"], "base": base},
         "cells": {
-            name: [exclude_days(c, days, cash) for c in found]
+            name: [exclude_days(c, days, cash, drop=drop) for c in found]
             for name, found in record["cells"].items()
         },
         "baseline": {
-            name: exclude_days(cell, days, cash) for name, cell in record["baseline"].items()
+            name: exclude_days(cell, days, cash, drop=drop)
+            for name, cell in record["baseline"].items()
         },
-        "excluded_days": sorted(days),
     }
+    if drop:
+        out["dropped_days"] = sorted({*(record.get("dropped_days") or ()), *days})
+    else:
+        out["excluded_days"] = sorted(days)
     return refresh_pick(out)
 
 

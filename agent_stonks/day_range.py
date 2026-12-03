@@ -172,6 +172,7 @@ def updated_range(
     contain: bool = False,
     width: "float | None" = None,
     extend: "tuple[bool, bool]" = (False, False),
+    reach_k: float = 1.0,
 ) -> "tuple[float, float]":
     """`(pred_high, pred_low)` after what the session has actually printed.
 
@@ -217,6 +218,9 @@ def updated_range(
     It never pulls a side back in. Without `width` only that side moves, as
     under `brownian`.
 
+    `reach_k` scales the Brownian reach under both: 1 is the walk's expected
+    further run, 0 no extension at all (2026-12-03, `breach_reach_k`).
+
     An unknown policy reads as `off`. Callers get their policy from a stored
     record or a form, and a typo that silently traded a different strategy would
     be worse than one that traded the notebook's.
@@ -231,7 +235,7 @@ def updated_range(
     high = float(forecast["pred_high"])
     low = float(forecast["pred_low"])
     reach = (
-        brownian_reach(float(forecast.get("adr14_abs") or 0.0), minutes_left)
+        float(reach_k) * brownian_reach(float(forecast.get("adr14_abs") or 0.0), minutes_left)
         if policy in (BREACH_BROWNIAN, BREACH_CONDITIONAL)
         else 0.0
     )
@@ -284,6 +288,65 @@ def updated_range(
         if session_low is not None and float(session_low) < low:
             low = float(session_low) - reach
     if contain:
+        high, low = contain_session(
+            high, low, session_high=session_high, session_low=session_low
+        )
+    return high, low
+
+
+def decayed_range(
+    high: float,
+    low: float,
+    *,
+    session_high: "float | None",
+    session_low: "float | None",
+    adr: float,
+    minutes_left: float,
+    reach_k: float = 1.0,
+    extended: "tuple[bool, bool]" = (False, False),
+    width: "float | None" = None,
+) -> "tuple[float, float]":
+    """`(high, low)` with each Brownian extension shrunk to the reach still
+    left at this minute (`breach_decay`, 2026-12-03).
+
+    `extended` names the sides (`(high, low)`) that hang past the session's
+    extreme by an extension rather than being the model's own number or a
+    side that followed one -- `DayRangeTrader._move_range` keeps that. Such a
+    side was put at the extreme plus the reach left at the minute of its
+    breach, and the reach shrinks with the square root of the time left, so
+    by mid-afternoon a morning's extension is twice what a walk is still
+    expected to add. Here it is pulled in to `session extreme + reach_k x
+    brownian_reach(adr, minutes_left)` -- the extension the same breach would
+    get now -- and never pushed out: a side already nearer the extreme stays.
+    It is never pulled inside the extreme either, so a decay alone cannot
+    make the next bar a breach.
+
+    Inward only, unlike the ratchet everything else here keeps, and that is
+    safe for the reason the ratchet exists: the extended high coming down
+    takes both levels down, away from a price under them, so it cannot arm an
+    entry; it brings the sell to a price the day can still reach.
+
+    `width`, as in `updated_range`: when exactly one side is extended, the
+    other follows it at that width, held to what the session has printed.
+    With both sides extended each shrinks on its own; without `width` only the
+    extended side moves, which narrows a range the extension had widened.
+    """
+    reach = float(reach_k) * brownian_reach(adr, minutes_left)
+    up, down = bool(extended[0]), bool(extended[1])
+    moved_up = moved_down = False
+    if up and session_high is not None:
+        target = float(session_high) + reach
+        if target < high:
+            high, moved_up = max(target, float(session_high)), True
+    if down and session_low is not None:
+        target = float(session_low) - reach
+        if target > low:
+            low, moved_down = min(target, float(session_low)), True
+    if width and width > 0 and up != down and (moved_up or moved_down):
+        if moved_up:
+            low = high - float(width)
+        else:
+            high = low + float(width)
         high, low = contain_session(
             high, low, session_high=session_high, session_low=session_low
         )

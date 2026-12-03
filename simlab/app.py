@@ -2161,6 +2161,8 @@ _APPLE_TRADER_COPY_FIELDS = dict(
             "and the Brownian reach on top only once the breach has held: 2 bars in a "
             "row, each at least 0.05 ADR past the level it broke (both set below it). "
             "Signs `breach=conditional,held=0.05A/2b`.\n\n"
+            "Either extension can be scaled (`reach=`) and made to shrink with the time "
+            "left (`decay`), both set below it.\n\n"
             "The moving policies keep the range at the unit's width — the 9:35 predicted "
             "range, or the ADR — and widen it only to hold what the session has printed "
             "(`keep_width` in the signature). A record without it replays as run: *shift* "
@@ -2180,6 +2182,23 @@ _APPLE_TRADER_COPY_FIELDS = dict(
             "Under the conditional extension: how far past the broken level each of "
             "those bars has to trade, in ADRs. In the signature as the `0.05A` of "
             "`held=`. Not swept."
+        ),
+        "breach_reach_k": (
+            "Under the two extensions: the share of ADR × √(session left) ÷ 2 added past "
+            "the extreme. 1 is the walk's expected further run (reached about a third of "
+            "the time on stored SIP bars), 0 is the extreme so far. In the signature as "
+            "`reach=0.5` unless 1; a tuning axis."
+        ),
+        "breach_decay": (
+            "Under the two extensions: whether an extended side comes in, bar by bar, to "
+            "the session's extreme plus the reach left at that bar, instead of staying at "
+            "the reach left at the breach. In only, never inside the extreme. In the "
+            "signature as `decay`; a tuning axis."
+        ),
+        "breach_rearm": (
+            "Whether a buy level a forecast update moved onto the price (the bar's low at "
+            "or under the new level, above the old one) waits for a bar wholly above it "
+            "before it buys. In the signature as `rearm`; a tuning axis."
         ),
         "contain_range": (
             "Whether the forecast is always widened to hold what the session has printed "
@@ -4031,6 +4050,9 @@ _SHORT_FIELD_LABELS = {
     "breach_update": "breach",
     "breach_hold_bars": "held bars",
     "breach_hold_k": "held past",
+    "breach_reach_k": "reach",
+    "breach_decay": "decay",
+    "breach_rearm": "rearm",
     "level_unit": "unit",
     "contain_range": "contain",
     "breach_exit": "breach exit",
@@ -5833,12 +5855,17 @@ def _tuning_forecast(symbol: str, model_key: str, feed: str, day: str, signature
         model_key, symbol, market.series[symbol].minute_bars, session_date=session,
     )
     forecast = result["forecast"]
+    bars = market.series[symbol].minute_bars
     return {
         "high": float(forecast["pred_high"]) if forecast else None,
         "low": float(forecast["pred_low"]) if forecast else None,
         "made_at": f"{pd.Timestamp(result['made_at']):%H:%M}" if forecast else None,
         "problem": result["problem"],
         "overlay": result["overlay"],
+        # When the tape first went outside it, for the breach-day switches.
+        "breach": sim_special.forecast_breach(
+            bars, forecast["pred_high"], forecast["pred_low"], result["made_at"],
+        ) if forecast else None,
     }
 
 
@@ -6444,6 +6471,249 @@ def _render_tuning_special_days(job: dict) -> dict:
     return read
 
 
+def _tuning_breach_key(job_id: str, kind: str) -> str:
+    """Where one breach-day switch on one job keeps whether it is ticked.
+
+    Not the checkbox's own key: the checkbox lives inside a lazy expander and
+    is not drawn while that is shut, and Streamlit drops a widget's state on
+    the first run that does not draw it -- an unticked kind would come back
+    ticked as soon as the box was closed, though the reading below goes on
+    leaving it out. Nor seeded into a widget key: a value put there on a run
+    before the widget exists is not sent to the browser when it is first
+    drawn (Streamlit 1.59), which then shows -- and on its next report sends
+    back -- its own unticked default. The checkbox is `<this>_box`, drawn from
+    this value and writing it back on change (`_keep_tuning_breach_switch`)."""
+    return f"tune_breach_{job_id}_{kind}"
+
+
+def _keep_tuning_breach_switch(key: str) -> None:
+    st.session_state[key] = bool(st.session_state[f"{key}_box"])
+
+
+def _tuning_breach_rows(job: dict) -> "list[dict] | None":
+    """One row per session of the job: what the tape did to its morning
+    forecast (`special_days.forecast_breach`), or None for a model that makes
+    no range forecast -- Fast&Furious, GoodMoments -- where nothing can be
+    breached. A hybrid's is its levels model's, which its buy level hangs off.
+    Each session's forecast is `_tuning_forecast`'s, cached as the session
+    chart caches it."""
+    spec = job["spec"]
+    symbol = spec["base"]["ticker"]
+    try:
+        config = sim_tuning.make_config(spec["base"], {})
+    except (TypeError, ValueError):
+        return None
+    model_key = model_overlays.trader_model(config, symbol)
+    levels = apple_models.levels_of(model_key) or model_key
+    if apple_models.strategy(levels) != apple_models.STRATEGY_DAYRANGE:
+        return None
+    found: dict[str, dict] = {}
+    for dataset in spec["datasets"]:
+        signature = sim_drift.signature(model_key, symbol, dataset["feed"])
+        for day in sorted(dataset["days"]):
+            row = found.get(day)
+            if row is not None:
+                row["datasets"].append(dataset["name"])
+                continue
+            forecast = _tuning_forecast(symbol, model_key, dataset["feed"], day, signature)
+            found[day] = {
+                "day": day, "datasets": [dataset["name"]], "forecast": forecast,
+                "breach": forecast.get("breach"),
+            }
+    return [found[day] for day in sorted(found)]
+
+
+def _tuning_breach_words(breach: "dict | None") -> str:
+    """What the tape did to the forecast, for the table: "↑ 10:15", "↓ 11:02",
+    both, "none", or "no forecast"."""
+    if not breach:
+        return "no forecast"
+    sides = [
+        f"{mark} {breach[side]}" for side, mark in (("high", "↑"), ("low", "↓"))
+        if breach.get(side)
+    ]
+    return " · ".join(sides) if sides else "none"
+
+
+def _render_tuning_breach_days(job: dict) -> dict:
+    """The job's sessions split by whether the tape traded outside the morning
+    forecast, one switch per kind (2026-12-03, the user's request: "include /
+    exclude breach and non-breach days from analysis -- similar to special
+    days"); returns the job as the rest of its results read it.
+
+    A breach rule -- the extension, how far it goes, whether it shrinks, the
+    re-arm -- acts only on a session that went outside the 9:35 range, so its
+    worth is read best over those sessions alone. Unlike a special day no
+    configuration can sit one out (the breach is known only at the bar that
+    makes it), so a kind switched off leaves the reading, not the
+    configuration: those sessions are dropped from every profit, session
+    count, Sharpe ratio and best option below (`tuning.without_days` with
+    `drop`), and **Set as current configuration** keeps the configuration as
+    it is. A session with no forecast is neither kind: it is read only while
+    both are.
+
+    Every session's forecast has to be made once to know, so the table is
+    worked out only while its expander is open -- or while a switch is off,
+    which the reading below needs.
+    """
+    job_id = job["job_id"]
+    for kind in sim_special.BREACH_KINDS:
+        st.session_state.setdefault(_tuning_breach_key(job_id, kind), True)
+    left_out = [
+        k for k in sim_special.BREACH_KINDS if not st.session_state[_tuning_breach_key(job_id, k)]
+    ]
+    box = st.expander(
+        "Breach days — sessions that traded outside the morning forecast",
+        icon=":material/swap_vert:", key=f"tune_breach_open_{job_id}", on_change="rerun",
+    )
+    if not box.open and not left_out:
+        return job
+    rows = _tuning_breach_rows(job)
+    if rows is None:
+        with box:
+            st.caption(
+                "This model makes no morning forecast of the day's range, so no session "
+                "can trade outside one."
+            )
+        return job
+    kinds = {r["day"]: (r["breach"] or {}).get("kind") for r in rows}
+    dropped = (
+        set() if not left_out
+        else {day for day, kind in kinds.items() if kind is None or kind in left_out}
+    )
+    read = sim_tuning.without_days(job, dropped, drop=True) if dropped else job
+    if box.open:
+        with box:
+            _render_tuning_breach_table(job, read, rows, dropped)
+    if left_out:
+        kept = len(rows) - len(dropped)
+        st.caption(
+            f":material/filter_alt: Reading {kept} of {len(rows)} session"
+            f"{'s' if len(rows) != 1 else ''} — "
+            + ", ".join(
+                sim_special.BREACH_LABELS[k] for k in sim_special.BREACH_KINDS if k not in left_out
+            ).lower()
+            + " only: everything below — profit and return a session, Sharpe, win rate, "
+            "worst day, heatmaps and best options — is over those sessions alone."
+            if kept else
+            ":material/filter_alt: Both kinds of breach day are switched off, so no "
+            "session is left to read."
+        )
+    return read
+
+
+def _render_tuning_breach_table(job: dict, read: dict, rows: "list[dict]", dropped: set) -> None:
+    """The breach-day switches and the session table under them."""
+    job_id = job["job_id"]
+    counts = {
+        k: sum(1 for r in rows if (r["breach"] or {}).get("kind") == k)
+        for k in sim_special.BREACH_KINDS
+    }
+    st.caption(
+        "Each session's 09:35 forecast against the bars after it, as the replay made it. "
+        "A breach rule — the extension, its size, its shrinking, waiting for a dip after "
+        "an update — only acts on a session that traded outside the forecast, so untick "
+        "a kind to read everything below over the other kind alone. These sessions are "
+        "dropped from the reading, not sat out: no configuration can know a breach is "
+        "coming, so **Set as current configuration** keeps the configuration as it is. "
+        "A session with no forecast is read only while both kinds are."
+    )
+    with st.container(horizontal=True):
+        for kind in sim_special.BREACH_KINDS:
+            key = _tuning_breach_key(job_id, kind)
+            st.checkbox(
+                f"{sim_special.BREACH_LABELS[kind]} ({counts[kind]})",
+                value=bool(st.session_state[key]), key=f"{key}_box",
+                on_change=_keep_tuning_breach_switch, args=(key,),
+                help="Ticked: read like any other session. Unticked: dropped from every "
+                "number below.",
+            )
+    options = _tuning_options(read, _tuning_chosen(read))
+
+    def made(overrides: dict, row: dict) -> "float | None":
+        for name in row["datasets"]:
+            cell = sim_tuning.cell_at(job, name, overrides)
+            if sim_tuning.is_scored(cell):
+                found = (cell.get("daily") or {}).get(row["day"])
+                if found is not None:
+                    return found
+        return None
+
+    table = []
+    for row in rows:
+        forecast, breach = row["forecast"], row["breach"] or {}
+        table.append({
+            "day": row["day"],
+            "breach": _tuning_breach_words(row["breach"]),
+            "predicted": (
+                f"{forecast['low']:,.2f} – {forecast['high']:,.2f}"
+                if forecast.get("high") is not None else None
+            ),
+            "traded": (
+                f"{breach['bottom']:,.2f} – {breach['top']:,.2f}"
+                if breach.get("top") is not None else None
+            ),
+            **{f"option_{i}": made(o, row) for i, (_, o) in enumerate(options)},
+            "status": row["day"] not in dropped,
+            "datasets": ", ".join(row["datasets"]),
+        })
+    labels = {f"option_{i}": " · ".join(roles) for i, (roles, _) in enumerate(options)}
+    money = st.column_config.NumberColumn
+    st.dataframe(
+        pd.DataFrame(table), hide_index=True, placeholder="—",
+        column_order=["day", "breach", *labels, "status", "predicted", "traded", "datasets"],
+        column_config={
+            "day": "Session",
+            "breach": st.column_config.TextColumn(
+                "Breach", help="The first bar through the predicted high (↑) and low (↓)."
+            ),
+            "predicted": st.column_config.TextColumn(
+                "Predicted range", help="The morning forecast the levels hung off."
+            ),
+            "traded": st.column_config.TextColumn(
+                "Traded after it", help="The session's low – high over the bars after the "
+                "forecast was made."
+            ),
+            **{
+                column: money(
+                    f"{label} ($)", format="%+.2f",
+                    help="What this option — a row of the table below — made on the session "
+                    "as replayed, a dropped session too.",
+                )
+                for column, label in labels.items()
+            },
+            "status": st.column_config.CheckboxColumn("Read"),
+            "datasets": "Dataset",
+        },
+    )
+    by_kind: dict[str, dict[str, float]] = {}
+    for line in table:
+        kind = next(
+            (r["breach"] or {}).get("kind") for r in rows if r["day"] == line["day"]
+        )
+        if kind is None:
+            continue
+        for column in labels:
+            by_kind.setdefault(column, {})
+            by_kind[column][kind] = by_kind[column].get(kind, 0.0) + (line[column] or 0.0)
+    if by_kind:
+        st.caption(
+            "As replayed — "
+            + "; ".join(
+                f"{labels[column]}: "
+                + ", ".join(
+                    f"{sim_special.BREACH_LABELS[k].lower()} {_tuning_usd(profit)} "
+                    f"({_tuning_usd(profit / counts[k]) if counts[k] else '—'} a session)"
+                    for k, profit in sorted(
+                        found.items(), key=lambda kv: sim_special.BREACH_KINDS.index(kv[0])
+                    )
+                )
+                for column, found in by_kind.items()
+            )
+            + "."
+        )
+
+
 def _render_tuning_notes(job: dict) -> None:
     for dataset in sim_tuning.chronological(job["spec"]["datasets"]):
         name = dataset["name"]
@@ -6697,6 +6967,8 @@ def _render_tuning_results(jobs: list[dict]) -> None:
     # From here on the job is read without the special sessions switched off
     # there: the options, the heatmaps and the configuration.
     job = _render_tuning_special_days(job)
+    # And without the sessions the breach-day switches leave out of the reading.
+    job = _render_tuning_breach_days(job)
 
     # Nothing is chosen for the user (since 2026-10-27, the user's: no pick,
     # no comparison with the configuration the job swept from): the table

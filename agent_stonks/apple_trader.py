@@ -55,8 +55,11 @@ from .agent import stop_agent
 from .rule_agent import BaseTrader
 from .state import append_agent_log as _log
 from .config import (
+    APPLE_TRADER_BREACH_DECAY,
     APPLE_TRADER_BREACH_HOLD_BARS,
     APPLE_TRADER_BREACH_HOLD_K,
+    APPLE_TRADER_BREACH_REACH_K,
+    APPLE_TRADER_BREACH_REARM,
     APPLE_TRADER_BREACH_UPDATE,
     APPLE_TRADER_BREACH_UPDATE_BY_TICKER,
     APPLE_TRADER_BREAKER_UNTIL_REVISED,
@@ -562,7 +565,7 @@ def default_config(ticker: str, model_key: "str | None" = None) -> "AppleTraderC
 # breach moves the forecast it hangs off.
 _HYBRID_LEVEL_FIELDS = (
     "buy_k", "level_unit", "breach_update", "keep_width", "contain_range",
-    "breach_hold_bars", "breach_hold_k",
+    "breach_hold_bars", "breach_hold_k", "breach_reach_k", "breach_decay",
 )
 
 
@@ -741,6 +744,16 @@ class AppleTraderConfig:
     # broke (`DayRangeTrader._held_breaches`). Read only under it.
     breach_hold_bars: int = APPLE_TRADER_BREACH_HOLD_BARS
     breach_hold_k: float = APPLE_TRADER_BREACH_HOLD_K
+    # How much of the Brownian reach "brownian" and "conditional" add past the
+    # extreme: 1 the walk's expected further run, 0 none (then "brownian" is
+    # "shift" under `keep_width`). Read only under those two.
+    breach_reach_k: float = APPLE_TRADER_BREACH_REACH_K
+    # Whether an extension shrinks with the time left, bar by bar
+    # (`day_range.decayed_range`). Read only where there is an extension.
+    breach_decay: bool = APPLE_TRADER_BREACH_DECAY
+    # Whether a buy level a range update moved onto the price must see a bar
+    # wholly above it before it buys (`DayRangeTrader._track_arming`).
+    breach_rearm: bool = APPLE_TRADER_BREACH_REARM
     # Whether the forecast is always widened to hold what the session has
     # printed, whatever `breach_update` says (`day_range.contain_session`).
     # With it on, "off" no longer keeps a predicted high the tape has traded
@@ -899,7 +912,7 @@ class AppleTraderConfig:
             "negative_momentum_bars", "hold_min_gain_k", "min_win_k", "max_fall_k",
             "momentum_confirmation_bars", "take_min_gain_fraction", "buy_step_k",
             "take_after_minutes", "breach_hold_k", "sell_gain_k", "time_limit_minutes",
-            "no_buy_spy_fall_k",
+            "no_buy_spy_fall_k", "breach_reach_k",
         ):
             if getattr(self, name) < 0:
                 raise ValueError(
@@ -1033,6 +1046,14 @@ class AppleTraderConfig:
             )
         self.breach_hold_bars = int(self.breach_hold_bars)
         self.breach_hold_k = float(self.breach_hold_k)
+        self.breach_reach_k = float(self.breach_reach_k)
+        if self.breach_reach_k > 3:
+            raise ValueError(
+                f"breach_reach_k {self.breach_reach_k!r} is a share of the Brownian reach "
+                "(1 is the walk's expected further run) and may be at most 3"
+            )
+        self.breach_decay = bool(self.breach_decay)
+        self.breach_rearm = bool(self.breach_rearm)
         self.level_unit = str(self.level_unit or UNIT_ADR)
         if self.level_unit not in LEVEL_UNITS:
             raise ValueError(
@@ -1170,6 +1191,29 @@ class AppleTraderConfig:
         """Whether the sell level hangs over the fill (`sell_gain_k`) rather
         than under the reference."""
         return bool(self.sell_gain_k)
+
+    @property
+    def extends_breaches(self) -> bool:
+        """Whether a breach is carried past the extreme by a share of the
+        Brownian reach: "brownian", or "conditional" once it holds, with a
+        `breach_reach_k` above 0. What `breach_reach_k` and `breach_decay`
+        mean anything under."""
+        return (
+            self.breach_update in (BREACH_BROWNIAN, BREACH_CONDITIONAL)
+            and self.breach_reach_k > 0
+        )
+
+    @property
+    def range_can_move(self) -> bool:
+        """Whether anything moves the forecast -- and the levels with it --
+        after 9:35: a breach policy, containment, or HighLow Chain's window
+        forecasts, which replace it under any policy. What `breach_rearm`
+        means anything under."""
+        return (
+            self.breach_update != BREACH_OFF
+            or self.contain_range
+            or self.model_key == "highlow_chain"
+        )
 
     @property
     def unit_phrase(self) -> str:
@@ -1585,7 +1629,7 @@ def config_signature(config: "AppleTraderConfig | None" = None) -> str:
         adds += f",confirm={c.momentum_confirmation_bars}b"
     adds += _down_gamma_token(c) + _spy_fall_token(c)
     breach = "" if c.breach_update == BREACH_OFF else f",breach={c.breach_update}"
-    breach += _held_token(c)
+    breach += _held_token(c) + _reach_token(c)
     # Both appear only while switched on, like every rule added since the
     # notebook's, so a record written before either existed keeps the signature
     # it was filed under. They are separate tokens because they are separate
@@ -1600,6 +1644,11 @@ def config_signature(config: "AppleTraderConfig | None" = None) -> str:
         breach += ",contain"
     if c.breach_exit:
         breach += ",breach_exit"
+    # Only while on, and only where something can move the levels onto the
+    # price, so every record from before it (which replays with it off) keeps
+    # the signature it was filed under.
+    if c.breach_rearm and c.range_can_move:
+        breach += ",rearm"
     # Only while some day is sat out, so every record written before the rule
     # existed (which replays with none) keeps the signature it was filed under.
     if c.skip_events:
@@ -1720,7 +1769,7 @@ def _hybrid_levels_signature(c: AppleTraderConfig) -> str:
     unit = LEVEL_UNIT_TOKENS[c.level_unit]
     out = f",buy<=H-{c.buy_k:g}{unit}"
     if c.breach_update != BREACH_OFF:
-        out += f",breach={c.breach_update}" + _held_token(c)
+        out += f",breach={c.breach_update}" + _held_token(c) + _reach_token(c)
     if c.keep_width and c.breach_update in BREACH_KEEPS_WIDTH:
         out += ",keep_width"
     if c.contain_range:
@@ -1735,6 +1784,41 @@ def _held_token(c: AppleTraderConfig) -> str:
     if c.breach_update != BREACH_CONDITIONAL:
         return ""
     return f",held={c.breach_hold_k:g}A/{c.breach_hold_bars}b"
+
+
+def _reach_token(c: AppleTraderConfig) -> str:
+    """How far an extension goes, in signature form: `reach=0.5` for half the
+    Brownian reach, `decay` when it shrinks with the time left. Only under the
+    two policies that extend, and each only off its default -- the whole reach,
+    held where the breach left it -- so every record from before either
+    existed keeps the signature it was filed under."""
+    if c.breach_update not in (BREACH_BROWNIAN, BREACH_CONDITIONAL):
+        return ""
+    out = "" if c.breach_reach_k == 1 else f",reach={c.breach_reach_k:g}"
+    if c.breach_decay and c.extends_breaches:
+        out += ",decay"
+    return out
+
+
+def _reach_words(c: AppleTraderConfig) -> str:
+    """The extension's size in words, for the settings table."""
+    if not c.breach_reach_k:
+        return "none — the extreme so far"
+    whole = "the whole Brownian reach" if c.breach_reach_k == 1 else (
+        f"{c.breach_reach_k:g} × the Brownian reach"
+    )
+    return f"{whole} (ADR × √(session left) ÷ 2)"
+
+
+def _extension_rows(section: str, c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
+    """The extension's two settings as settings-table rows, under the two
+    policies that extend; the shrinking only while there is an extension."""
+    if c.breach_update not in (BREACH_BROWNIAN, BREACH_CONDITIONAL):
+        return []
+    rows = [(section, "Extension past the extreme", _reach_words(c))]
+    if c.extends_breaches:
+        rows.append((section, "Extension shrinks with the time left", _yes(c.breach_decay)))
+    return rows
 
 
 def _held_words(c: AppleTraderConfig) -> str:
@@ -1817,10 +1901,14 @@ def _dayrange_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
                  BREACH_LABELS.get(c.breach_update, c.breach_update)))
     if c.breach_update == BREACH_CONDITIONAL:
         rows.append((breach, "Extend only once the breach has held", _held_words(c)))
+    rows += _extension_rows(breach, c)
     if c.breach_update in BREACH_KEEPS_WIDTH:
         rows.append((breach, "Keep the range's width", _yes(c.keep_width)))
     rows.append((breach, "Forecast must contain the session so far", _yes(c.contain_range)))
     rows.append((breach, "A breach of the predicted high sells", _yes(c.breach_exit)))
+    if c.range_can_move:
+        rows.append((breach, "A buy level moved onto the price waits for a dip",
+                     _yes(c.breach_rearm)))
 
     exits = "Exits"
     rows.append((exits, "Sell distance", (
@@ -1942,6 +2030,7 @@ def _probability_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
         ]
         if c.breach_update == BREACH_CONDITIONAL:
             rows.append((section, "Extend only once the breach has held", _held_words(c)))
+        rows += _extension_rows(section, c)
         if c.breach_update in BREACH_KEEPS_WIDTH:
             rows.append((section, "Keep the range's width", _yes(c.keep_width)))
         rows.append((section, "Forecast must contain the session so far", _yes(c.contain_range)))
@@ -2813,8 +2902,15 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             # own way, which under "brownian" is exactly what used to keep a
             # resolved position open. See `_exit`.
             self.plan["high_at_bar"] = float(self.plan["pred_high"])
+            # The buy level this bar would be tested against had nothing
+            # moved: what tells a dip to the level from a level moved onto the
+            # price (`_track_arming`).
+            self._set_levels(ts)
+            buy_before = float(self.plan["buy_level"])
             self._update_range(state, frame, ts)
             self._set_levels(ts)
+            if fresh_bar:
+                self._track_arming(state, last, ts, buy_before)
 
         # Recorded from the same plan the line below prints, in the same cycle,
         # so the chart and the log cannot quote two different levels.
@@ -2843,6 +2939,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                 fresh_bar
                 and self._can_add()
                 and float(last["low"]) <= self.plan["buy_level"]
+                and not self.plan.get("disarmed")
                 and not self._stopped_by_hand(state, today)
             ):
                 if self._above_last_fill(state, last):
@@ -2867,7 +2964,11 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         if self._stopped_by_hand(state, today):
             return "hold"
 
-        if fresh_bar and float(last["low"]) <= self.plan["buy_level"]:
+        if (
+            fresh_bar
+            and float(last["low"]) <= self.plan["buy_level"]
+            and not self.plan.get("disarmed")
+        ):
             if self.entry_refused(state, ts):
                 return "hold"
             if self.closing_soon():
@@ -3082,10 +3183,14 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         recorded_to = pd.Timestamp(history[-1]["t"]) if history else None
         revised, remade, added = [], [], False
         for ts in missed:
+            self._set_levels(ts)
+            buy_before = float(plan["buy_level"])
             before = self._move_range(frame[frame.index <= ts], ts)
             if before is not None:
                 (remade if before.get("window") else revised).append(ts)
             self._set_levels(ts)
+            # Quietly: the line below says where it left the level.
+            self._track_arming(None, frame.loc[ts], ts, buy_before)
             if recorded_to is None or ts > recorded_to:
                 history.append(_levels_row(self.config, plan, ts))
                 added = True
@@ -3113,6 +3218,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                     + f" at the bars that traded outside it ({times(revised)})"
                 )
             said = "; ".join(what)
+            disarmed = plan.get("disarmed")
             _log(
                 state,
                 {
@@ -3122,6 +3228,12 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                         f"{start:%H:%M}. " + said[0].upper() + said[1:] + "; predicted range "
                         f"is now ${float(plan['pred_low']):,.2f} – ${float(plan['pred_high']):,.2f}, "
                         f"buy ${plan['buy_level']:,.2f}, sell ${plan['sell_level']:,.2f}."
+                        + (
+                            f" The update at {pd.Timestamp(disarmed['at']):%H:%M} moved the buy "
+                            "level onto the price, and no bar has traded wholly above it since, "
+                            "so it waits for one before it buys."
+                            if disarmed else ""
+                        )
                     ),
                 },
             )
@@ -3380,6 +3492,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             "entry": dict(self.entry) if self.entry is not None else None,
             "stand_down": (self.plan or {}).get("stand_down"),
             "paused": (self.plan or {}).get("paused"),
+            "disarmed": (self.plan or {}).get("disarmed"),
         }
 
     def publish_memory(self, state: AppState) -> None:
@@ -3451,6 +3564,11 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                     ),
                 },
             )
+        # A buy level the earlier run saw moved onto the price still waits for
+        # a bar above it -- under this run's rule, if it has one.
+        disarmed = memory.get("disarmed")
+        if disarmed and self.config.breach_rearm:
+            self.plan["disarmed"] = dict(disarmed)
         entry = memory.get("entry")
         if entry and self.entry is None:
             self.entry = dict(entry)
@@ -3900,6 +4018,53 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         self._after_fill(state, tracker, bar)
         return True
 
+    def _track_arming(self, state: "AppState | None", bar, ts, buy_before: float) -> None:
+        """Disarm a buy level this bar's range update moved onto the price, and
+        re-arm one a bar has since traded wholly above (`breach_rearm`).
+
+        The buy is a resting level: a bar reaching down to it is a dip worth
+        buying. A range update moves the level instead -- up with a breached
+        high, past the breakout itself under a Brownian extension larger than
+        `buy_k` units, and back up as a shrinking extension of the low pulls
+        the range up (a low breach itself moves it down, never onto the
+        price) -- so on the bar of the update the level can stand at or over
+        where that bar traded, and
+        the same bar would "touch" it. That is the level moving onto the price,
+        not the price coming down to the level, and with the rule on it does
+        not buy: the level waits for a bar trading wholly above it, after which
+        the next bar down to it is a dip again.
+
+        A bar that reached the level as it stood before the move (`buy_before`)
+        dipped to it anyway and stays armed; a level that moved down, away from
+        the price -- a shrinking extension -- can never disarm. With the rule
+        off nothing is kept. `state` None (the catch-up's walk) says nothing.
+        """
+        plan = self.plan
+        if not self.config.breach_rearm:
+            plan.pop("disarmed", None)
+            return
+        low, buy = float(bar["low"]), float(plan["buy_level"])
+        if low <= buy and low > float(buy_before):
+            if plan.get("disarmed"):
+                return
+            plan["disarmed"] = {"at": pd.Timestamp(ts).isoformat(), "level": buy}
+            if state is not None:
+                _log(state, {"type": "status", "text": (
+                    f"{self.ticker}: the {pd.Timestamp(ts):%H:%M} update moved the buy level "
+                    f"from ${float(buy_before):,.2f} to ${buy:,.2f}, at or over where this bar "
+                    f"traded (low ${low:,.2f}). That is the level moving onto the price, not a "
+                    "dip to it, so it does not buy: a bar has to trade wholly above it first, "
+                    "and the next one down to it buys."
+                )})
+        elif plan.get("disarmed") and low > buy:
+            plan.pop("disarmed")
+            if state is not None:
+                _log(state, {"type": "status", "text": (
+                    f"{self.ticker}: the {pd.Timestamp(ts):%H:%M} bar traded wholly above the "
+                    f"${buy:,.2f} buy level (low ${low:,.2f}); it is armed again, and the next "
+                    "bar down to it buys."
+                )})
+
     def _update_range(self, state: AppState, frame, ts) -> None:
         """Move the forecast the session has traded through, and the levels with it.
 
@@ -3976,30 +4141,91 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             if config.breach_update == BREACH_CONDITIONAL else (None, None)
         )
         session_high, session_low = self._read_extremes(frame, ts)
+        minutes_left = day_range.minutes_left_at(ts)
+        width = breach_width(config, plan)
         high, low = day_range.updated_range(
             plan,
             session_high=session_high,
             session_low=session_low,
-            minutes_left=day_range.minutes_left_at(ts),
+            minutes_left=minutes_left,
             policy=config.breach_update,
             contain=config.contain_range,
-            width=breach_width(config, plan),
+            width=width,
             extend=(held_high is not None, held_low is not None),
+            reach_k=config.breach_reach_k,
         )
+        # Which side the tape went through, as distinct from which side moved:
+        # under "shift" the other side follows without having been breached.
+        breached_high = session_high > before["pred_high"]
+        breached_low = session_low < before["pred_low"]
+        revised = high != before["pred_high"] or low != before["pred_low"]
+        if config.breach_decay and config.extends_breaches:
+            extended = self._mark_extensions(
+                (high, low), before, (breached_high, breached_low),
+                (held_high, held_low), minutes_left,
+            )
+            high, low = day_range.decayed_range(
+                high, low,
+                session_high=session_high,
+                session_low=session_low,
+                adr=float(plan.get("adr14_abs") or 0.0),
+                minutes_left=minutes_left,
+                reach_k=config.breach_reach_k,
+                extended=(extended.get("high", False), extended.get("low", False)),
+                width=width,
+            )
         if high == before["pred_high"] and low == before["pred_low"]:
             return None
 
         plan["pred_high"], plan["pred_low"] = high, low
-        plan["range_updates"] = int(plan.get("range_updates", 0)) + 1
         self._set_levels(ts)
-        # Which side the tape went through, as distinct from which side moved:
-        # under "shift" the other side follows without having been breached.
-        before["breached_high"] = session_high > before["pred_high"]
-        before["breached_low"] = session_low < before["pred_low"]
+        # An extension shrinking with the clock is no revision: the tape broke
+        # nothing, so it is neither logged, nor counted, nor the end of a
+        # circuit breaker's pause -- the levels just follow it down.
+        if not revised:
+            return None
+        plan["range_updates"] = int(plan.get("range_updates", 0)) + 1
+        plan["revised_at"] = pd.Timestamp(ts).isoformat()
+        before["breached_high"], before["breached_low"] = breached_high, breached_low
         # And, under "conditional", the level each breach that has now held
         # broke, which is what was extended.
         before["held_high"], before["held_low"] = held_high, held_low
         return before
+
+    def _mark_extensions(
+        self, moved: "tuple[float, float]", before: dict, breached: "tuple[bool, bool]",
+        held: "tuple[float | None, float | None]", minutes_left: float,
+    ) -> dict:
+        """Which sides of the range now hang past the session's extreme by an
+        extension (`plan["extended"]`), after this bar's update: what
+        `day_range.decayed_range` shrinks, and nothing else.
+
+        A side the policy extended on this bar -- breached under "brownian",
+        held under "conditional" -- is one, while any reach is left to extend
+        it by. A side that moved otherwise -- to the extreme, or after the
+        other at the unit's width -- is not, whatever it was before: it is the
+        extreme so far or a follower now. A side that did not move keeps what
+        it was. Kept only while `breach_decay` is on, the one rule reading it,
+        and carried in the recorded rows (`_levels_row`) so a restart that
+        takes the range back goes on shrinking it.
+        """
+        config, plan = self.config, self.plan
+        extended = dict(plan.get("extended") or {})
+        reach = config.breach_reach_k * day_range.brownian_reach(
+            float(plan.get("adr14_abs") or 0.0), minutes_left
+        )
+        for side, now, was, broke, kept in zip(
+            ("high", "low"), moved, (before["pred_high"], before["pred_low"]), breached, held,
+        ):
+            extends = kept is not None or (
+                config.breach_update == BREACH_BROWNIAN and broke
+            )
+            if extends and reach > 0:
+                extended[side] = True
+            elif extends or now != was:
+                extended.pop(side, None)
+        plan["extended"] = extended
+        return extended
 
     # --- HighLow Chain: the forecast made again every five minutes ----------
 
@@ -4031,6 +4257,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         plan["pred_high"], plan["pred_low"] = high, low
         plan["forecast_width"] = high - low
         plan["held"] = {}
+        plan.pop("extended", None)
         plan["seen_high"] = plan["seen_low"] = price
         plan["seen_to"] = ts
         plan["window"] = {
@@ -4042,6 +4269,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             "at": pd.Timestamp(ts).isoformat(),
         }
         plan["range_updates"] = int(plan.get("range_updates", 0)) + 1
+        plan["revised_at"] = pd.Timestamp(ts).isoformat()
         self._set_levels(ts)
         before["window"] = dict(plan["window"])
         return before
@@ -4267,6 +4495,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         )
         plan["pred_high"], plan["pred_low"] = float(row["pred_high"]), float(row["pred_low"])
         plan["held"] = {side: dict(run) for side, run in (row.get("held") or {}).items()}
+        plan["extended"] = {side: True for side in row.get("extended") or ()}
+        if row.get("revised_at"):
+            plan["revised_at"] = row["revised_at"]
         window = row.get("window")
         if window:
             at = _market_ts(window["at"], frame.index.tz)
@@ -4328,12 +4559,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             up = breached_high or held_high is not None
             down = breached_low or held_low is not None
             if held_high is not None or held_low is not None:
-                left = day_range.minutes_left_at(ts)
-                reach = day_range.brownian_reach(plan["adr14_abs"], left)
                 how = (
-                    f"the breach held {hold}, so the extreme so far is extended by the "
-                    f"${reach:,.2f} a driftless walk with this ADR's volatility is still "
-                    f"expected to add over the {left:.0f} min left"
+                    f"the breach held {hold}, so the extreme so far is extended by "
+                    + self._reach_phrase(ts)
                 )
             else:
                 how = (
@@ -4343,12 +4571,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             if width and up != down:
                 how += f", and the other side ${width:,.2f} from it"
         elif config.breach_update == BREACH_BROWNIAN:
-            left = day_range.minutes_left_at(ts)
-            reach = day_range.brownian_reach(plan["adr14_abs"], left)
-            how = (
-                f"the extreme so far, extended by the ${reach:,.2f} a driftless walk with "
-                f"this ADR's volatility is still expected to add over the {left:.0f} min left"
-            )
+            how = "the extreme so far, extended by " + self._reach_phrase(ts)
             if width and breached_high != breached_low:
                 how += f", and the other side ${width:,.2f} from it"
         elif width and breached_high != breached_low:
@@ -4372,6 +4595,28 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             f"Predicted range is now ${float(plan['pred_low']):,.2f} – "
             f"${float(plan['pred_high']):,.2f} ({how}). {self._levels_moved(before)}"
         )
+
+    def _reach_phrase(self, ts) -> str:
+        """What an extension at bar `ts` adds past the extreme, in words: the
+        reach left at that minute, scaled by `breach_reach_k`, and whether it
+        shrinks from here."""
+        config, plan = self.config, self.plan
+        left = day_range.minutes_left_at(ts)
+        whole = day_range.brownian_reach(plan["adr14_abs"], left)
+        walk = (
+            f"a driftless walk with this ADR's volatility is still expected to add over "
+            f"the {left:.0f} min left"
+        )
+        if config.breach_reach_k == 1:
+            out = f"the ${whole:,.2f} {walk}"
+        else:
+            out = (
+                f"${config.breach_reach_k * whole:,.2f} — {config.breach_reach_k:g} × the "
+                f"${whole:,.2f} {walk}"
+            )
+        if config.breach_decay and config.extends_breaches:
+            out += ", shrinking with the time left from here"
+        return out
 
     def _levels_moved(self, before: dict) -> str:
         """What a moved forecast did to the two levels, from the levels themselves."""
@@ -5085,6 +5330,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             "headline": headline,
             "pred_high": float(self.plan["pred_high"]),
             "pred_low": float(self.plan["pred_low"]),
+            # The last revision before the pause: under a shrinking extension
+            # the range moves every bar, and only a revision ends the pause.
+            "revised_at": self.plan.get("revised_at"),
         }
         revised = (
             "until the session trades outside the forecast and it is revised"
@@ -5108,7 +5356,12 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         if not paused:
             return False
         high, low = float(self.plan["pred_high"]), float(self.plan["pred_low"])
-        if high == float(paused["pred_high"]) and low == float(paused["pred_low"]):
+        if self.config.breach_decay and self.config.extends_breaches and "revised_at" in paused:
+            # The range moves with the clock here (`day_range.decayed_range`),
+            # so "revised" is a bar the tape moved it on, not a new number.
+            if self.plan.get("revised_at") == paused["revised_at"]:
+                return True
+        elif high == float(paused["pred_high"]) and low == float(paused["pred_low"]):
             return True
         self.plan.pop("paused", None)
         _log(
@@ -5315,7 +5568,7 @@ def _record_strategy(record: dict) -> str:
 # continues the earlier run's range (`_take_back_range`).
 RANGE_RULES = (
     "breach_update", "keep_width", "contain_range", "level_unit",
-    "breach_hold_bars", "breach_hold_k",
+    "breach_hold_bars", "breach_hold_k", "breach_reach_k", "breach_decay",
 )
 
 
@@ -5378,6 +5631,15 @@ def _levels_row(config: AppleTraderConfig, plan: dict, ts) -> dict:
         row["held"] = {side: dict(run) for side, run in plan["held"].items()}
     if plan.get("window"):
         row["window"] = dict(plan["window"])
+    # Under a shrinking extension, which sides are extensions and when the
+    # tape last revised the range: a restart taking the range back from this
+    # row goes on shrinking the same sides, and a circuit breaker's pause
+    # still waits for a revision rather than for the clock.
+    if config.breach_decay:
+        if plan.get("extended"):
+            row["extended"] = sorted(plan["extended"])
+        if plan.get("revised_at"):
+            row["revised_at"] = plan["revised_at"]
     return row
 
 

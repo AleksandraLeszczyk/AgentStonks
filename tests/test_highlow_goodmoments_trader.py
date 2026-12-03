@@ -391,7 +391,11 @@ class TestWiring:
         from simlab import tuning
 
         offered = set(tuning.axes_for(KEY, tuning.SWEEPABLE))
-        assert offered == set(tuning.PROBABILITY_AXES) | {"buy_k", "breach_update"}
+        # The buy level and how a breach moves it: since 2026-12-03 also how
+        # far an extension goes and whether it shrinks.
+        assert offered == set(tuning.PROBABILITY_AXES) | {
+            "buy_k", "breach_update", "breach_reach_k", "breach_decay",
+        }
         assert tuning.default_axes(KEY) == ("gm_enter", "buy_k")
 
     def test_orchestra_races_it_under_its_short_name(self):

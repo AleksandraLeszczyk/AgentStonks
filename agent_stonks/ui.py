@@ -4300,6 +4300,8 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "0.05 ADR past the level it broke (both numbers set below it) — is then "
             "extended the Brownian way. A breach the price takes back sooner just leaves "
             "the range at the extreme.\n\n"
+            "How much of the reach either extension adds, and whether it shrinks as the "
+            "session runs down, are set below it.\n\n"
             "The moving policies keep the range as wide as the unit the levels are "
             "counted in — the 9:35 predicted range, or the ADR — and move the other side "
             "with the breached one. The range only widens when that would put the other "
@@ -4320,6 +4322,32 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "broken low. The level is the one the breach broke, however far the range "
             "has since moved to the extreme. A bar still outside but by less starts the "
             "count again; a bar back inside the level ends the breach."
+        ),
+        "breach_reach_k": (
+            "How much of the Brownian reach the extension adds past the extreme.\n\n"
+            "- **1** — the whole reach: what a driftless walk is expected to add on "
+            "average. Skewed — most days add less and a few much more — so a sell hung "
+            "there is reached only about one breakout in three.\n"
+            "- **0.5** — half of it, reached about 60% of the time.\n"
+            "- **0** — no extension: the extreme so far.\n\n"
+            "Measured on 399 breakouts across 9 tickers (Sep–Nov 2026)."
+        ),
+        "breach_decay": (
+            "Without it the extension is what was left at the minute of the breach and "
+            "stays there: a 10:00 breach still holds half an ADR at 15:00.\n\n"
+            "With it, each bar the extended side comes in to the session's extreme plus "
+            "the reach left *now*. It only comes in, never inside the extreme, and both "
+            "levels come down with it — towards a sell the day can still reach, away "
+            "from a buy under the price."
+        ),
+        "breach_rearm": (
+            "A forecast update moves both levels. On a breakout bar the buy level can land "
+            "at or over where that bar traded — above the breakout itself when the "
+            "extension is bigger than the buy distance — and the same bar would buy at "
+            "once.\n\n"
+            "With this on, such a level waits: it buys only after a bar has traded wholly "
+            "above it and the price has come back down to it. A bar that reached the old "
+            "level anyway still buys."
         ),
         "contain_range": (
             "Keeps the forecast wide enough to hold what the session has printed.\n\n"

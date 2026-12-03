@@ -386,3 +386,54 @@ def missing_releases(rows: "list[dict]") -> "list[tuple[str, str]]":
         (r["category"], r["day"]) for r in rows
         if r["category"] in RELEASES and release_outcome(r["category"], r["day"]) is None
     })
+
+
+# --- sessions that traded outside the forecast (2026-12-03) -------------------
+#
+# The other way of splitting a tuning job's sessions: by what the tape did to
+# the morning forecast rather than by the calendar. A breach rule (the
+# extension, its size, its shrinking, the re-arm) only acts on a session that
+# traded outside the 9:35 range, so its effect is read best over those
+# sessions, and the rest of the configuration over the others. Unlike a
+# special day no configuration can sit such a session out -- it is known only
+# once the breach has happened -- so the Tuning tab's switches leave it out of
+# the reading (`tuning.without_days(drop=True)`), not out of the configuration.
+
+BREACH = "breach"
+NO_BREACH = "no_breach"
+BREACH_KINDS = (BREACH, NO_BREACH)
+BREACH_LABELS = {BREACH: "Breach days", NO_BREACH: "No-breach days"}
+
+
+def forecast_breach(bars, high: float, low: float, made_at) -> dict:
+    """When the session first traded outside its morning forecast, side by side.
+
+    `bars` are the day's stored minute bars (`t` in UTC, `h`, `l`), `high`
+    and `low` the forecast made at the close of bar `made_at`. Only the bars
+    after it and before the 16:00 close count -- the bars of the opening
+    window are already inside the forecast through its 9:35 clip, which is
+    also why a trader never reads them as a breach. Returns
+    `{"kind", "high", "low", "top", "bottom"}`: the kind (`BREACH` or
+    `NO_BREACH`), the first bar through each side as "HH:MM" (None for none),
+    and the session's high and low over those bars (None with no bar).
+    """
+    start = pd.Timestamp(made_at)
+    start = start.tz_localize(MARKET_TZ) if start.tzinfo is None else start.tz_convert(MARKET_TZ)
+    close = start.normalize() + pd.Timedelta(hours=16)
+    first = {"high": None, "low": None}
+    top = bottom = None
+    for bar in sorted(bars or (), key=lambda b: b["t"]):
+        at = pd.Timestamp(bar["t"]).tz_convert(MARKET_TZ)
+        if at <= start or at >= close:
+            continue
+        bar_high, bar_low = float(bar["h"]), float(bar["l"])
+        top = bar_high if top is None else max(top, bar_high)
+        bottom = bar_low if bottom is None else min(bottom, bar_low)
+        if first["high"] is None and bar_high > float(high):
+            first["high"] = f"{at:%H:%M}"
+        if first["low"] is None and bar_low < float(low):
+            first["low"] = f"{at:%H:%M}"
+    return {
+        "kind": BREACH if first["high"] or first["low"] else NO_BREACH,
+        "high": first["high"], "low": first["low"], "top": top, "bottom": bottom,
+    }

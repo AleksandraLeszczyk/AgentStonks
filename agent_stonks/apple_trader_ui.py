@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 from .config import (
     APPLE_TRADER_GM_STOP_RAISE,
     APPLE_TRADER_MIN_WIN_K,
+    BREACH_BROWNIAN,
     BREACH_CONDITIONAL,
     BREACH_LABELS,
     BREACH_OFF,
@@ -354,6 +355,7 @@ def hybrid_levels_params(
         "buy_k": float(buy_k), "sell_k": 0.0,
         "breach_update": breach_update,
         **held_params(defaults, breach_update, copy),
+        **extension_params(defaults, breach_update, copy),
     }
 
 
@@ -804,7 +806,9 @@ def rule_params(
     (`exit_params`), which then says what the gain is."""
     breach_update = breach_param(defaults, copy, scope=breach_scope)
     held = held_params(defaults, breach_update, copy)
+    extension = extension_params(defaults, breach_update, copy)
     contain_range, breach_exit = containment_params(defaults, breach_update, copy)
+    rearm = rearm_param(defaults, copy)
     exits = exit_params(
         defaults, gain, unit_label, copy, take_on=take_on,
         stop_scope=stop_scope, stop_seed=stop_seed, stop=stop, sell=sell,
@@ -813,8 +817,10 @@ def rule_params(
     return {
         "breach_update": breach_update,
         **held,
+        **extension,
         "contain_range": contain_range,
         "breach_exit": breach_exit,
+        "breach_rearm": rearm,
         **exits,
         "skip_events": skip_events,
         "no_buy_down_negative_gamma": down_gamma_param(defaults, copy),
@@ -1083,6 +1089,48 @@ def held_params(
         help=copy.help.get("breach_hold_k"),
     )
     return {"breach_hold_bars": int(bars), "breach_hold_k": float(margin)}
+
+
+def extension_params(
+    defaults: AppleTraderConfig, breach_update: str, copy: FormCopy
+) -> dict:
+    """How far the Brownian extension goes past the extreme and whether it
+    shrinks with the time left (2026-12-03). Only under the two policies that
+    extend -- otherwise nothing, and the config keeps the values it had. Not
+    keyed by ticker, like the hold rule above: a rule about the tape."""
+    if breach_update not in (BREACH_BROWNIAN, BREACH_CONDITIONAL):
+        return {}
+    col_a, col_b = st.columns(2)
+    reach_k = col_a.number_input(
+        "Extension (× Brownian reach)",
+        min_value=0.0, max_value=3.0, value=float(defaults.breach_reach_k), step=0.05,
+        format="%.2f",
+        key=copy.key("breach_reach_k"),
+        help=copy.help.get("breach_reach_k"),
+    )
+    decay = col_b.checkbox(
+        "Shrink it as the session runs down",
+        value=bool(defaults.breach_decay),
+        disabled=not reach_k,
+        key=copy.key("breach_decay"),
+        help=copy.help.get("breach_decay"),
+    )
+    return {"breach_reach_k": float(reach_k), "breach_decay": bool(decay)}
+
+
+def rearm_param(defaults: AppleTraderConfig, copy: FormCopy) -> bool:
+    """Whether a buy level a forecast update moved onto the price waits for a
+    bar above it before it buys (2026-12-03). Drawn under every policy, since
+    containment and HighLow Chain move the range under "hold" too; it reads
+    nothing where the range never moves."""
+    return bool(
+        st.checkbox(
+            "A buy level the update moved onto the price waits for a dip",
+            value=bool(defaults.breach_rearm),
+            key=copy.key("breach_rearm"),
+            help=copy.help.get("breach_rearm"),
+        )
+    )
 
 
 def containment_params(

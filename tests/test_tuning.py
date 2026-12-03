@@ -1958,6 +1958,101 @@ class TestSittingOut:
         )
 
 
+class TestDroppingDays:
+    """The breach-day switches (2026-12-03) read a job over the sessions the
+    tape did -- or did not -- trade outside the morning forecast. No
+    configuration can sit out a day it learns the kind of at 10:15, so those
+    sessions are not sat out but dropped: they leave the count as well
+    (`exclude_days(..., drop=True)`, `without_days(..., drop=True)`)."""
+
+    DAYS = TestSittingOut.DAYS
+    cell = TestSittingOut.cell
+
+    def test_a_dropped_day_leaves_the_count(self):
+        out = tu.exclude_days(
+            self.cell([300.0, -500.0, 100.0]), ["2026-06-16"], 10_000.0, drop=True,
+        )
+        assert out["profit"] == pytest.approx(400.0)
+        assert out["daily"] == {"2026-06-15": 300.0, "2026-06-17": 100.0}
+        assert out["days"] == 2 and tu.daily_profit(out) == pytest.approx(200.0)
+        assert (out["worst_day"], out["best_day"]) == (100.0, 300.0)
+        assert out["dropped_days"] == ["2026-06-16"] and "excluded_days" not in out
+        assert (out["days_traded"], out["trades"]) == (2, 3)
+
+    def test_a_day_that_did_not_trade_still_leaves_the_count(self):
+        """Sat out it would change nothing; dropped it is one session fewer."""
+        cell = self.cell([300.0, 0.0, 100.0], counts=False)
+        out = tu.exclude_days(cell, ["2026-06-16"], 10_000.0, drop=True)
+        assert out["days"] == 2 and out["profit"] == pytest.approx(400.0)
+        assert out["days_traded"] == 2 and out["trades"] == cell["trades"]
+
+    def test_a_day_the_cell_never_replayed_changes_nothing(self):
+        cell = self.cell([300.0, -500.0, 100.0])
+        assert tu.exclude_days(cell, ["2026-07-01"], 10_000.0, drop=True) is cell
+
+    def test_the_job_is_reread_over_the_other_sessions_and_the_rule_is_left(self):
+        bumpy = {**self.cell([900.0, -100.0, 0.0]), "overrides": {"buy_k": 0.3}}
+        steady = {**self.cell([200.0, 200.0, 100.0]), "overrides": {"buy_k": 0.5}}
+        record = job_record({"w1": [bumpy, steady]}, starting_cash=10_000.0)
+        record["spec"]["base"]["skip_events"] = ["geo"]
+        record = tu.refresh_pick(record)
+        read = tu.without_days(record, {"2026-06-15"}, drop=True)
+        assert read["best"]["overrides"] == {"buy_k": 0.5}
+        assert read["dropped_days"] == ["2026-06-15"] and "excluded_days" not in read
+        # Nothing for the days-off rule: the base trades as it did.
+        assert read["spec"]["base"]["skip_events"] == ["geo"]
+        assert record["cells"]["w1"][0]["days"] == 3
+
+    def test_both_kinds_of_switch_read_together(self):
+        """A special day sat out, then a breach day dropped from what is left."""
+        steady = {**self.cell([200.0, 200.0, 100.0]), "overrides": {"buy_k": 0.5}}
+        record = tu.refresh_pick(job_record({"w1": [steady]}, starting_cash=10_000.0))
+        read = tu.without_days(record, {"2026-06-15"}, ["cpi"])
+        read = tu.without_days(read, {"2026-06-17"}, drop=True)
+        [cell] = read["cells"]["w1"]
+        assert cell["daily"] == {"2026-06-15": 0.0, "2026-06-16": 200.0}
+        assert cell["days"] == 2 and cell["profit"] == pytest.approx(200.0)
+        assert read["excluded_days"] == ["2026-06-15"]
+        assert read["dropped_days"] == ["2026-06-17"]
+
+
+class TestBreachAxes:
+    """The three breach settings of 2026-12-03 as tuning axes: how much of the
+    Brownian reach an extension adds, whether it shrinks with the time left,
+    and whether a buy level an update moved onto the price waits for a dip."""
+
+    def test_the_reach_is_a_number_from_none_to_three_times(self):
+        reach = tu.TUNABLES["breach_reach_k"]
+        assert (reach.minimum, reach.maximum) == (0.0, 3.0)
+        assert tu.axis_values("breach_reach_k", 0.25, 1.0, 0.25) == [0.25, 0.5, 0.75, 1.0]
+
+    @pytest.mark.parametrize("name", ["breach_decay", "breach_rearm"])
+    def test_a_switch_is_a_rule_axis_of_off_and_on(self, name):
+        assert tu.CHOICES[name].options == (False, True)
+        assert (tu.axis_tick(name, False), tu.axis_tick(name, True)) == ("off", "on")
+        assert name in tu.SWEEPABLE and "breach_reach_k" in tu.SWEEPABLE
+
+    @pytest.mark.parametrize("name", ["breach_decay", "breach_rearm"])
+    def test_a_cell_gets_a_real_switch(self, name):
+        base = {**spec()["base"], "breach_update": "brownian"}
+        assert getattr(tu.make_config(base, {name: True}), name) is True
+        assert getattr(tu.make_config(base, {name: False}), name) is False
+
+    def test_a_grid_of_them_is_their_product(self):
+        configs, refused = tu.expand(
+            AppleTraderConfig(ticker=TICKER, breach_update="brownian"),
+            [{"name": "breach_reach_k", "values": [0.5, 1.0]},
+             {"name": "breach_decay", "values": [False, True]}],
+        )
+        assert not refused
+        assert {(c.breach_reach_k, c.breach_decay) for c in configs} == {
+            (0.5, False), (0.5, True), (1.0, False), (1.0, True),
+        }
+        from agent_stonks.apple_trader import config_signature
+
+        assert len({config_signature(c) for c in configs}) == 4
+
+
 class TestReplayInputs:
     def test_days_off_make_a_run_read_the_calendar_and_its_own_days_verdicts(self):
         from agent_stonks import event_days
