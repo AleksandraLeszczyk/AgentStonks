@@ -4556,8 +4556,9 @@ _ORCHESTRA_COPY = dc_replace(
             "Once a session, at **09:34 ET** — four opening minutes in, one bar before "
             "the forecasts — Orchestra narrows its pairs to the day's candidates. The "
             "rest sit the day out: they are not read and never forecast.\n\n"
-            "- Reads the pre-market briefing (bias, confidence), the earnings calendar, "
-            "and the opening gap on the daily ADR.\n"
+            "- Reads the pre-market briefing (bias, confidence) — only if one was asked "
+            "for in the Pre-Market tab; without it no pair is left out as bearish — the "
+            "earnings calendar, and the opening gap on the daily ADR.\n"
             "- Ranks what is left by what a target exit pays as a share of the price "
             "(`buy − sell` ADRs over the price; a GoodMoments pair's take), best first.\n"
             "- Nothing is read before the pick, so a GoodMoments pair — which could buy "
@@ -5787,11 +5788,10 @@ def _premarket_briefing_html(
 
 
 def premarket_llm_settings(state: AppState) -> tuple[str, str, str]:
-    """The provider/key/model the automatic briefing will run on.
+    """The provider/key/model the briefing will run on.
 
     Read from the widgets the user sees in the Pre-Market tab (falling back to
-    the stored provider and the env key), so the sidebar's ▶ Start and the tab's
-    ↻ Regenerate both launch the same configuration.
+    the stored provider and the env key).
     """
     provider = st.session_state.get("premarket_provider") or state.news_llm_provider
     if provider not in PROVIDERS:
@@ -5801,15 +5801,17 @@ def premarket_llm_settings(state: AppState) -> tuple[str, str, str]:
     return provider, llm_key, model
 
 
-def _launch_premarket(state: AppState, symbols: list[str]) -> None:
-    """Kick off the automatic briefing for `symbols` on a background thread.
+def _launch_premarket(state: AppState, symbols: list[str], force: bool = False) -> None:
+    """Kick off the briefing for `symbols` on a background thread -- only ever
+    from the Pre-Market tab's button.
 
-    A replay's ↻ Regenerate writes the replayed morning's briefing again, from
-    what was known before that open, and replaces the cached one."""
+    In a replay the first request loads the replayed morning's cached briefing
+    when there is one; `force` (↻ Regenerate) writes it again, from what was
+    known before that open, and replaces the cached one."""
     provider, llm_key, model = premarket_llm_settings(state)
     session = replay.session_of(state)
     if session is not None:
-        session.launch_briefing(provider, model, llm_key, force=True)
+        session.launch_briefing(provider, model, llm_key, force=force)
         return
     if replay.is_replay(state):
         return
@@ -5845,17 +5847,25 @@ def _premarket_results(symbols: list[str], llm_key: str) -> None:
     pending = state.premarket_pending or []
 
     if symbols:
-        # A refresh, not the old generate-on-demand step: the first briefing has
-        # already run by the time this appears. It exists because the briefing is
-        # a snapshot of one moment, and a trader who has been streaming since
-        # before the bell needs a midday read without restarting the stream.
+        # The only way a briefing gets written: ▶ Start does not ask for one.
+        # Once there is one, the same button re-takes it -- the briefing is a
+        # snapshot of one moment, and a midday read needs a fresh one.
+        made = bool(briefings or errors)
+        # A replay's first request can load its cached briefing without a key.
+        keyless = not made and replay.session_of(state) is not None
         if st.button(
-            f"↻ Regenerate now ({', '.join(symbols)})",
+            f"{'↻ Regenerate now' if made else '▶ Generate briefing'} ({', '.join(symbols)})",
             key="premarket_regenerate",
-            disabled=bool(pending) or not llm_key,
-            help="Re-take the briefing against the market as it stands right now.",
+            type="secondary" if made else "primary",
+            disabled=bool(pending) or not (llm_key or keyless),
+            help=(
+                "Re-take the briefing against the market as it stands right now."
+                if made else
+                "Write the briefing now, from the market as it stands at this moment. "
+                "Nothing is written until you ask."
+            ),
         ):
-            _launch_premarket(state, symbols)
+            _launch_premarket(state, symbols, force=made)
             st.rerun(scope="fragment")
         if pending:
             st.caption("A briefing is already running…")
@@ -5865,8 +5875,7 @@ def _premarket_results(symbols: list[str], llm_key: str) -> None:
         title = PHASE_TITLES.get(state.premarket_phase, "Briefing")
         st.caption(
             f"**{title}** — generated {generated_et.strftime('%Y-%m-%d %H:%M')} ET, "
-            "from the market situation at that moment. Restart the stream (or ↻ Regenerate) "
-            "for a fresh read."
+            "from the market situation at that moment. ↻ Regenerate for a fresh read."
         )
     elif pending:
         st.caption(f"⏳ {state.premarket_status}")
@@ -5882,10 +5891,12 @@ def _premarket_results(symbols: list[str], llm_key: str) -> None:
 
     if not briefings and not pending and not errors:
         st.info(
-            "The briefing is generated automatically when you press ▶ Start in the sidebar. "
+            "No briefing yet — it is written only when you press ▶ Generate briefing. "
             "It reflects the market situation at that moment — before the bell it is a "
-            "pre-market briefing, and if you start mid-session it reports where the stock "
-            "stands in today's range instead."
+            "pre-market briefing, and mid-session it reports where the stock stands in "
+            "today's range instead. Without one, the agents trade without the day's "
+            "research, and Apple Trader's market/geopolitical shock days rest on the "
+            "calendar alone."
         )
 
 
@@ -6005,8 +6016,8 @@ def _premarket_panel(symbols: list[str]) -> None:
 
     st.caption(
         "Synthesizes recent news, historical price action, macro indicators, and fundamentals "
-        "into a structured briefing per symbol. Generated automatically when the data stream "
-        "starts, and framed by the moment it runs in: a pre-market briefing before the bell, "
+        "into a structured briefing per symbol. Generated only on request (the button below), "
+        "and framed by the moment it runs in: a pre-market briefing before the bell, "
         "an intraday situation briefing once the session is underway."
     )
 
@@ -6031,8 +6042,7 @@ def _premarket_panel(symbols: list[str]) -> None:
             premarket_models,
             index=0,
             key=f"premarket_model_{provider}",
-            help=f"Default: {default_model}. Applies to the next briefing — the one ▶ Start "
-            "launches, or ↻ Regenerate below.",
+            help=f"Default: {default_model}. Applies to the next briefing you ask for below.",
         )
     with c2:
         if not symbols:
@@ -6045,9 +6055,9 @@ def _start_replay_session(
     syms: "list[str]", key: str, secret: str, history_feed: str = DEFAULT_HISTORY_FEED,
 ) -> bool:
     """What the sidebar's ▶ Start does with Dummy data on: download the
-    replayed day into SimLab's store, seed the page as it stood at the start
-    time (09:29 ET unless changed) and launch the pre-market briefing -- from
-    the replay's cache when it has one. The clock waits there for the Agent
+    replayed day into SimLab's store and seed the page as it stood at the start
+    time (09:29 ET unless changed). The pre-market briefing waits for the
+    Pre-Market tab's button, as live. The clock waits there for the Agent
     tab's ▶ Start Agent. True when the replay is ready.
 
     Shared by the sidebar and by ▶ Start Agent, which loads the replay itself
@@ -6070,8 +6080,6 @@ def _start_replay_session(
             return False
     progress.empty()
     clock.bind(session)
-    provider, llm_key, model = premarket_llm_settings(session.app)
-    session.launch_briefing(provider, model, llm_key)
     news_provider = st.session_state.get("news_llm_provider_select") or session.app.news_llm_provider
     if news_provider in ENV_KEYS:
         session.app.news_llm_provider = news_provider
@@ -6225,12 +6233,8 @@ def _start_live_session(
     launch_stream_news(
         syms, key, secret, state, worldnews_key=os.getenv("WORLD_NEWS_API_KEY", "")
     )
-    # The briefing rides the same click that starts the tape, on its own thread:
-    # it is several seconds of LLM work per symbol and the stream must not wait
-    # for it. What it says is anchored to *this* moment -- before the bell that
-    # is a pre-market briefing, mid-session it reports where the stock stands in
-    # today's range instead (see agent_stonks.premarket).
-    _launch_premarket(state, syms)
+    # No briefing here: it is written only when asked for, by the Pre-Market
+    # tab's button (`_premarket_results`).
     return True
 
 

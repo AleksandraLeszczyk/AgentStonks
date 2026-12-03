@@ -9,7 +9,7 @@ options walls, news, incoming corporate actions) -- and calls `select_strategy`
 once per ticker to assign each one the strategy best suited to IT.
 
 It starts each round from the day's research briefing (`agent_stonks.premarket`,
-written when the stream starts): the catalyst, bias, shock flag and risks per
+written when asked for in the Pre-Market tab, if it was): the catalyst, bias, shock flag and risks per
 ticker are its first guess at which kind of day each ticker is having, which the
 live tools then confirm or overturn. Before the bell it does nothing but wait for
 it -- there is no intraday regime to read yet. It used to hand the pre-open to a
@@ -618,9 +618,9 @@ def _wait_for_open(state: AppState, stop_event: threading.Event) -> bool:
 def _await_briefing(state: AppState, symbols: list[str], stop_event: threading.Event) -> None:
     """Hold a round while the briefing on `symbols` is still being written.
 
-    The briefing starts with the stream, on its own thread, at several seconds
-    of LLM work per ticker -- so an agent started with the stream (mid-session,
-    or by a restart) reaches its first assessment before it lands. Going ahead
+    The briefing, asked for in the Pre-Market tab, runs on its own thread at
+    several seconds of LLM work per ticker -- so an agent started just after
+    the click reaches its first assessment before it lands. Going ahead
     would make the first round, the one that sets the whole basket up, the one
     round that never saw the day's research. Bounded, because a stuck briefing
     must not keep the basket out of the market.

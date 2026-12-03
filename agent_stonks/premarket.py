@@ -161,8 +161,8 @@ Your job:
 Be concise. If data is thin, lower confidence to "low" and say so in the summary.
 """
 
-# What the briefing is *about* depends on when it is generated. The app now
-# produces one automatically when the data stream starts, and that can be any
+# What the briefing is *about* depends on when it is generated. The app
+# produces one when the Pre-Market tab's button asks for it, and that can be any
 # time of day -- so the framing has to say which session is in question and what
 # the trader can still act on. A briefing generated at 11:00 that talks about
 # "the open" is describing something that already happened and offering levels
@@ -926,23 +926,21 @@ def launch_premarket_analysis(
     """Start `generate_for_symbols` on a background thread. Returns False (and
     records why) when there is no LLM key to run it with.
 
-    Backgrounded because this is several seconds of LLM work per symbol and it
-    is kicked off by the same click that starts the data stream -- the tape must
-    not wait on an analyst.
+    Backgrounded because this is several seconds of LLM work per symbol, asked
+    for from the Pre-Market tab -- the page must not wait on an analyst.
     """
     if not symbols:
         return False
     if not api_key:
         app.premarket_status = (
-            f"No API key for {provider} — set {provider.upper()}_API_KEY to get a briefing "
-            "automatically when the stream starts."
+            f"No API key for {provider} — set {provider.upper()}_API_KEY to get a briefing."
         )
         app.premarket_briefings = {}
         app.premarket_errors = {}
         app.premarket_pending = []
         return False
-    # Marked pending before the thread starts, not by it: the agent launched by
-    # the same ▶ Start may reach its first round first, and the Strategist holds
+    # Marked pending before the thread starts, not by it: an agent already
+    # running may reach its next round first, and the Strategist holds
     # that round for the briefing only if it can see one is on its way.
     app.premarket_pending = list(symbols)
     threading.Thread(

@@ -1736,7 +1736,7 @@ def selection_params(
     section("Candidates at 09:34", copy.sections.get("selection"))
     on = st.checkbox(
         "Pick the day's candidates at 09:34",
-        value=True,
+        value=False,
         key=copy.key("select_on"),
         help=copy.help.get("select_on"),
     )

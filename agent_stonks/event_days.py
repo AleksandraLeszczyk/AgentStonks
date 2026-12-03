@@ -35,7 +35,8 @@ Where each comes from
 * **The pre-market briefing** for geo and market shocks from here on: the
   calendar's shock rows were marked after the fact, so nothing says a morning
   is one but the news. The briefing (`premarket.PremarketBriefing.shock`) is
-  written when the stream starts, and each verdict -- shock or not -- is kept
+  written only when asked for (the Pre-Market tab's button) -- with none, the
+  calendar alone decides -- and each verdict -- shock or not -- is kept
   per (symbol, day) under `VERDICTS_DIR`, one file per day (`record_verdict`),
   so a SimLab run depends on the files of its own days only. That one verdict is
   what the trader, a restarted trader and the chart all read, so a regenerated
