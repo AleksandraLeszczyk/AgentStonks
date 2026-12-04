@@ -70,6 +70,7 @@ from agent_stonks.model_catalogue_ui import model_catalogue_panel
 from agent_stonks.llm import DEFAULT_AGENT_MODELS, ENV_KEYS, PROVIDERS, models_for
 from agent_stonks.market_hours import MARKET_TZ, is_market_open
 
+from . import analyses as sim_analyses
 from . import data as sim_data
 from . import drift as sim_drift
 from . import experiments as sim_experiments
@@ -7851,6 +7852,104 @@ def _ml_event_line(group: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Tab — custom analysis
+# ---------------------------------------------------------------------------
+
+# The analysis clicked, by id: a plain key rather than a widget's, so it
+# outlives the tab being shut (an undrawn widget loses its state).
+ANALYSIS_CHOSEN_KEY = "analysis_chosen"
+
+
+def _choose_analysis(analysis_id: str) -> None:
+    st.session_state[ANALYSIS_CHOSEN_KEY] = analysis_id
+
+
+def render_analyses_tab() -> None:
+    st.caption(
+        "One-off studies that a tuning grid alone does not answer, each run once by its "
+        "builder in `simlab/analyses/` and saved with what it found. Nothing is replayed "
+        "here: click an analysis to read its summary, figures and tables."
+    )
+    listing = sim_analyses.list_analyses()
+    if not listing:
+        st.info("No custom analysis has been saved yet.", icon=":material/science:")
+        return
+    chosen = st.session_state.get(ANALYSIS_CHOSEN_KEY)
+    if chosen not in {a["id"] for a in listing}:
+        chosen = None
+    pick, shown = st.columns([1, 3], gap="large")
+    with pick:
+        st.markdown("##### :material/list: Analyses")
+        for entry in listing:
+            with st.container(border=True):
+                st.button(
+                    entry["name"], key=f"analysis_pick_{entry['id']}", width="stretch",
+                    type="primary" if entry["id"] == chosen else "secondary",
+                    on_click=_choose_analysis, args=(entry["id"],),
+                )
+                saved = _analysis_saved(entry.get("created_at"))
+                st.caption(" · ".join(x for x in (entry.get("about"), saved) if x))
+    with shown:
+        if chosen is None:
+            st.info("Click an analysis to see its results.", icon=":material/arrow_back:")
+            return
+        record = sim_analyses.get(chosen)
+        if record is None:
+            st.error("This analysis no longer reads — its file was removed or damaged.")
+            return
+        _render_analysis(record)
+
+
+def _analysis_saved(created_at) -> str:
+    try:
+        stamp = datetime.fromisoformat(str(created_at)).astimezone(MARKET_TZ)
+    except ValueError:
+        return ""
+    return f"saved {stamp:%d %b %Y, %H:%M} ET"
+
+
+def _render_analysis(record: dict) -> None:
+    st.subheader(record["name"])
+    meta = " · ".join(
+        x for x in (record.get("about"), _analysis_saved(record.get("created_at"))) if x
+    )
+    if meta:
+        st.caption(meta)
+    if record.get("summary"):
+        with st.container(border=True):
+            st.markdown(record["summary"])
+    for i, block in enumerate(record.get("blocks") or []):
+        if block.get("title"):
+            st.markdown(f"##### {block['title']}")
+        kind = block.get("kind")
+        if kind == sim_analyses.FIGURE:
+            st.plotly_chart(go.Figure(block["figure"]), key=f"analysis_{record['id']}_{i}")
+        elif kind == sim_analyses.TABLE:
+            frame = pd.DataFrame(block.get("rows") or [], columns=block.get("columns") or [])
+            formats = {
+                name: fmt for name, fmt in (block.get("formats") or {}).items()
+                if name in frame.columns
+            }
+            # A formatted column is a number column: an empty cell reads as
+            # blank rather than "None".
+            for name in formats:
+                frame[name] = pd.to_numeric(frame[name], errors="coerce")
+            st.dataframe(
+                frame, hide_index=True,
+                column_config={
+                    name: st.column_config.NumberColumn(name, format=fmt)
+                    for name, fmt in formats.items()
+                },
+            )
+        elif kind == sim_analyses.TEXT:
+            st.markdown(block.get("text", ""))
+        else:
+            st.warning(f"Block {i + 1} is a {kind!r}, which this tab cannot draw.")
+        if block.get("caption"):
+            st.caption(block["caption"])
+
+
+# ---------------------------------------------------------------------------
 
 # The tab bar, as labels rather than as a literal list at the call site: the
 # active tab is session state now (`TAB_STATE_KEY`), and the value stored there
@@ -7864,18 +7963,20 @@ def _ml_event_line(group: dict) -> str:
 # as they were saved. Then the datasets, the runs, and what the runs came to:
 # Results one at a time and Summary across all of them, which is the last thing
 # there is to look at. ML summary closes the models' group: what the tuning jobs'
-# base replays say about each model lately, and on event days.
+# base replays say about each model lately, and on event days. Custom analysis
+# follows it: one-off studies saved from the replays, read rather than run.
 TAB_AGENTS = ":material/smart_toy: Agents"
 TAB_MODELS = ":material/neurology: ML Models"
 TAB_TUNING = ":material/tune: Tuning"
 TAB_DRIFT = ":material/monitoring: Drift"
 TAB_ML_SUMMARY = ":material/query_stats: ML summary"
+TAB_ANALYSES = ":material/science: Custom analysis"
 TAB_DATASETS = ":material/database: Datasets"
 TAB_SIMULATE = ":material/play_circle: Simulate"
 TAB_RESULTS = ":material/insights: Results"
 TAB_SUMMARY = ":material/leaderboard: Summary"
 SIMLAB_TABS = [
-    TAB_AGENTS, TAB_MODELS, TAB_TUNING, TAB_DRIFT, TAB_ML_SUMMARY,
+    TAB_AGENTS, TAB_MODELS, TAB_TUNING, TAB_DRIFT, TAB_ML_SUMMARY, TAB_ANALYSES,
     TAB_DATASETS, TAB_SIMULATE, TAB_RESULTS, TAB_SUMMARY,
 ]
 TAB_STATE_KEY = "simlab_tab"
@@ -7937,8 +8038,8 @@ def build_ui() -> None:
     _repair_incomplete_store()
     _tick_pipeline()
     (
-        tab_agents, tab_models, tab_tuning, tab_drift, tab_ml_summary, tab_datasets, tab_sim,
-        tab_results, tab_summary,
+        tab_agents, tab_models, tab_tuning, tab_drift, tab_ml_summary, tab_analyses,
+        tab_datasets, tab_sim, tab_results, tab_summary,
     ) = st.tabs(
         SIMLAB_TABS, key=TAB_STATE_KEY,
         # Two things at once, and both are wanted. The active tab becomes
@@ -7960,6 +8061,11 @@ def build_ui() -> None:
         render_drift_tab()
     with tab_ml_summary:
         render_ml_summary_tab()
+    with tab_analyses:
+        # Drawn only while open: a `with` body runs whichever tab is shown,
+        # and a chosen analysis is a page of figures and tables.
+        if tab_analyses.open is not False:
+            render_analyses_tab()
     with tab_datasets:
         render_datasets_tab()
     with tab_sim:
