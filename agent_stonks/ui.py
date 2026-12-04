@@ -5622,26 +5622,8 @@ def _agent_panel(
         session_store.save(state)
 
     if sell_all_clicked:
-        sold, errors = sell_everything_and_stop(state)
-        session_store.save(state)
-        filled = [d for d in sold if d.status == "filled"]
-        refused = [d for d in sold if d.status != "filled"]
         with feedback:
-            if filled:
-                st.success(
-                    "Agent stopped and sold "
-                    + ", ".join(
-                        f"{d.filled_quantity:g} {d.symbol} @ ${d.price:,.2f}" for d in filled
-                    )
-                    + "."
-                )
-            if refused or errors:
-                st.error(
-                    "Not sold: "
-                    + "; ".join([f"{d.symbol} ({d.reasoning})" for d in refused] + errors)
-                )
-            if not sold and not errors:
-                st.info("Agent stopped. There were no open positions to sell.")
+            _sell_everything(state)
 
     restored = getattr(state, "session_restored", None)
     if (
@@ -5675,6 +5657,42 @@ def _agent_panel(
         )
     _agent_identity_panel()
     _agent_report_section(symbols)
+
+
+def _sell_everything(state: AppState) -> None:
+    """The sidebar's Sell everything and stop: whichever agent runs (an LLM
+    personality, Apple Trader, Orchestra) is stopped and the ledger's every
+    position sold at market (`sell_everything_and_stop`), saved at once, and
+    the outcome said.
+
+    The button is never disabled (`_agent_buttons`), so it can be pressed
+    before any run today has opened a ledger: nothing is sold then, and the
+    message says why rather than "no open positions" -- a broker account's
+    holdings are only known once a run has read them."""
+    had_ledger = state.decision_tracker is not None
+    sold, errors = sell_everything_and_stop(state)
+    session_store.save(state)
+    filled = [d for d in sold if d.status == "filled"]
+    refused = [d for d in sold if d.status != "filled"]
+    if filled:
+        st.success(
+            "Agent stopped and sold "
+            + ", ".join(f"{d.filled_quantity:g} {d.symbol} @ ${d.price:,.2f}" for d in filled)
+            + "."
+        )
+    if refused or errors:
+        st.error(
+            "Not sold: "
+            + "; ".join([f"{d.symbol} ({d.reasoning})" for d in refused] + errors)
+        )
+    if not sold and not errors:
+        st.info(
+            "Agent stopped. There were no open positions to sell."
+            if had_ledger
+            else "Nothing to sell: no agent has run today, so there is no ledger yet. "
+            "On a broker account (Alpaca or IBKR), ▶ Start Agent reads what the "
+            "account holds; until then close positions at the broker."
+        )
 
 
 def _portfolio_panel(symbols: list[str]) -> None:
@@ -6307,16 +6325,21 @@ def _trade_sound_control(state: AppState) -> None:
     )
 
 
-def _agent_buttons(state: AppState) -> "tuple[bool, bool, bool, bool]":
+def _agent_buttons() -> "tuple[bool, bool, bool, bool]":
     """▶ Start Agent, ⏹ Stop Agent, 🔄 Refresh Agent and Sell everything and
     stop, in the sidebar: whether each was clicked this run. The Agent tab acts
-    on them (`_agent_panel`), since starting needs the agent settings drawn there."""
+    on them (`_agent_panel`), since starting needs the agent settings drawn there.
+
+    None is ever drawn disabled: the sidebar is drawn before the Agent tab acts
+    on ▶ Start, and nothing after a start redraws it -- the page only polls
+    fragments from then on, and Apple Trader's and Orchestra's rules are edited
+    in fragments too -- so a state read here is one start out of date for the
+    rest of the run. Sell everything was drawn disabled while there was no
+    ledger, and so stayed grey all day after the day's first ▶ Start Agent
+    (2026-12-03, Orchestra). A click with nothing to act on says so instead."""
     c1, c2 = st.columns(2)
     start = c1.button("▶ Start Agent", type="primary", width="stretch", key="agent_start")
     stop = c2.button("⏹ Stop Agent", width="stretch", key="agent_stop")
-    # Never drawn disabled: the sidebar is drawn before the Agent tab acts on
-    # ▶ Start, and Apple Trader's rules are edited in a fragment that does not
-    # redraw it, so "not running" here can be one start out of date.
     refresh = st.button(
         "🔄 Refresh Agent",
         width="stretch",
@@ -6332,7 +6355,6 @@ def _agent_buttons(state: AppState) -> "tuple[bool, bool, bool, bool]":
         "Sell everything and stop",
         width="stretch",
         key="agent_sell_all_stop",
-        disabled=state.decision_tracker is None,
         help="Stops the agent, then sells every open position at market. On a "
         "broker account (Alpaca or IBKR) that is everything the account holds, "
         "not only what this session bought.",
@@ -6652,7 +6674,7 @@ def build_ui() -> None:
         _execution_controls()
         _trade_sound_control(run_state)
         _session_checkboxes(run_state)
-        agent_clicks = _agent_buttons(run_state)
+        agent_clicks = _agent_buttons()
         # What the agent buttons report, under them: filled by the Agent tab.
         agent_feedback = st.container()
         with st.expander("Connection"):
