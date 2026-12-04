@@ -1571,9 +1571,10 @@ def overlapping_days(first: "list[str]", second: "list[str]") -> "list[str]":
 # --- a third, a fourth and a fifth axis -------------------------------------
 #
 # A heatmap shows two parameters. A job may sweep up to three more, and
-# every view of it is still a heatmap over the first two: each further axis
-# held at one of its values, or collapsed square by square -- to its best
-# value there, or to the average over all of its values.
+# every view of it is still a heatmap over two of them -- the first two, or
+# any two put first (`heatmap_axes`): each further axis held at one of its
+# values, or collapsed square by square -- to its best value there, or to the
+# average over all of its values.
 
 #: Each square at whichever value of the parameter scores best there.
 SLICE_BEST = "best"
@@ -1591,6 +1592,27 @@ def slice_views(view, axes: "list[dict]") -> list:
     if len(views) != max(len(axes) - 2, 0):
         raise ValueError(f"{len(views)} views for {len(axes)} axes")
     return views
+
+
+def heatmap_axes(axes: "list[dict]", pair=None) -> "list[dict]":
+    """`axes` with the two a heatmap is drawn over first -- `pair`, the
+    (rows, columns) names -- and the rest after them in the job's order.
+
+    Every view works on this order: `slice_cells` and the view switches read
+    "the first two" as the heatmap's and everything past them as the axes
+    held or collapsed, and since cells are matched by their overrides, which
+    carry names, any two axes can be the heatmap's (2026-12-04, the user's).
+    A pair that is not two different axes of the grid -- none chosen yet, or
+    chosen on a grid whose axes have since changed -- leaves the job's order.
+    """
+    names = [axis["name"] for axis in axes]
+    if (
+        not pair or len(pair) != 2 or pair[0] == pair[1]
+        or any(name not in names for name in pair)
+    ):
+        return list(axes)
+    by_name = {axis["name"]: axis for axis in axes}
+    return [by_name[pair[0]], by_name[pair[1]], *(a for a in axes if a["name"] not in pair)]
 
 
 def _unscored(parts: "list[dict]") -> dict:

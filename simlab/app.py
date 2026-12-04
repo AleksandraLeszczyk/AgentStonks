@@ -5106,7 +5106,10 @@ def _tuning_chosen(job: dict) -> "dict | None":
     key = sim_tuning.overrides_key(chosen)
     if key not in {sim_tuning.overrides_key(o) for o in sim_tuning.combos(job["spec"])}:
         return None
-    return chosen
+    # In the job's order of parameters, whichever two the heatmap it was
+    # clicked on had first (`_tuning_axes_picker`).
+    order = [axis["name"] for axis in job["spec"]["axes"]]
+    return {name: chosen[name] for name in sorted(chosen, key=order.index)}
 
 
 def _tuning_shown_cell(job: dict, name: str, chosen: "dict | None") -> "dict | None":
@@ -5128,9 +5131,54 @@ _SLICE_LABELS = {
 _TUNING_SELECTED_COLOR = "#e040fb"
 
 
+def _tuning_on_axis(key: str, widget: str, slot: int, pair: "list[str]") -> None:
+    """A heatmap side's switch just moved (`_tuning_axes_picker`): put the
+    parameter picked on that side, and one already on the other side swaps
+    over to take its place."""
+    picked = st.session_state.get(widget)
+    if picked is None or picked == pair[slot]:
+        return
+    new = list(pair)
+    if picked == new[1 - slot]:
+        new[1 - slot] = new[slot]
+    new[slot] = picked
+    st.session_state[key] = new
+
+
+def _tuning_axes_picker(axes: list[dict], key: str) -> list[dict]:
+    """`axes` with the two parameters picked for the heatmap's rows and
+    columns first (`tuning.heatmap_axes`), any two of the grid's -- the first
+    two until something else is picked (2026-12-04, the user's). The rest
+    then get `_tuning_view_picker`'s switches. Drawn only on a grid of three
+    or more: with two, both are on the heatmap already.
+
+    The pair lives under `key`, a plain key the script owns, and each side's
+    widget key carries the pair: a pick that swaps the sides moves both
+    switches, and fresh widgets open on the new pair rather than taking a
+    Session State write over the value they were drawn with.
+    """
+    if len(axes) < 3:
+        return list(axes)
+    shown = sim_tuning.heatmap_axes(axes, st.session_state.get(key))
+    pair = [shown[0]["name"], shown[1]["name"]]
+    names = [axis["name"] for axis in axes]
+    for slot, side in enumerate(("Heatmap rows", "Heatmap columns")):
+        widget = f"{key}_{slot}_" + "_".join(pair)
+        st.segmented_control(
+            side, names, default=pair[slot], required=True,
+            format_func=_tuning_param_label, key=widget,
+            on_change=_tuning_on_axis, args=(key, widget, slot, pair),
+            help="Which two of the swept parameters the heatmap is drawn over; the "
+            "others get a switch each below. Picking the one already on the other "
+            "side swaps rows and columns.",
+        )
+    return shown
+
+
 def _tuning_view_picker(axes: list[dict], marks: dict, key: str) -> list:
     """Which view of each parameter past the first two the heatmaps show, one
-    switch each; empty with fewer axes.
+    switch each; empty with fewer axes. The first two are the heatmap's, in
+    whatever order they were put (`_tuning_axes_picker`).
 
     An index into an axis's values draws the grid at that value; `SLICE_BEST`
     and `SLICE_MEAN` collapse the axis (`tuning.slice_cells`). Each starts on
@@ -5141,6 +5189,7 @@ def _tuning_view_picker(axes: list[dict], marks: dict, key: str) -> list:
     hand a new axis an index into the old one's values.
     """
     views = []
+    on_heatmap = " and ".join(_tuning_param_label(axis["name"]) for axis in axes[:2])
     for axis in axes[2:]:
         name, values = axis["name"], axis["values"]
         param = _tuning_param_label(name)
@@ -5153,7 +5202,7 @@ def _tuning_view_picker(axes: list[dict], marks: dict, key: str) -> list:
                 _SLICE_LABELS.get(o) or sim_tuning.axis_tick(name, values[o])
             ),
             key=f"{key}_{name}_{len(values)}",
-            help=f"The heatmaps show the first two parameters. A value of {param} draws "
+            help=f"The heatmaps show {on_heatmap}. A value of {param} draws "
             f"the grid at that value. **Best of all** draws each square at whichever "
             f"{param} made the most there — the hover names it. **Average** draws each "
             f"square's profit a session and its std averaged over every {param} the "
@@ -7052,7 +7101,10 @@ def _render_tuning_results(jobs: list[dict]) -> None:
 
     marks = _tuning_result_marks(job, chosen)
     prefix = "From stored runs · " if sim_tuning.is_derived(job) else ""
-    view = _tuning_view_picker(axes, marks, key=f"tune_view_{job_id}")
+    # The two parameters the heatmap is drawn over, any two of the grid's;
+    # `shown` is the axes in that order, the heatmap's two first.
+    shown = _tuning_axes_picker(axes, key=f"tune_axes_{job_id}")
+    view = _tuning_view_picker(shown, marks, key=f"tune_view_{job_id}")
     # An Average square is several configurations at once, so it cannot be one.
     clickable = sim_tuning.SLICE_MEAN not in view
     # Only the sum (since 2026-10-28, the user's: a heatmap per dataset was too
@@ -7062,7 +7114,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         heat = (
             f"tune_heat_sum_{job_id}",
             _tuning_view_heatmap(
-                sim_tuning.summed_cells(job), axes, marks,
+                sim_tuning.summed_cells(job), shown, marks,
                 f"Sum of all {len(names)} datasets", view, clickable=clickable,
                 members=sim_tuning.grid_members(spec),
             ),
@@ -7071,7 +7123,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         heat = (
             f"tune_heat_{job_id}_0",
             _tuning_view_heatmap(
-                job["cells"].get(names[0]) or [], axes, marks, f"{prefix}{names[0]}", view,
+                job["cells"].get(names[0]) or [], shown, marks, f"{prefix}{names[0]}", view,
                 clickable=clickable, members=sim_tuning.grid_members(spec),
             ),
         )
@@ -7083,12 +7135,13 @@ def _render_tuning_results(jobs: list[dict]) -> None:
             "this sum, so every dataset is in sample: one worth keeping is in profit on "
             "most of them, not carried by one."
         )
-    params = [_tuning_param_label(a["name"]) for a in axes[2:]]
+    params = [_tuning_param_label(a["name"]) for a in shown[2:]]
     further = ", ".join(params[:-1]) + " and " + params[-1] if len(params) > 1 else "".join(params)
+    on_heatmap = " by ".join(_tuning_param_label(a["name"]) for a in shown[:2])
     if len(axes) == 3:
         st.caption(
-            f"The heatmap is the first two parameters; the switch above picks what to "
-            f"show of {further}. Every outline sits where its combination is on the first "
+            f"The heatmap is {on_heatmap}; the switch above picks what to "
+            f"show of {further}. Every outline sits where its combination is on those "
             f"two, whatever its own value of {further}; on one value, an outline at another "
             "names it in the legend, and the square's number is this value's, not its "
             "own — the table above has its own. A collapsed square fills in "
@@ -7097,8 +7150,8 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         )
     elif len(axes) > 3:
         st.caption(
-            f"The heatmap is the first two parameters; the switches above pick what to "
-            f"show of {further}. Every outline sits where its combination is on the first "
+            f"The heatmap is {on_heatmap}; the switches above pick what to "
+            f"show of {further}. Every outline sits where its combination is on those "
             "two, whatever its own values there; held at one value, an outline at another "
             "names it in the legend, and the square's number is the view's, not its own — "
             "the table above has its own. With switches on both Best of all and Average, "

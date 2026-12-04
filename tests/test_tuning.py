@@ -1198,6 +1198,141 @@ class TestFifthAxis:
         assert fig.layout.title.text.count(" · ") == 3
 
 
+def _axes_app(axes) -> None:
+    import streamlit as st
+
+    from simlab import app as sim_app
+
+    shown = sim_app._tuning_axes_picker(axes, key="tune_axes_j")
+    view = sim_app._tuning_view_picker(shown, {}, key="tune_view_j")
+    st.session_state["shown"] = [a["name"] for a in shown]
+    st.session_state["view"] = view
+
+
+class TestHeatmapAxes:
+    """Any two of a grid's parameters as the heatmap's rows and columns
+    (2026-12-04), the rest held or collapsed by their switches as before."""
+
+    PROFITS = TestFifthAxis.PROFITS
+
+    def names(self, axes) -> list:
+        return [a["name"] for a in axes]
+
+    def test_the_pair_goes_first_and_the_rest_keep_the_jobs_order(self):
+        assert self.names(tu.heatmap_axes(AXES5, ["max_fall_k", "take_fraction"])) == [
+            "max_fall_k", "take_fraction", "buy_k", "sell_k", "stop_gain_fraction",
+        ]
+        assert tu.heatmap_axes(AXES5, ["sell_k", "buy_k"])[:2] == [AXES5[1], AXES5[0]]
+
+    def test_no_pair_or_one_that_is_not_two_of_the_grids_axes_keeps_the_jobs_order(self):
+        for pair in (None, [], ["buy_k"], ["buy_k", "buy_k"], ["buy_k", "gone"],
+                     ["buy_k", "sell_k", "take_fraction"]):
+            assert tu.heatmap_axes(AXES5, pair) == AXES5
+
+    def test_a_heatmap_over_two_later_axes_slices_the_first_two(self):
+        """take x fall, with buy, sell and stop held at their first values:
+        the four cells of buy 0.3, stop 0.0."""
+        axes = tu.heatmap_axes(AXES5, ["take_fraction", "max_fall_k"])
+        out = tu.slice_cells(cells5(self.PROFITS), axes, [0, 0, 0])
+        assert {
+            (c["overrides"]["take_fraction"], c["overrides"]["max_fall_k"]): c["profit"]
+            for c in out
+        } == {(0.5, 0.2): 100, (0.5, 0.4): 80, (1.0, 0.2): 400, (1.0, 0.4): -300}
+        assert all(set(c["overrides"]) == {"take_fraction", "max_fall_k"} for c in out)
+        # Buy distance collapsed instead: its best at each (take, fall).
+        out = tu.slice_cells(cells5(self.PROFITS), axes, [tu.SLICE_BEST, 0, 0])
+        at = {(c["overrides"]["take_fraction"], c["overrides"]["max_fall_k"]): c for c in out}
+        assert at[(1.0, 0.4)]["profit"] == 15
+        assert at[(1.0, 0.4)]["best_of"]["values"] == {"buy_k": 0.5}
+
+    def test_the_drawn_heatmap_is_over_the_picked_pair_and_clicks_name_everything(self):
+        from simlab import app as sim_app
+
+        axes = tu.heatmap_axes(AXES5, ["max_fall_k", "take_fraction"])
+        best = {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0,
+                "stop_gain_fraction": 0.0, "max_fall_k": 0.2}
+        fig = sim_app._tuning_view_heatmap(
+            cells5(self.PROFITS), axes, {"Best profit": best}, "t", [0, 0, 0], clickable=True,
+        )
+        assert fig.layout.yaxis.title.text == sim_app._tuning_param_label("max_fall_k")
+        assert fig.layout.xaxis.title.text == sim_app._tuning_param_label("take_fraction")
+        [heatmap] = [t for t in fig.data if t.type == "heatmap"]
+        # Rows fall 0.2 / 0.4, columns take 0.5 / 1.0; coloured by profit a
+        # session, over the five sessions `scored` gives a cell.
+        assert [list(row) for row in heatmap.z] == [[20, 80], [16, -60]]
+        clicks = clicked_configs(fig)
+        tick = tu.axis_tick
+        assert clicks[(tick("take_fraction", 1.0), tick("max_fall_k", 0.2))] == best
+        # The best profit sits on this slice, so it is framed without a suffix.
+        legend = [t.name for t in fig.data if t.type == "scatter" and t.mode == "lines"]
+        assert legend == ["Best profit"]
+
+    def test_the_switches_start_on_the_first_two_and_a_pick_moves_a_parameter_over(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_function(_axes_app, args=(AXES5,), default_timeout=30)
+        app.run()
+        assert not app.exception, app.exception
+        rows, cols, *further = app.segmented_control
+        assert (rows.value, cols.value) == ("buy_k", "sell_k")
+        assert app.session_state["shown"] == self.names(AXES5)
+        assert len(further) == 3 and len(app.session_state["view"]) == 3
+
+        rows.set_value("max_fall_k").run()
+        assert not app.exception, app.exception
+        assert app.session_state["shown"] == [
+            "max_fall_k", "sell_k", "buy_k", "take_fraction", "stop_gain_fraction",
+        ]
+        rows, cols, *further = app.segmented_control
+        assert (rows.value, cols.value) == ("max_fall_k", "sell_k")
+        # A switch each for what left the heatmap -- buy distance now among them.
+        assert [w.label for w in further] == [
+            sim_app_label(n) for n in ("buy_k", "take_fraction", "stop_gain_fraction")
+        ]
+
+    def test_picking_the_other_sides_parameter_swaps_rows_and_columns(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_function(_axes_app, args=(AXES5,), default_timeout=30)
+        app.run()
+        app.segmented_control[1].set_value("buy_k").run()
+        assert not app.exception, app.exception
+        assert app.session_state["shown"][:2] == ["sell_k", "buy_k"]
+        rows, cols, *_ = app.segmented_control
+        assert (rows.value, cols.value) == ("sell_k", "buy_k")
+
+    def test_a_square_clicked_with_other_axes_first_reads_in_the_jobs_order(self, monkeypatch):
+        from simlab import app as sim_app
+
+        clicked = {"max_fall_k": 0.4, "take_fraction": 1.0, "buy_k": 0.3, "sell_k": 0.1,
+                   "stop_gain_fraction": 0.0}
+        monkeypatch.setattr(sim_app.st, "session_state", {"tune_chosen_j": clicked})
+        record = {"job_id": "j", "spec": spec(axes=AXES5)}
+        chosen = sim_app._tuning_chosen(record)
+        assert chosen == clicked and list(chosen) == self.names(AXES5)
+
+    def test_a_grid_of_two_has_no_switches(self):
+        from streamlit.testing.v1 import AppTest
+
+        def two() -> None:
+            from simlab import app as sim_app
+
+            sim_app._tuning_axes_picker(
+                [{"name": "buy_k", "values": [0.3, 0.5]}, {"name": "sell_k", "values": [0.1]}],
+                key="k",
+            )
+
+        app = AppTest.from_function(two, default_timeout=30)
+        app.run()
+        assert not app.exception and not app.segmented_control
+
+
+def sim_app_label(name: str) -> str:
+    from simlab import app as sim_app
+
+    return sim_app._tuning_param_label(name)
+
+
 # --- a square clicked on a heatmap ------------------------------------------
 
 
