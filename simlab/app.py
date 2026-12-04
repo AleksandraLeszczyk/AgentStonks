@@ -4711,7 +4711,8 @@ def _render_tuning_form() -> None:
         format_func=sim_tuning.sweep_label,
         key=f"tune_axes_{sim_tuning.axes_family(base.model_key)}{suffix}",
         help="One parameter draws a bar chart, two a heatmap — the first one is its rows. "
-             "A third and a fourth are each shown over that heatmap one value at a time, "
+             "A third, a fourth and a fifth are each shown over that heatmap one value at "
+             "a time, "
              "or collapsed: each square at its best value of that parameter, or averaged "
              "over all of them. "
              "A number is swept over a range; a rule is swept over the options you tick, "
@@ -5115,7 +5116,7 @@ def _tuning_shown_cell(job: dict, name: str, chosen: "dict | None") -> "dict | N
     return sim_tuning.cell_at(job, name, chosen)
 
 
-# The two ways a grid's heatmap collapses its third or fourth parameter, as
+# The two ways a grid's heatmap collapses a parameter past its second, as
 # the switch beside its values names them.
 _SLICE_LABELS = {
     sim_tuning.SLICE_BEST: "Best of all",
@@ -5158,9 +5159,9 @@ def _tuning_view_picker(axes: list[dict], marks: dict, key: str) -> list:
             f"square's profit a session and its std averaged over every {param} the "
             "configuration accepts."
             + (
-                " With one switch on Best of all and the other on Average, the average "
-                "comes first: each square is at the value whose average over the other "
-                "parameter is highest."
+                " With switches on both Best of all and Average, the average comes first: "
+                "each square is at the Best of all values whose average over the Average "
+                "parameters is highest."
                 if len(axes) > 3 else ""
             ),
         )
@@ -5172,7 +5173,7 @@ def _tuning_view_heatmap(
     cells: list[dict], axes: list[dict], marks: dict, title: str, view,
     clickable: bool = False, members: "set[str] | None" = None,
 ) -> go.Figure:
-    """`_tuning_heatmap` for a grid of any size, a third and a fourth axis
+    """`_tuning_heatmap` for a grid of any size, every axis past the second
     drawn as `view` says (`tuning.slice_views`) -- a merged job's collapsed
     over each square's own combinations (`members`, `tuning.grid_members`).
 
@@ -7082,7 +7083,8 @@ def _render_tuning_results(jobs: list[dict]) -> None:
             "this sum, so every dataset is in sample: one worth keeping is in profit on "
             "most of them, not carried by one."
         )
-    further = " and ".join(_tuning_param_label(a["name"]) for a in axes[2:])
+    params = [_tuning_param_label(a["name"]) for a in axes[2:]]
+    further = ", ".join(params[:-1]) + " and " + params[-1] if len(params) > 1 else "".join(params)
     if len(axes) == 3:
         st.caption(
             f"The heatmap is the first two parameters; the switch above picks what to "
@@ -7099,9 +7101,9 @@ def _render_tuning_results(jobs: list[dict]) -> None:
             f"show of {further}. Every outline sits where its combination is on the first "
             "two, whatever its own values there; held at one value, an outline at another "
             "names it in the legend, and the square's number is the view's, not its own — "
-            "the table above has its own. With one switch on Best of all and the "
-            "other on Average, the average comes first: each square is at the value whose "
-            "average over the other parameter is highest. A collapsed square fills in once "
+            "the table above has its own. With switches on both Best of all and Average, "
+            "the average comes first: each square is at the Best of all values whose "
+            "average over the Average parameters is highest. A collapsed square fills in once "
             "every combination it needs has been replayed there, and refused combinations "
             "are left out of its average."
         )
@@ -7119,7 +7121,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         "that configuration for the table above and the session-by-session chart below; "
         "it is marked in magenta"
         + (
-            f" — on Best of all, at the {further if len(axes) == 3 else 'value'} it won at. "
+            f" — on Best of all, at the {further if len(axes) == 3 else 'values'} it won at. "
             "An Average square is several configurations, so it cannot be clicked."
             if len(axes) > 2 else "."
         )

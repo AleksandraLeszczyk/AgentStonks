@@ -44,9 +44,9 @@ which is what the Tuning tab's progress bar reads. The worker replays whatever
 the record has no answer for yet, which is what makes adding a dataset or
 resuming a stopped job the same operation as running a new one.
 
-Up to four parameters are tuned at once. Two is what a heatmap can show, so a
-third and a fourth are each shown over the first two's heatmap one value at a
-time, or collapsed square by square to their best value or their average
+Up to five parameters are tuned at once. Two is what a heatmap can show, so a
+third, a fourth and a fifth are each shown over the first two's heatmap one value
+at a time, or collapsed square by square to their best value or their average
 (`slice_cells`). Every other field comes from the base configuration. A combination the config refuses
 (a sell level at or under the buy level, a take fraction of 0) is recorded as
 an *invalid* cell rather than replayed or silently dropped, so the heatmap
@@ -110,12 +110,13 @@ BASELINE = "baseline"
 #: (unless it picks by Sharpe ratio, `PICK_SHARPE`).
 PICK_METRIC = "profit"
 
-# How many parameters one job sweeps. A heatmap shows two; a third and a
-# fourth are each shown a slice at a time over them, or collapsed
-# (`slice_cells`).
-MAX_AXES = 4
+# How many parameters one job sweeps. A heatmap shows two; a third, a
+# fourth and a fifth are each shown a slice at a time over them, or collapsed
+# (`slice_cells`). Five and 2000 since 2026-12-04 (the user's; four and 1200
+# before).
+MAX_AXES = 5
 # A guard against a slip of the step size queueing hours of replays.
-MAX_CELLS = 1200
+MAX_CELLS = 2000
 # The same guard for the Simulate tab's per-setup sweep, and much lower for a
 # reason: a tuning cell is a replay on a pooled worker inside one job, while a
 # swept configuration there is a queued *experiment* -- its own subprocess, its
@@ -1483,7 +1484,7 @@ def pick_best(
     `PICK_MAX` takes the highest metric. `PICK_PLATEAU` takes the cell whose
     neighbourhood -- itself and every adjacent cell on the grid, diagonals
     included, along every axis (up to 27 cells on a three-axis grid, 81 on a
-    four-axis one) --
+    four-axis one, 243 on a five-axis one) --
     scores best on average, which is how `sweep_levels.py` chose
     the shipped defaults: the middle of a profitable region rather than its
     sharpest point, which on a few sessions is usually a fluke.
@@ -1567,9 +1568,9 @@ def overlapping_days(first: "list[str]", second: "list[str]") -> "list[str]":
     return sorted(set(first) & set(second))
 
 
-# --- a third and a fourth axis ----------------------------------------------
+# --- a third, a fourth and a fifth axis -------------------------------------
 #
-# A heatmap shows two parameters. A job may sweep a third and a fourth, and
+# A heatmap shows two parameters. A job may sweep up to three more, and
 # every view of it is still a heatmap over the first two: each further axis
 # held at one of its values, or collapsed square by square -- to its best
 # value there, or to the average over all of its values.
@@ -1630,7 +1631,7 @@ def slice_cells(
     cells: "list[dict]", axes: "list[dict]", view, metric: str = PICK_METRIC,
     members: "set[str] | None" = None,
 ) -> "list[dict]":
-    """A grid of three or four axes as a grid over its first two.
+    """A grid of three to five axes as a grid over its first two.
 
     `view` says what to show of each axis past the second (`slice_views`):
     an index into the axis's values holds it at that value, and
@@ -1647,11 +1648,11 @@ def slice_cells(
       minimum share of days traded applies: this is a picture of the surface,
       not the pick.
 
-    With one axis on each, the average comes first and the best is chosen
-    among the averages: a square is at the value of the best axis whose
-    average over the other is highest -- one setting that holds up whatever
-    the other is, and so one that can be named, which an average of each
-    value's own best could not.
+    With axes on both, the average comes first and the best is chosen
+    among the averages: a square is at the values of the best axes whose
+    average over the averaged ones is highest -- one setting that holds up
+    whatever the others are, and so one that can be named, which an average
+    of each value's own best could not.
 
     A square collapses only once every combination it needs has an answer,
     for the reason `combine` waits for every dataset: the best or the average

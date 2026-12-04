@@ -294,13 +294,14 @@ class TestValidation:
     def test_a_sound_spec_passes(self):
         assert tu.validate(spec()) is None
 
-    def test_at_most_four_parameters(self):
+    def test_at_most_five_parameters(self):
         axes = [
             {"name": n, "values": [0.5]}
-            for n in ("buy_k", "sell_k", "stop_gain_fraction", "take_fraction", "momentum_drop")
+            for n in ("buy_k", "sell_k", "stop_gain_fraction", "take_fraction", "momentum_drop",
+                      "max_fall_k")
         ]
-        assert "one to 4" in tu.validate(spec(axes=axes))
-        assert tu.validate(spec(axes=axes[:4])) is None
+        assert "one to 5" in tu.validate(spec(axes=axes))
+        assert tu.validate(spec(axes=axes[:5])) is None
 
     def test_the_same_parameter_twice_is_refused(self):
         axes = [{"name": "buy_k", "values": [0.5]}, {"name": "buy_k", "values": [0.7]}]
@@ -338,9 +339,9 @@ class TestValidation:
 
     def test_too_many_cells_is_refused(self):
         axes = [{"name": "buy_k", "values": list(range(40))},
-                {"name": "sell_k", "values": list(range(31))}]
-        assert "more than the 1200" in tu.validate(spec(axes=axes))
-        axes[1]["values"] = list(range(30))
+                {"name": "sell_k", "values": list(range(51))}]
+        assert "more than the 2000" in tu.validate(spec(axes=axes))
+        axes[1]["values"] = list(range(50))
         assert tu.validate(spec(axes=axes)) is None
 
     def test_the_replay_count_is_the_grid_and_the_baseline_on_every_dataset(self):
@@ -1020,6 +1021,181 @@ class TestFourthAxis:
         assert mean_line.startswith("Average of 2 ")
         assert heatmap.colorbar.title.text == "Average profit a session"
         assert fig.layout.title.text.count(" · ") == 2
+
+
+# --- a fifth axis -----------------------------------------------------------
+
+
+AXES5 = [{"name": "buy_k", "values": [0.3, 0.5]},
+         {"name": "sell_k", "values": [0.1]},
+         {"name": "take_fraction", "values": [0.5, 1.0]},
+         {"name": "stop_gain_fraction", "values": [0.0, 0.2]},
+         {"name": "max_fall_k", "values": [0.2, 0.4]}]
+
+
+def cells5(profits: dict) -> "list[dict]":
+    """A 2x1x2x2x2 grid from {(buy, take, stop, fall): profit}; None is a
+    refused cell."""
+    out = []
+    for o in tu.grid(AXES5):
+        profit = profits[(o["buy_k"], o["take_fraction"], o["stop_gain_fraction"],
+                          o["max_fall_k"])]
+        if profit is None:
+            out.append({"overrides": o, "invalid": "refused"})
+        else:
+            out.append(scored(o, profit))
+    return out
+
+
+class TestFifthAxis:
+    """A five-axis grid (2026-12-04) drawn as a heatmap of its first two, the
+    third, fourth and fifth each held at a value or collapsed -- the
+    averaged ones first, then the best among the averages."""
+
+    PROFITS = {
+        # At buy 0.3 the spike (400 at take 1.0, stop 0.0, fall 0.2) sits
+        # next to the worst cell (-300 at fall 0.4), so averaging over the
+        # fall moves the best off it.
+        (0.3, 0.5, 0.0, 0.2): 100, (0.3, 0.5, 0.0, 0.4): 80,
+        (0.3, 0.5, 0.2, 0.2): 60, (0.3, 0.5, 0.2, 0.4): 40,
+        (0.3, 1.0, 0.0, 0.2): 400, (0.3, 1.0, 0.0, 0.4): -300,
+        (0.3, 1.0, 0.2, 0.2): 10, (0.3, 1.0, 0.2, 0.4): 30,
+        (0.5, 0.5, 0.0, 0.2): 10, (0.5, 0.5, 0.0, 0.4): None,
+        (0.5, 0.5, 0.2, 0.2): 20, (0.5, 0.5, 0.2, 0.4): 30,
+        (0.5, 1.0, 0.0, 0.2): 5, (0.5, 1.0, 0.0, 0.4): 15,
+        (0.5, 1.0, 0.2, 0.2): 25, (0.5, 1.0, 0.2, 0.4): 35,
+    }
+
+    def by_buy(self, views, cells=None) -> dict:
+        out = tu.slice_cells(cells or cells5(self.PROFITS), AXES5, views)
+        assert all(set(c["overrides"]) == {"buy_k", "sell_k"} for c in out)
+        return {c["overrides"]["buy_k"]: c for c in out}
+
+    def test_a_five_axis_grid_is_a_sound_job(self):
+        assert tu.validate(spec(axes=AXES5)) is None
+        assert len(tu.grid(AXES5)) == 16
+
+    def test_a_view_per_axis_past_the_second(self):
+        views = [0, tu.SLICE_BEST, tu.SLICE_MEAN]
+        assert tu.slice_views(views, AXES5) == views
+        with pytest.raises(ValueError):
+            tu.slice_views([0, tu.SLICE_BEST], AXES5)
+
+    def test_all_held_is_the_grid_at_those_values(self):
+        assert {b: c["profit"] for b, c in self.by_buy([0, 0, 0]).items()} == {0.3: 100, 0.5: 10}
+        assert self.by_buy([1, 0, 1])[0.3]["profit"] == -300
+        assert "invalid" in self.by_buy([0, 0, 1])[0.5]
+
+    def test_all_best_is_the_best_of_every_combination(self):
+        found = self.by_buy([tu.SLICE_BEST] * 3)
+        assert found[0.3]["profit"] == 400
+        assert found[0.3]["best_of"] == {
+            "values": {"take_fraction": 1.0, "stop_gain_fraction": 0.0, "max_fall_k": 0.2},
+            "count": 8,
+        }
+        assert found[0.5]["profit"] == 35
+        assert found[0.5]["best_of"]["count"] == 7  # the refused one left out
+
+    def test_all_averaged_is_the_average_of_every_accepted_combination(self):
+        found = self.by_buy([tu.SLICE_MEAN] * 3)
+        assert found[0.3]["profit"] == pytest.approx(52.5)
+        assert found[0.5]["profit"] == pytest.approx(20.0)
+        assert found[0.5]["mean_of"] == {
+            "names": ["take_fraction", "stop_gain_fraction", "max_fall_k"],
+            "count": 7, "of": 8, "low": 5.0, "high": 35.0,
+        }
+
+    def test_two_best_and_one_averaged_averages_first(self):
+        """The (take, stop) whose average over the falls is highest -- 0.5/0.0
+        at 90 -- not the spike, whose average over the falls is 50."""
+        found = self.by_buy([tu.SLICE_BEST, tu.SLICE_BEST, tu.SLICE_MEAN])
+        assert found[0.3]["profit"] == pytest.approx(90.0)
+        assert found[0.3]["best_of"] == {
+            "values": {"take_fraction": 0.5, "stop_gain_fraction": 0.0}, "count": 4,
+        }
+        assert found[0.3]["mean_of"]["names"] == ["max_fall_k"]
+        # The averaged axis need not be the last one.
+        found = self.by_buy([tu.SLICE_MEAN, tu.SLICE_BEST, tu.SLICE_BEST])
+        assert found[0.3]["profit"] == pytest.approx(250.0)
+        assert found[0.3]["best_of"]["values"] == {"stop_gain_fraction": 0.0, "max_fall_k": 0.2}
+        assert found[0.3]["mean_of"]["names"] == ["take_fraction"]
+
+    def test_one_best_and_two_averaged(self):
+        found = self.by_buy([tu.SLICE_BEST, tu.SLICE_MEAN, tu.SLICE_MEAN])
+        assert found[0.3]["profit"] == pytest.approx(70.0)
+        assert found[0.3]["best_of"] == {"values": {"take_fraction": 0.5}, "count": 2}
+        assert found[0.3]["mean_of"]["names"] == ["stop_gain_fraction", "max_fall_k"]
+
+    def test_one_held_one_best_one_averaged(self):
+        found = self.by_buy([1, tu.SLICE_BEST, tu.SLICE_MEAN])
+        assert found[0.3]["profit"] == pytest.approx(50.0)
+        assert found[0.3]["best_of"]["values"] == {"stop_gain_fraction": 0.0}
+
+    def test_a_square_collapses_only_once_every_combination_it_needs_is_in(self):
+        missing = {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0,
+                   "stop_gain_fraction": 0.2, "max_fall_k": 0.4}
+        cells = [c for c in cells5(self.PROFITS) if c["overrides"] != missing]
+        for views in ([tu.SLICE_BEST] * 3, [tu.SLICE_MEAN] * 3,
+                      [1, tu.SLICE_BEST, tu.SLICE_MEAN]):
+            assert set(self.by_buy(views, cells)) == {0.5}
+        # Views that never need the missing cell are unaffected.
+        assert set(self.by_buy([0, tu.SLICE_BEST, tu.SLICE_MEAN], cells)) == {0.3, 0.5}
+
+    def test_the_pick_reads_a_plateau_along_all_five_axes(self):
+        """Every cell of a 2x1x2x2x2 grid neighbours every other, so every
+        plateau is the average of all fifteen scored cells and the first in
+        grid order wins."""
+        cells = cells5(self.PROFITS)
+        best = tu.pick_best(cells, AXES5, rule=tu.PICK_PLATEAU)
+        assert best["overrides"] == {
+            "buy_k": 0.3, "sell_k": 0.1, "take_fraction": 0.5,
+            "stop_gain_fraction": 0.0, "max_fall_k": 0.2,
+        }
+        assert best["pick_score"] == pytest.approx(560 / 15, abs=1e-4)
+        assert tu.pick_best(cells, AXES5)["profit"] == 400
+
+    def test_a_click_names_the_held_values_and_the_ones_it_won_at(self):
+        from simlab import app as sim_app
+
+        fig = sim_app._tuning_view_heatmap(
+            cells5(self.PROFITS), AXES5, {}, "t", [1, tu.SLICE_BEST, tu.SLICE_BEST],
+            clickable=True,
+        )
+        assert clicked_configs(fig)[square(0.3, 0.1)] == {
+            "buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0,
+            "stop_gain_fraction": 0.0, "max_fall_k": 0.2,
+        }
+        fig = sim_app._tuning_view_heatmap(
+            cells5(self.PROFITS), AXES5, {}, "t", [1, tu.SLICE_BEST, tu.SLICE_MEAN],
+            clickable=True,
+        )
+        assert [t.type for t in fig.data] == ["heatmap"]
+
+    def test_a_mark_names_every_held_value_it_is_not_on(self):
+        from simlab import app as sim_app
+
+        best = {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0,
+                "stop_gain_fraction": 0.2, "max_fall_k": 0.4}
+        name = lambda field: (  # noqa: E731
+            f"{sim_app._tuning_param_label(field)} {tu.axis_tick(field, best[field])}"
+        )
+        fig = sim_app._tuning_view_heatmap(
+            cells5(self.PROFITS), AXES5, {"Best Sharpe": best}, "t", [0, tu.SLICE_BEST, 0]
+        )
+        legend = [t.name for t in fig.data if t.type == "scatter" and t.mode == "lines"]
+        assert legend == [f"Best Sharpe ({name('take_fraction')}, {name('max_fall_k')})"]
+
+    def test_the_hover_and_title_say_what_was_done_with_each(self):
+        from simlab import app as sim_app
+
+        fig = sim_app._tuning_view_heatmap(
+            cells5(self.PROFITS), AXES5, {}, "t", [tu.SLICE_BEST, tu.SLICE_BEST, tu.SLICE_MEAN]
+        )
+        [heatmap] = [t for t in fig.data if t.type == "heatmap"]
+        best_line, mean_line = heatmap.customdata[0][0][2].split("<br>")
+        assert best_line.startswith("Best at ") and best_line.endswith("(of 4 combinations)")
+        assert mean_line.startswith("Average of 2 ")
+        assert fig.layout.title.text.count(" · ") == 3
 
 
 # --- a square clicked on a heatmap ------------------------------------------
@@ -2733,15 +2909,15 @@ class TestMergedJobs:
 
     def test_each_merged_grid_is_held_to_the_size_limit_not_their_union(self):
         low = [{"name": "buy_k", "values": [i / 100 for i in range(1, 41)]},
-               {"name": "sell_k", "values": [i / 100 for i in range(1, 31)]}]
+               {"name": "sell_k", "values": [i / 100 for i in range(1, 51)]}]
         high = [{"name": "buy_k", "values": [i / 100 for i in range(41, 81)]},
-                {"name": "sell_k", "values": [i / 100 for i in range(31, 61)]}]
+                {"name": "sell_k", "values": [i / 100 for i in range(51, 101)]}]
         assert tu.cell_count(low) == tu.cell_count(high) == tu.MAX_CELLS
         union = [{"name": a["name"], "values": a["values"] + b["values"]}
                  for a, b in zip(low, high)]
         assert tu.validate(spec(axes=union, grids=[low, high])) is None
         assert "more than" in tu.validate(spec(axes=union))
-        off = [low[0], {"name": "sell_k", "values": [0.99]}]
+        off = [low[0], {"name": "sell_k", "values": [1.5]}]
         assert "does not lie" in tu.validate(spec(axes=union, grids=[low, off]))
 
     def test_a_collapsed_square_is_over_its_own_combinations(self):
