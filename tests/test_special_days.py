@@ -256,6 +256,16 @@ def job(skip_events=()) -> dict:
     from simlab import tuning as tu
 
     base = {**asdict(AppleTraderConfig(ticker="AAPL")), "skip_events": list(skip_events)}
+    sits_out = "cpi" in skip_events
+
+    def replayed(buy: float, cpi_morning: float, other: float) -> dict:
+        # A configuration that sits CPI out never trades that morning, and
+        # the replay says so (`sat_out_days`), as `tuning.score` records it.
+        made = cell(buy, [0.0 if sits_out else cpi_morning, other])
+        if sits_out:
+            made["sat_out_days"] = [DAYS[0]]
+        return made
+
     record = {
         "job_id": "j", "status": tu.FINISHED,
         "spec": {
@@ -264,8 +274,8 @@ def job(skip_events=()) -> dict:
             "starting_cash": 10_000.0, "rule": "max", "min_traded_share": 0.0,
         },
         # 0.3 made its money on the CPI morning; 0.5 on the ordinary day.
-        "cells": {"w1": [cell(0.3, [900.0, -100.0]), cell(0.5, [-50.0, 400.0])]},
-        "baseline": {"w1": cell(0.4, [100.0, 0.0])},
+        "cells": {"w1": [replayed(0.3, 900.0, -100.0), replayed(0.5, -50.0, 400.0)]},
+        "baseline": {"w1": replayed(0.4, 100.0, 0.0)},
         "best": None,
     }
     return tu.refresh_pick(record)
@@ -320,12 +330,20 @@ class TestTuningSwitches:
     ):
         app = self.app(monkeypatch, job(), chosen={"buy_k": 0.3})
         assert self.read(app) == {"pick": {"buy_k": 0.3}, "skip_events": []}
+        # A column per option of the table under it (since 2026-11-07): 0.3 is
+        # the best profit, the best Sharpe and the one selected -- one option.
         table = app.dataframe[0].value
-        assert list(table["kind"]) == ["CPI release"] and list(table["shown"]) == [900.0]
+        assert list(table["kind"]) == ["CPI release"] and list(table["option_0"]) == [900.0]
+        assert "option_1" not in table
         assert "base" not in table and list(table["status"]) == ["counted"]
         app.checkbox(key="tune_special_j_cpi").uncheck().run()
         assert self.read(app) == {"pick": {"buy_k": 0.5}, "skip_events": ["cpi"]}
-        assert list(app.dataframe[0].value["status"]) == ["left out"]
+        # The best moves to 0.5; the selection stays on 0.3. Each still shows
+        # what it made on the session as replayed, left out as it now is.
+        table = app.dataframe[0].value
+        assert list(table["status"]) == ["left out"]
+        assert list(table["option_0"]) == [-50.0] and list(table["option_1"]) == [900.0]
+        assert any("Selected: CPI release +\\$900" in c.value for c in app.caption)
         assert any("Leaving out 1 special session" in c.value for c in app.caption)
 
     def test_a_kind_the_current_configuration_sits_out_starts_unticked(self, monkeypatch):
@@ -361,7 +379,8 @@ class TestTuningSwitches:
         [box] = app.checkbox
         assert box.disabled and box.value is False
         assert list(app.dataframe[0].value["status"]) == ["never traded"]
-        assert list(app.dataframe[0].value["shown"]) == [None]  # nothing selected
+        # Never traded, so no option has a profit for it, only "—".
+        assert list(app.dataframe[0].value["option_0"]) == [None]
         assert self.read(app)["skip_events"] == ["cpi"]
 
 

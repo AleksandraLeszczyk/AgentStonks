@@ -398,7 +398,12 @@ class TestMirror:
                     reason="HighLow2_5m's option data is not here")
 def test_the_option_table_is_the_notebooks():
     """HighLow2_5m's cached option bars and contract list, priced with its
-    calibration, reproduce its positioning table on every close."""
+    calibration, reproduce its positioning table on every close.
+
+    Walls, open interest, volumes and the spot are exact; the gamma and IV
+    columns are summed and fitted in another order than the notebook's, and
+    differ in the last bits (at most 5e-14 of the value, 2026-12-04), so
+    those are held to 1e-12 rather than to the bit."""
     from agent_stonks import option_positioning as op
 
     contracts = pd.read_parquet(HL2_DATA / "options" / "contracts.parquet")[["symbol", "type", "strike", "expiration"]]
@@ -413,5 +418,7 @@ def test_the_option_table_is_the_notebooks():
     irx = pd.read_parquet(irx_path)["close"]
     table = O.positioning_from(contracts, bars, closes, irx, O.NOTEBOOK_OPTIONS["AAPL"])
     for col in O.ROW_FIELDS:
-        assert np.array_equal(table[col].to_numpy(float), want[col].reindex(table.index).to_numpy(float),
-                              equal_nan=True), col
+        np.testing.assert_allclose(
+            table[col].to_numpy(float), want[col].reindex(table.index).to_numpy(float),
+            rtol=1e-12, atol=0, equal_nan=True, err_msg=col,
+        )
