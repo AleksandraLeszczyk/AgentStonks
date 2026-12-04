@@ -95,6 +95,7 @@ from .config import (
     APPLE_TRADER_NEGATIVE_MOMENTUM_BARS,
     APPLE_TRADER_NO_BUY_DOWN_NEGATIVE_GAMMA,
     APPLE_TRADER_NO_BUY_SPY_FALL_K,
+    APPLE_TRADER_SELL_ON_SPY_DROP_K,
     APPLE_TRADER_POSITION_PCT,
     MOMENTUM_NEUTRAL_FRACTION,
     APPLE_TRADER_SCALE_IN,
@@ -321,11 +322,14 @@ def breaker_hold(record: "dict | None") -> "str | None":
     published record (`memory`), in the Portfolio tab's words; None when none
     does. A day-range pair's stand-down -- a weak trade, a take under the buy
     level, a stop-out that sat only this pair out -- or its pause until the
-    forecast is revised; a GoodMoments pair's entry raised by today's stops."""
+    forecast is revised; a GoodMoments pair's entry raised by today's stops.
+    The SPY breaker's trip is a day-range pair's stand-down, and a GoodMoments
+    pair's `spy_breaker`."""
     record = record or {}
     memory = record.get("memory") or {}
-    if memory.get("stand_down"):
-        return f"stood down for the day ({memory['stand_down']})"
+    held = memory.get("stand_down") or memory.get("spy_breaker")
+    if held:
+        return f"stood down for the day ({held})"
     paused = memory.get("paused")
     if paused:
         return f"paused until the forecast is revised ({paused.get('headline')})"
@@ -837,12 +841,22 @@ class AppleTraderConfig:
     # GoodMoments rules; False, what every record made before 2026-11-05
     # replays as, buys whatever the day and the gamma.
     no_buy_down_negative_gamma: bool = APPLE_TRADER_NO_BUY_DOWN_NEGATIVE_GAMMA
-    # No buy -- first entry or add -- on a bar at whose close SPY is down from
-    # its open by more than this many times its usual move for that minute of
-    # the session (`market_fall`, `_SpyFallRule`). SPY not known lets the buy
-    # through. Read by the day-range and GoodMoments rules; 0, what every record
-    # made before 2026-11-18 replays as, buys whatever SPY is doing.
+    # The SPY circuit breaker: once SPY is down from its open by more than this
+    # many times its usual move for that minute of the session (`market_fall`),
+    # no new entry -- first or add -- for the rest of the session
+    # (`_SpyFallRule`). SPY not known trips nothing. Read by the day-range and
+    # GoodMoments rules; 0, what every record made before 2026-11-18 replays
+    # as, buys whatever SPY is doing. From 2026-11-18 to 12-03 it refused buys
+    # bar by bar, resuming once SPY recovered; records of then replay as the
+    # breaker (no stored SimLab run used it).
     no_buy_spy_fall_k: float = APPLE_TRADER_NO_BUY_SPY_FALL_K
+    # The rapid SPY drop exit: a held position is sold at market once SPY has
+    # fallen by more than this many times its usual 10-minute move over the
+    # last 10 minutes (`market_fall.DROP_MINUTES`), and the session stands
+    # down as after a stop (`_SpyFallRule._watch_spy`). SPY not known sells
+    # nothing. Read by the day-range and GoodMoments rules; 0, what every
+    # record made before 2026-12-03 replays as, holds whatever SPY does.
+    sell_on_spy_drop_k: float = APPLE_TRADER_SELL_ON_SPY_DROP_K
     # Fast&Furious's rules (`FastFuriousTrader`, the momentum strategy), read by
     # no other model. Every day-range field above is ignored under it, and
     # these are ignored under the day-range models. See the block in `config`.
@@ -912,7 +926,7 @@ class AppleTraderConfig:
             "negative_momentum_bars", "hold_min_gain_k", "min_win_k", "max_fall_k",
             "momentum_confirmation_bars", "take_min_gain_fraction", "buy_step_k",
             "take_after_minutes", "breach_hold_k", "sell_gain_k", "time_limit_minutes",
-            "no_buy_spy_fall_k", "breach_reach_k",
+            "no_buy_spy_fall_k", "sell_on_spy_drop_k", "breach_reach_k",
         ):
             if getattr(self, name) < 0:
                 raise ValueError(
@@ -957,6 +971,7 @@ class AppleTraderConfig:
         self.skip_events = event_days.normalise(self.skip_events)
         self.no_buy_down_negative_gamma = bool(self.no_buy_down_negative_gamma)
         self.no_buy_spy_fall_k = float(self.no_buy_spy_fall_k)
+        self.sell_on_spy_drop_k = float(self.sell_on_spy_drop_k)
         # A streak of no bars would fire on the first bar in profit, which is
         # not "negative for long enough" but no rule at all.
         if self.negative_momentum_bars and self.negative_for_bars < 1:
@@ -1627,7 +1642,7 @@ def config_signature(config: "AppleTraderConfig | None" = None) -> str:
     # so every record written before it existed keeps its filed signature.
     if c.momentum_confirmation_bars:
         adds += f",confirm={c.momentum_confirmation_bars}b"
-    adds += _down_gamma_token(c) + _spy_fall_token(c)
+    adds += _down_gamma_token(c) + _spy_fall_token(c) + _spy_drop_token(c)
     breach = "" if c.breach_update == BREACH_OFF else f",breach={c.breach_update}"
     breach += _held_token(c) + _reach_token(c)
     # Both appear only while switched on, like every rule added since the
@@ -1703,7 +1718,7 @@ def _probability_signature(c: AppleTraderConfig) -> str:
     return (
         f"{c.model_key}_{c.ticker}(enter={c.gm_enter:+g},exit={exit_},take={take},stop={stop}"
         f"{raise_}{confirm}{levels},size={c.position_pct:g}%{_time_limit_token(c)}"
-        f"{_down_gamma_token(c)}{_spy_fall_token(c)}{skip})"
+        f"{_down_gamma_token(c)}{_spy_fall_token(c)}{_spy_drop_token(c)}{skip})"
     )
 
 
@@ -1740,10 +1755,12 @@ def _down_gamma_sentence(c: AppleTraderConfig) -> str:
 
 
 def _spy_fall_token(c: AppleTraderConfig) -> str:
-    """No buy while SPY is falling more than usual in signature form,
-    `,nobuy=spy<-3xusual`. Nothing while off, so every record made before it
-    keeps its filed signature."""
-    return f",nobuy=spy<-{c.no_buy_spy_fall_k:g}xusual" if c.no_buy_spy_fall_k else ""
+    """The SPY circuit breaker in signature form, `,breaker=spy<-3xusual`.
+    Nothing while off, so every record made before it keeps its filed
+    signature. It signed `,nobuy=spy<-3xusual` while it refused buys bar by bar
+    (2026-11-18 to 12-03): a new token, so no result of that rule is taken
+    for the breaker's."""
+    return f",breaker=spy<-{c.no_buy_spy_fall_k:g}xusual" if c.no_buy_spy_fall_k else ""
 
 
 def _spy_fall_sentence(c: AppleTraderConfig) -> str:
@@ -1751,14 +1768,40 @@ def _spy_fall_sentence(c: AppleTraderConfig) -> str:
     if not c.no_buy_spy_fall_k:
         return ""
     return (
-        f" No buy while SPY is down from its open by more than {c.no_buy_spy_fall_k:g} × its "
-        "usual move for that time of day; with SPY not known, the buy is not stopped."
+        f" Circuit breaker: no new buys for the rest of the session once SPY is down from its "
+        f"open by more than {c.no_buy_spy_fall_k:g} × its usual move for that time of day "
+        "(read from 09:35); with SPY not known, it does not trip."
     )
 
 
 def _spy_fall_words(c: AppleTraderConfig) -> str:
     """The same in words, for the settings table."""
     return f"{c.no_buy_spy_fall_k:g} × its usual move" if c.no_buy_spy_fall_k else "off"
+
+
+def _spy_drop_token(c: AppleTraderConfig) -> str:
+    """The rapid SPY drop exit in signature form, `,spydrop=10x/10m`.
+    Nothing while off, so every record made before it keeps its filed
+    signature."""
+    k = c.sell_on_spy_drop_k
+    return f",spydrop={k:g}x/{market_fall.DROP_MINUTES}m" if k else ""
+
+
+def _spy_drop_sentence(c: AppleTraderConfig) -> str:
+    """The same for the log's opening line: a sentence, or nothing while off."""
+    if not c.sell_on_spy_drop_k:
+        return ""
+    return (
+        f" A position is sold at market, and no new buy made today, if SPY falls by more "
+        f"than {c.sell_on_spy_drop_k:g} × its usual {market_fall.DROP_MINUTES}-minute move "
+        f"within {market_fall.DROP_MINUTES} minutes."
+    )
+
+
+def _spy_drop_words(c: AppleTraderConfig) -> str:
+    """The same in words, for the settings table."""
+    k = c.sell_on_spy_drop_k
+    return f"{k:g} × its usual {market_fall.DROP_MINUTES}-min move" if k else "off"
 
 
 def _hybrid_levels_signature(c: AppleTraderConfig) -> str:
@@ -1855,13 +1898,13 @@ def config_settings(config: "AppleTraderConfig | None" = None) -> "list[tuple[st
     rows.append(("Days off", "Sit out these sessions", days))
     if c.strategy != apple_models.STRATEGY_MOMENTUM:
         rows.append(("Days off", DOWN_GAMMA_LABEL, _yes(c.no_buy_down_negative_gamma)))
-        rows.append(("Days off", SPY_FALL_LABEL, _spy_fall_words(c)))
     return rows
 
 
 # The rule's name wherever it is shown: the form's box, the settings table.
 DOWN_GAMMA_LABEL = "No buys while the day is down and net gamma is negative"
-SPY_FALL_LABEL = "No buys while SPY is down more than (× its usual move, 0 = off)"
+SPY_FALL_LABEL = "Stand down when SPY falls"
+SPY_DROP_LABEL = "Rapid SPY drop: sell"
 
 
 def _yes(flag: bool) -> str:
@@ -1968,6 +2011,7 @@ def _dayrange_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
         rows.append((exits, "Keep a runner if the target is",
                      f"≥ {c.hold_min_gain_k:g} × {unit} above the fill"))
     rows.append((exits, "Time limit", _time_limit_words(c)))
+    rows.append((exits, SPY_DROP_LABEL, _spy_drop_words(c)))
 
     breaker = "Circuit breaker"
     rows.append((breaker, "Stand down after a trade under", (
@@ -1976,6 +2020,7 @@ def _dayrange_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
     if c.min_win_k or (take != "off" and c.take_under_buy_stands_down):
         rows.append((breaker, "Stand down only until the forecast is revised",
                      _yes(c.breaker_until_revised)))
+    rows.append((breaker, SPY_FALL_LABEL, _spy_fall_words(c)))
     return rows
 
 
@@ -2010,12 +2055,14 @@ def _probability_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
         (signal, "Take-profit", take),
         (signal, "Stop", f"{c.gm_stop_k:g} ADR under the fill" if c.gm_stop_k else "off"),
         (signal, "Time limit", _time_limit_words(c)),
+        (signal, SPY_DROP_LABEL, _spy_drop_words(c)),
         (signal, "Sell when the edge fades",
          f"under {c.gm_exit:+g}" if c.gm_exit is not None else "no"),
         (signal, "Momentum confirmation period",
          f"{c.gm_confirm_bars} bars" if c.gm_confirm_bars else "off"),
         ("Circuit breaker", "Raise the entry after a stop",
          f"by {c.gm_stop_raise:g} per stop" if c.gm_stop_raise else "no"),
+        ("Circuit breaker", SPY_FALL_LABEL, _spy_fall_words(c)),
     ]
     parent_key = apple_models.levels_of(c.model_key)
     if parent_key:
@@ -2603,39 +2650,136 @@ class _DownGammaRule:
         return gamma_history.at_close(self.ticker, timeframe, ts, close, chain)
 
 
-class _SpyFallRule:
-    """No buy while SPY is falling more than usual (`no_buy_spy_fall_k`), the
-    same for every rule set that reads it: the market's tape, whatever this
-    ticker's levels or edge say. Each bar is judged on its own, so buying
-    resumes once SPY has recovered; sells are never held back. SPY not known
-    (`market_fall.Unavailable`) lets the buy through, said once a session."""
+#: The first bar the SPY circuit breaker reads, in minutes past 09:30: SPY's
+#: usual move from the open is a few hundredths of a percent before then, so a
+#: multiple of it is the opening print's noise rather than a market turning.
+#: 09:35 is where the day-range rules start trading; from 09:30 the breaker
+#: would trip on ~1 more session in 70 (2026-12-03, the year measured in
+#: `config`).
+SPY_BREAKER_FROM_MINUTE = 5
 
-    #: The day SPY not being known was last said to let a buy through.
+
+class _SpyFallRule:
+    """The SPY circuit breaker (`no_buy_spy_fall_k`), the same for every rule
+    set that reads it: once SPY is down from its open by more than k × its
+    usual move for that minute, no new entry -- first or add -- for the rest
+    of the session, whatever this ticker's levels or edge say.
+
+    Read on every bar from 09:35 (`_watch_spy`), a buy in sight or not, so a
+    fall SPY recovers from before the next dip still stops the day. A
+    position already held keeps its exits. SPY not known
+    (`market_fall.Unavailable`) trips nothing, said once a session.
+
+    Each rule set keeps the trip in its own day (`_spy_day`): the day-range
+    plan's stand-down, GoodMoments' session. A lift from the Portfolio tab
+    leaves `spy_lifted` there: the breaker re-arms on the first bar SPY is
+    back within its limits, so it trips again on a new fall, not on the bar
+    after the lift.
+
+    The rapid SPY drop exit (`sell_on_spy_drop_k`, 2026-12-03) reads the same
+    SPY: a fall over the last 10 minutes beyond its limit sells what is held
+    and stands the session down the same way, as a stop does. Flat, it does
+    nothing -- it is an exit, not a breaker.
+    """
+
+    #: The day SPY not being known was last said.
     _spy_unknown_noted = None
 
-    def _spy_falling(self, state: AppState, ts) -> "str | None":
-        """Why SPY rules out a buy on the bar at `ts`, or None to let it go."""
-        limit = float(self.config.no_buy_spy_fall_k)
-        if not limit:
-            return None
-        stamp = pd.Timestamp(ts).tz_convert(market_hours.MARKET_TZ)
+    #: The sale on a rapid SPY drop (`sell_on_spy_drop_k`), as the record names it.
+    EXIT_SPY_DROP = "spy_drop"
+
+    def _spy_day(self) -> "dict | None":
+        """Where today's trip is kept; None before the day is planned."""
+        raise NotImplementedError
+
+    def _spy_held(self) -> bool:
+        """Whether entries are already held back for the day, so SPY needs
+        no reading."""
+        raise NotImplementedError
+
+    def _trip_spy(self, state: AppState, headline: str, why: str) -> None:
+        """Hold every new entry back for the rest of the session."""
+        raise NotImplementedError
+
+    def _spy_move(self, state: AppState, stamp) -> "market_fall.SpyMove | None":
+        """SPY at the close of the bar at `stamp`, or None (said once a
+        session) when it cannot be read."""
         key, secret = ff_credentials(state)
         try:
-            move = market_fall.read(stamp.date(), market_fall.minute_of(stamp), key, secret)
+            return market_fall.read(stamp.date(), market_fall.minute_of(stamp), key, secret)
         except market_fall.Unavailable as exc:
             if self._spy_unknown_noted != stamp.date():
                 self._spy_unknown_noted = stamp.date()
                 _log(state, {"type": "status", "text": (
-                    f"SPY's move could not be read at {stamp:%H:%M} ({exc}), so the SPY rule "
-                    "does not stop a buy until it can."
+                    f"SPY's move could not be read at {stamp:%H:%M} ({exc}), so the SPY circuit "
+                    "breaker cannot trip until it can."
                 )})
             return None
-        if not move.is_fall_over(limit):
+
+    def _watch_spy(self, state: AppState, ts, held: bool = False) -> "SpyDrop | None":
+        """Read SPY at this bar's close and trip the breaker on a fall from the
+        open over its limit -- or, after a lift, re-arm it once SPY is back
+        within its limits.
+
+        With a position `held`, also the rapid drop exit
+        (`sell_on_spy_drop_k`): a fall over the last 10 minutes beyond its
+        limit returns what to sell on and what to stand down with; the caller
+        sells, once the bar's own exits have passed, and stands the session
+        down (`_trip_spy`) before it does. Read while stood down too, as long
+        as something is held to sell."""
+        fall_k = float(self.config.no_buy_spy_fall_k)
+        drop_k = float(self.config.sell_on_spy_drop_k) if held else 0.0
+        day = self._spy_day()
+        if day is None or not (fall_k or drop_k):
             return None
-        return (
-            f"SPY is {move.move_pct:+.2f}% from its ${move.open:,.2f} open, more than "
-            f"{limit:g} × the {move.usual_pct:.2f}% it usually moves by this time of day"
+        if self._spy_held() and not drop_k:
+            return None
+        stamp = pd.Timestamp(ts).tz_convert(market_hours.MARKET_TZ)
+        if market_fall.minute_of(stamp) < SPY_BREAKER_FROM_MINUTE:
+            return None
+        move = self._spy_move(state, stamp)
+        if move is None:
+            return None
+        falling = bool(fall_k) and move.is_fall_over(fall_k)
+        dropping = bool(drop_k) and move.is_drop_over(drop_k)
+        if day.get("spy_lifted"):
+            if not (falling or dropping):
+                day.pop("spy_lifted", None)
+            return None
+        # A rapid drop on the same bar stands down with its own words.
+        if falling and not dropping and not self._spy_held():
+            self._trip_spy(
+                state,
+                f"SPY {move.move_pct:+.2f}% from its open at {stamp:%H:%M}, over {fall_k:g} × "
+                "its usual move",
+                f"SPY is at ${move.price:,.2f} against its ${move.open:,.2f} open; by this time "
+                f"of day it usually moves {move.usual_pct:.2f}%. A market falling this hard "
+                "tends to weigh on the rest of the day, so no new buys until tomorrow; a "
+                "position already held keeps its exits.",
+            )
+        if not dropping:
+            return None
+        span = market_fall.DROP_MINUTES
+        return SpyDrop(
+            f"SPY {move.drop_pct:+.2f}% in {span} min to {stamp:%H:%M}, over {drop_k:g} × its "
+            f"usual {span}-min move",
+            "A fall this fast tends to keep weighing on the rest of the day, so no new buys "
+            "until tomorrow.",
+            f"Rapid SPY drop: SPY fell {move.drop_pct:+.2f}% over the {span} minutes to "
+            f"{stamp:%H:%M}, more than {drop_k:g} × the {move.usual_drop_pct:.2f}% it usually "
+            f"moves over {span} minutes at this time of day. Selling the position at market "
+            "and buying nothing more today.",
         )
+
+
+@dataclass(frozen=True)
+class SpyDrop:
+    """A rapid SPY drop to sell on (`_SpyFallRule._watch_spy`): the
+    stand-down's headline and why, and the sale's reasoning."""
+
+    headline: str
+    why: str
+    reasoning: str
 
 
 class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
@@ -2923,23 +3067,36 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         # built on is the last bar *of* that window, so it is never traded.
         if ts <= self.plan["opening_end"]:
             return "warming_up"
+        # The SPY circuit breaker reads every bar, held or flat, a dip in sight
+        # or not: it stands the session down below like any other breaker. Held,
+        # a rapid SPY drop is an exit too, after the bar's own.
+        drop = self._watch_spy(state, ts, held=position > 0) if fresh_bar else None
 
         if position > 0:
+            # Stood down first, whichever exit sells this bar.
+            if drop is not None:
+                self._trip_spy(state, drop.headline, drop.why)
             exit_ = self._exit(frame, position)
             if exit_ is not None:
                 quantity, reason, kind = exit_
                 self._sell(state, tracker, quantity, last, reason, kind)
+                return "sold"
+            if drop is not None:
+                self._sell(state, tracker, position, last, drop.reasoning, self.EXIT_SPY_DROP)
                 return "sold"
             if self._held_note and fresh_bar:
                 _log(state, {"type": "status", "text": self._held_note})
             # After the exits, so a bar wide enough to reach both the next rung
             # and the stop is the stop's. Never inside the flatten window: `_exit`
             # has already sold everything there.
+            # Not once a breaker has stood the session down (the SPY one can
+            # trip while shares are held): no new entry means no add either.
             if (
                 fresh_bar
                 and self._can_add()
                 and float(last["low"]) <= self.plan["buy_level"]
                 and not self.plan.get("disarmed")
+                and not self.plan.get("stand_down")
                 and not self._stopped_by_hand(state, today)
             ):
                 if self._above_last_fill(state, last):
@@ -3310,7 +3467,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         if refusal is None and self.plan is not None:
             before = (float(self.plan["buy_level"]), float(self.plan["sell_level"]))
             old = (self.config, self._bundle, self.plan)
-            kept = {k: self.plan[k] for k in ("stand_down", "paused") if k in self.plan}
+            kept = {
+                k: self.plan[k] for k in ("stand_down", "paused", "spy_lifted") if k in self.plan
+            }
             self.config, self._bundle = new, bundle
             try:
                 self._plan_session(
@@ -3487,12 +3646,14 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         banked) and a session stand-down. Published beside the levels and saved
         with the session (`session_store`), so a restart the same day picks the
         position up where it was rather than re-adopting it at the last close,
-        and does not re-arm a session that had stood down."""
+        and does not re-arm a session that had stood down -- nor trip the SPY
+        breaker again on a fall it was lifted from."""
         return {
             "entry": dict(self.entry) if self.entry is not None else None,
             "stand_down": (self.plan or {}).get("stand_down"),
             "paused": (self.plan or {}).get("paused"),
             "disarmed": (self.plan or {}).get("disarmed"),
+            "spy_lifted": bool((self.plan or {}).get("spy_lifted")),
         }
 
     def publish_memory(self, state: AppState) -> None:
@@ -3548,6 +3709,8 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                     ),
                 },
             )
+        if memory.get("spy_lifted"):
+            self.plan["spy_lifted"] = True
         paused = memory.get("paused")
         if paused and not self.plan.get("stand_down") and not self.plan.get("paused"):
             # Against the forecast it paused on: one revised since (the run
@@ -3746,9 +3909,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         negative -- flat, or about to rise.
         Without it, the legacy fall gate a stored record replays under
         (`_refuse_falling`). Then, with it on, no buy on a falling,
-        negative-gamma day (`_down_negative_gamma`) and none while SPY is falling
-        more than usual (`_spy_falling`). Either way this bar only: the next is
-        judged again.
+        negative-gamma day (`_down_negative_gamma`). Either way this bar only:
+        the next is judged again. (SPY falling is a circuit breaker, not a
+        refusal: `_watch_spy` stands the session down.)
         """
         if not self.config.momentum_confirmation_bars:
             if self._refuse_falling(state, frame, ts):
@@ -3773,9 +3936,8 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
 
     def _refuse_on_market(self, state: AppState, frame, ts) -> bool:
         """Log and refuse a buy at the buy level on a falling, negative-gamma
-        day (`_down_negative_gamma`) or while SPY is falling more than usual
-        (`_spy_falling`). This bar only, like the confirmation."""
-        why = self._down_negative_gamma(state, frame) or self._spy_falling(state, ts)
+        day (`_down_negative_gamma`). This bar only, like the confirmation."""
+        why = self._down_negative_gamma(state, frame)
         if why is None:
             return False
         _log(
@@ -5281,6 +5443,12 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             return
         self.plan.pop("stand_down", None)
         self.plan.pop("paused", None)
+        # SPY went unread while the session stood down: whatever it is doing
+        # now, the lift lets the entries in -- and a position bought then
+        # stay -- until it has been back within its limits and falls again
+        # (`_watch_spy`).
+        if self.config.no_buy_spy_fall_k or self.config.sell_on_spy_drop_k:
+            self.plan["spy_lifted"] = True
         _log(
             state,
             {
@@ -5292,16 +5460,20 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             },
         )
 
-    def _stand_down(self, state: AppState, headline: str, why: str) -> None:
+    def _stand_down(self, state: AppState, headline: str, why: str, pause: bool = True) -> None:
         """Take no further entry this session, and say once why.
 
-        One flag for both rules that can end a session's trading, because from
+        One flag for every rule that can end a session's trading, because from
         the entry's point of view they are the same instruction and a second
         reason arriving later must not re-announce it.
+
+        With `breaker_until_revised` a breaker pauses instead, until the
+        forecast is revised -- but not a stop-out, nor without `pause`: the
+        SPY breaker's fall has nothing to do with this ticker's forecast.
         """
         if self.plan.get("stand_down"):
             return
-        if headline != self.STOPPED_OUT and self.config.breaker_until_revised:
+        if pause and headline != self.STOPPED_OUT and self.config.breaker_until_revised:
             self._pause(state, headline, why)
             return
         self.plan.pop("paused", None)
@@ -5315,6 +5487,17 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                 ),
             },
         )
+
+    # --- the SPY circuit breaker's day (`_SpyFallRule`) --------------------
+
+    def _spy_day(self) -> "dict | None":
+        return self.plan
+
+    def _spy_held(self) -> bool:
+        return bool(self.plan.get("stand_down"))
+
+    def _trip_spy(self, state: AppState, headline: str, why: str) -> None:
+        self._stand_down(state, headline, why, pause=False)
 
     def _pause(self, state: AppState, headline: str, why: str) -> None:
         """Take no further entry until the forecast is revised
@@ -6401,9 +6584,6 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
         # let a buy through (`_down_negative_gamma`).
         self._gamma_note = False
         self._gamma_unknown_noted = None
-        # Whether the last bar was refused because SPY is falling, for the same
-        # reason.
-        self._spy_fall_note = False
         # The raised entry last said to have refused one (the circuit breaker),
         # for the same reason.
         self._breaker_note: "float | None" = None
@@ -6416,6 +6596,12 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
             return rule_agent.WAITING, "Agent waiting for the first forecast"
         if outcome != rule_agent.CLOSED and self.hand_stopped and tracker.position_for(self.ticker) <= 0:
             return rule_agent.WAITING, f"Agent stopped trading {self.ticker} by hand"
+        if (
+            outcome != rule_agent.CLOSED
+            and (self.session or {}).get("spy_breaker")
+            and tracker.position_for(self.ticker) <= 0
+        ):
+            return rule_agent.WAITING, "Agent stood down for the day"
         return super().activity(outcome, tracker)
 
     # --- one cycle --------------------------------------------------------
@@ -6472,6 +6658,12 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
         self._record(state, ts, last)
         if not self.quiet_read:
             _log(state, {"type": "analysis", "text": self._read_summary(last, ts, position, minute, frame)})
+        # The SPY circuit breaker reads every bar, held or flat, an edge or not.
+        # Held, a rapid SPY drop stands the session down now and sells after
+        # the stop and the take below.
+        drop = self._watch_spy(state, ts, held=position > 0)
+        if drop is not None:
+            self._trip_spy(state, drop.headline, drop.why)
 
         # 1. The stop and the take, against this bar: both rested from the fill
         # on, and a bar that touched both is a stop. With the confirmation on, a
@@ -6532,6 +6724,9 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
                 if position > 0:
                     return rule_agent.SOLD
         sold = rule_agent.SOLD if took else rule_agent.HOLD
+        if drop is not None and position > 0:
+            self._sell(state, tracker, position, self.EXIT_SPY_DROP, drop.reasoning)
+            return rule_agent.SOLD
         # 2. The flatten: nothing is held into the close, and nothing bought.
         if self.closing_soon():
             if position > 0:
@@ -6634,12 +6829,22 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
         return float(self.config.gm_enter) + stops * float(self.config.gm_stop_raise)
 
     def _lift_breaker(self, state: AppState, today) -> None:
-        """Bring the entry back to `gm_enter` when the Portfolio tab has lifted
-        the circuit breaker (`ask_breaker_lift`): today's stops are forgotten,
-        so the next one raises it from there again. The pause after a stop is
-        the strategy's own rule, not the breaker, and runs on."""
+        """Lift the circuit breakers when the Portfolio tab asks
+        (`ask_breaker_lift`): the SPY breaker's stand-down, re-armed once SPY
+        is back within its limit (`_watch_spy`); and the raised entry, back to
+        `gm_enter` -- today's stops are forgotten, so the next one raises it
+        from there again. The pause after a stop is the strategy's own rule,
+        not the breaker, and runs on."""
         if not take_breaker_lift(state, breaker_key(self.ticker, self.config.model_key), today):
             return
+        spy = self.session.pop("spy_breaker", None)
+        if spy:
+            self.session["spy_lifted"] = True
+            _log(state, {"type": "analysis", "text": (
+                f"{self.ticker}: circuit breaker lifted by hand from the Portfolio tab ({spy}) "
+                "— buying again; the SPY breaker trips again only on a new fall, once SPY "
+                "has been back within its limit."
+            )})
         stops = int(self.session.get("stops") or 0)
         if not (stops and self.config.gm_stop_raise):
             return
@@ -6728,20 +6933,26 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
         return True
 
     def _refuse_on_spy(self, state: AppState, ts) -> bool:
-        """Whether SPY falling more than usual refuses an entry the edge calls
-        for (`_spy_falling`). Said once per stretch of refused bars; the next
-        bar is judged again."""
-        why = self._spy_falling(state, ts)
-        if why is None:
-            self._spy_fall_note = False
-            return False
-        if not self._spy_fall_note:
-            self._spy_fall_note = True
-            _log(state, {"type": "status", "text": (
-                f"The edge calls for a buy at {ts:%H:%M}, but {why}. Not buying while it is; "
-                "each bar is judged again."
-            )})
-        return True
+        """Whether the SPY circuit breaker holds today's entries back
+        (`_watch_spy`). Said when it tripped, so not again here."""
+        return bool((self.session or {}).get("spy_breaker"))
+
+    # --- the SPY circuit breaker's day (`_SpyFallRule`) --------------------
+
+    def _spy_day(self) -> "dict | None":
+        return self.session
+
+    def _spy_held(self) -> bool:
+        return bool(self.session.get("spy_breaker"))
+
+    def _trip_spy(self, state: AppState, headline: str, why: str) -> None:
+        # Said once: a rapid drop's sale can come after the fall's trip.
+        if self.session.get("spy_breaker"):
+            return
+        self.session["spy_breaker"] = headline
+        _log(state, {"type": "analysis", "text": (
+            f"{self.ticker}: {headline} — no further entries today. {why}"
+        )})
 
     # --- the session ------------------------------------------------------
 
@@ -6978,6 +7189,14 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
             return
         self.session["cool_until"] = int(memory.get("cool_until") or 0)
         self.session["stops"] = int(memory.get("stops") or 0)
+        if memory.get("spy_lifted"):
+            self.session["spy_lifted"] = True
+        if memory.get("spy_breaker"):
+            self.session["spy_breaker"] = memory["spy_breaker"]
+            _log(state, {"type": "status", "text": (
+                f"{self.ticker}: continuing today's run, which had stood down "
+                f"({memory['spy_breaker']}) — still no new entries today."
+            )})
         entry = memory.get("entry")
         if entry and self.entry is None:
             self.entry = dict(entry)
@@ -6994,6 +7213,8 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
             "entry": dict(self.entry) if self.entry is not None else None,
             "cool_until": int((self.session or {}).get("cool_until") or 0),
             "stops": int((self.session or {}).get("stops") or 0),
+            "spy_breaker": (self.session or {}).get("spy_breaker"),
+            "spy_lifted": bool((self.session or {}).get("spy_lifted")),
         }
 
     def publish_memory(self, state: AppState) -> None:
@@ -7493,6 +7714,7 @@ def _probability_armed_summary(config: AppleTraderConfig, model, bundle: dict) -
         f"{config.gm_enter:+g} over the second (no new entry after 15:30). It sells "
         + (f"{', '.join(exits[:-1])}, or {exits[-1]}." if len(exits) > 1 else f"{exits[0]}.")
         + confirm + _down_gamma_sentence(config) + _spy_fall_sentence(config)
+        + _spy_drop_sentence(config)
     )
 
 
@@ -7607,7 +7829,7 @@ def _armed_summary(
             if config.sells_above_fill else f"{config.sell_k:g} below it"
         )
         + f", until the closing flatten.{breach}{no_fall}{_down_gamma_sentence(config)}"
-        f"{_spy_fall_sentence(config)}"
+        f"{_spy_fall_sentence(config)}{_spy_drop_sentence(config)}"
         f"{managed}{breaker}"
     )
 

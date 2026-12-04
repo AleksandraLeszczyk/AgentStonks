@@ -3903,15 +3903,17 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "live, including under a position that is already open."
         ),
         "dayrange_exits": (
-            "Four ways a position gets out before the sell level, each switched off by "
-            "a 0 in its first box. Everything is measured from the fill.\n\n"
+            "Five ways a position gets out before the sell level. The first four are "
+            "switched off by a 0 in their first box and measured from the fill.\n\n"
             "- **Stop loss** — sells everything under the fill.\n"
             "- **Momentum fade** — sells part of the position once momentum turns "
             "negative.\n"
             "- **Sell at forming zone** — sells that same part once the price stalls in "
             "a narrow band.\n"
             "- **Time limit** — sells everything on the first bar in profit once the "
-            "position has been open that long.\n\n"
+            "position has been open that long.\n"
+            "- **Rapid SPY drop** — sells everything at market when SPY falls fast, and "
+            "buys nothing more that day (its box).\n\n"
             "Both takes can be on: whichever comes first sells, once per position. The "
             "rest is a **runner**, kept for the sell level if that is still far enough "
             "away and sold if the price comes back to the fill (one kept from a take at "
@@ -3926,12 +3928,14 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "is down and net gamma is negative."
         ),
         "dayrange_breaker": (
-            "When to stop buying for the day. Two things end it:\n\n"
+            "When to stop buying for the day. Three things end it:\n\n"
             "- **A stop** — the day has not gone the way the forecast said.\n"
             "- **A trade that barely paid** — the forecast said the day was wide enough "
-            "for the dip to be worth buying, and the trade says otherwise.\n\n"
-            "That breaker can instead hold the entries only until the forecast is revised "
-            "— see the box below."
+            "for the dip to be worth buying, and the trade says otherwise.\n"
+            "- **SPY falling** — the market is down from its open by more than a few times "
+            "its usual move: buying dips while it falls buys the market's fall too.\n\n"
+            "The weak-trade breaker can instead hold the entries only until the forecast is "
+            "revised — see the box below. A position held when one trips keeps its exits."
         ),
         "momentum": (
             "At the close of every bar from 09:31 to 15:30 the model forecasts the average "
@@ -3963,9 +3967,16 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "four times as much."
         ),
         "probability_breaker": (
-            "What a stop does to the rest of the session. Each one raises the edge a buy "
-            "needs, on top of the 15-minute pause: a stop says today's reading of the edge "
-            "was wrong at least once, so the next entry has to be a clearer one."
+            "What ends or tightens the day's buying.\n\n"
+            "- **A stop** raises the edge a buy needs, on top of the 15-minute pause: a stop "
+            "says today's reading of the edge was wrong at least once, so the next entry has "
+            "to be a clearer one.\n"
+            "- **SPY falling** — the market down from its open by more than a few times its "
+            "usual move — ends the day's buying. A position held then keeps its exits."
+        ),
+        "spy_breaker": (
+            "When every pair stops buying for the day: SPY down from its open by more than a "
+            "few times its usual move. A position held then keeps its exits."
         ),
         "hybrid_levels": (
             "The second vote. From 09:35 a GoodMoments buy also needs the bar to close at or "
@@ -4456,19 +4467,42 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- Sells are never held back."
         ),
         "no_buy_spy_fall_k": (
-            "No buy — the first or one lower down — on a bar at whose close SPY is down from "
-            "its open by more than this many times its **usual move** for that time of day. "
-            "It catches a market that turns after the open, which the pre-market shock check "
-            "cannot see.\n\n"
+            "Stops buying for the rest of the session once SPY is down from its open by more "
+            "than this many times its **usual move** for that time of day. It catches a market "
+            "that turns after the open, which the pre-market shock check cannot see.\n\n"
+            "- Read at every bar's close from 09:35, whether or not a buy is in sight: a fall "
+            "SPY recovers from still ends the day's buying.\n"
+            "- Holds for the rest of the session, whatever **Only until the forecast is "
+            "revised** says — that box is about this ticker's forecast, not the market.\n"
+            "- No first buy and no buy lower down. A position already held keeps its exits; "
+            "sells are never held back.\n"
             "- The usual move is the median size of SPY's move from the open at that minute "
             "over the last 20 sessions.\n"
-            "- Over the last year **3** was reached at some point on about 22% of sessions, "
-            "**2** on about 44%.\n"
-            "- Each bar is judged again, so buying resumes once SPY has recovered. Sells are "
-            "never held back.\n"
-            "- If SPY cannot be read the buy is not stopped, and the log says so once.\n"
-            "- **0** switches it off."
+            "- **3** trips on about a quarter of sessions, half of them by 10:00. Over the "
+            "year to 2026-12-02, AAPL, AMD, NVDA and MU did 0.2–0.3 points worse from the "
+            "trip to the close than from the same minutes on every day. **4** trips on about "
+            "one session in seven.\n"
+            "- **Trade again** on the Portfolio tab lifts it; it then trips again only on a new "
+            "fall, once SPY has been back within the limit.\n"
+            "- If SPY cannot be read it does not trip, and the log says so once."
         ),
+        "sell_on_spy_drop_k": (
+            "Sells the whole position at market when SPY falls more than this many times "
+            "its **usual 10-minute move** within 10 minutes, then buys nothing more that "
+            "session — as if a stop had been hit. A position held through a sudden market "
+            "slide gets out instead of waiting for its own stop.\n\n"
+            "- Read at every bar's close from 09:35 while something is held. With nothing "
+            "held it does nothing: it is an exit, not a circuit breaker.\n"
+            "- The bar's own exits come first: if the stop or the take sells on that bar, "
+            "that is the sale, and the session still stands down.\n"
+            "- The usual move is the median size of SPY's 10-minute change at that minute "
+            "over the last 20 sessions.\n"
+            "- **10** fires on about one session in eleven. Over the year to 2026-12-02, "
+            "AAPL, AMD, NVDA and MU did 0.3–0.9 points worse from then to the close than "
+            "from the same minutes on every day.\n"
+            "- **Trade again** on the Portfolio tab lifts the stand-down; it fires again "
+            "only after SPY has been back within the limit.\n"
+            "- If SPY cannot be read it does not sell, and the log says so once."        ),
         "time_limit_minutes": (
             "A position still open this many minutes after the first buy — the sell level "
             "(on GoodMoments, the take) not reached — is sold on the first bar that closes "
@@ -4544,13 +4578,16 @@ _ORCHESTRA_COPY = dc_replace(
     sections={
         **_APPLE_TRADER_COPY.sections,
         "dayrange_breaker": (
-            "When a day-range pair stops buying for the day — that pair alone; the others "
-            "go on. Two things end it:\n\n"
-            "- **A stop** — the day has not gone the way the pair's forecast said.\n"
+            "When a pair stops buying for the day. Three things end it:\n\n"
+            "- **A stop** — the day has not gone the way the pair's forecast said; that "
+            "day-range pair alone, the others go on.\n"
             "- **A trade that barely paid** — the forecast said the day was wide enough "
-            "for the dip to be worth buying, and the trade says otherwise.\n\n"
-            "That breaker can instead hold the pair's entries only until its forecast is "
-            "revised — see the box below."
+            "for the dip to be worth buying, and the trade says otherwise; that pair alone.\n"
+            "- **SPY falling** — the market is down from its open by more than a few times "
+            "its usual move: every pair, GoodMoments ones too.\n\n"
+            "The weak-trade breaker can instead hold the pair's entries only until its "
+            "forecast is revised — see the box below. A position held when one trips keeps "
+            "its exits."
         ),
         "selection": (
             "Once a session, at **09:34 ET** — four opening minutes in, one bar before "

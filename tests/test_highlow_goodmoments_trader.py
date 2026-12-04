@@ -137,6 +137,8 @@ class Tape:
 
 def hybrid_config(key: str = KEY, ticker: str = TICKER, **kwargs) -> AppleTraderConfig:
     kwargs.setdefault("skip_events", ())
+    kwargs.setdefault("no_buy_spy_fall_k", 0.0)
+    kwargs.setdefault("sell_on_spy_drop_k", 0.0)
     kwargs.setdefault("buy_k", 0.6)
     return AppleTraderConfig(model_key=key, ticker=ticker, **kwargs)
 

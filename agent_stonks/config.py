@@ -494,12 +494,43 @@ APPLE_TRADER_TIME_LIMIT_MINUTES = 0
 # live app never kept one for) lets the buy through. Off by default, the rule
 # before it existed, which every SimLab record written before then replays as.
 APPLE_TRADER_NO_BUY_DOWN_NEGATIVE_GAMMA = False
-# No buy while SPY is falling more than usual (2026-11-18, the user's request:
-# the pre-market shock check cannot see a market that turns after the open).
-# The number is how many times its usual move from the open, at that minute of
-# the session, SPY has to be down (`market_fall`). 0 is off, the rule before it
-# existed, which every SimLab record written before then replays as.
-APPLE_TRADER_NO_BUY_SPY_FALL_K = 0.0
+# The SPY circuit breaker: no new buys for the rest of the session once SPY is
+# down from its open by more than this many times its usual move at that
+# minute of the session (`market_fall`). Added 2026-11-18 as a per-bar "no buy
+# while SPY is falling" rule (the user's request: the pre-market shock check
+# cannot see a market that turns after the open), made a circuit breaker on
+# 2026-12-03 (the user's request: stop trading once it happens). 0 is off, the
+# rule before it existed, which every SimLab record written before 2026-11-18
+# replays as (`simlab.rule_agents._APPLE_LEGACY`).
+#
+# Why 3 (measured 2026-12-03 on SPY SIP, 296 sessions 2025-09-30..2026-12-02,
+# read from 09:35): it trips on ~24% of sessions, half of them by 10:00. From
+# the trip to the close AAPL, AMD, NVDA and MU averaged -0.19, -0.11, -0.44 and
+# -0.21% against +0.04, +0.07, -0.14 and +0.06% from the same minutes on every
+# session -- the clearest gap of 2-6 (2.5 trips on a third of sessions with
+# half the gap; 4 on ~14%, the gap about as wide on AAPL and NVDA, narrower on
+# AMD and MU). Not swept on the traders' own replays.
+APPLE_TRADER_NO_BUY_SPY_FALL_K = 3.0
+# The rapid SPY drop exit (2026-12-03, the user's request: "In exits, add box
+# to sell on rapid SPY drop down"): a held position is sold at market, and the
+# session stands down, once SPY has fallen by more than this many times its
+# usual 10-minute move (`market_fall.DROP_MINUTES`) over the last 10 minutes
+# -- about 0.8% at 10:00, 0.5% at 13:00, 0.35% at 15:00. 0 is off, the rule
+# before it existed, which every SimLab record replays as
+# (`simlab.rule_agents._APPLE_LEGACY`). The circuit breaker above keeps a
+# position held through a slow fall (the user's call, 2026-12-03); this sells
+# it on a fast one.
+#
+# Why 10 over 10 minutes (measured 2026-12-03 on SIP, 296 sessions
+# 2025-09-30..2026-12-02): a multiple of the median 10-minute move is
+# fat-tailed -- 6 fires on 36% of sessions -- so it takes 10 to be rare: 8.8%
+# of sessions, the first drop typically after 13:00. From it to the close
+# AAPL, AMD, NVDA and MU did 0.26, 0.72, 0.63 and 0.93 points worse than from
+# the same minutes on every session (0.11-0.32 worse over the next 30 min);
+# 8 fires twice as often with about half that, 12 too rarely to read. Over 5
+# minutes the gap was smaller at every multiple. Not swept on the traders'
+# own replays.
+APPLE_TRADER_SELL_ON_SPY_DROP_K = 10.0
 # Whether the momentum take also fires on a position under its fill (2026-10-06,
 # at the user's request: "remove only in profit -- it should trigger on momentum
 # once the timer has passed"). Before then it banked gains only and left a

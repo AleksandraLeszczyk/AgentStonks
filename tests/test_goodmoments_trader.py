@@ -110,8 +110,12 @@ class Tape:
 
 
 def gm_config(**kwargs) -> AppleTraderConfig:
-    """Notebook 4's design 2; no days off, so the calendar decides nothing here."""
+    """Notebook 4's design 2; no days off, so the calendar decides nothing
+    here, and no SPY breaker, which the notebook does not have
+    (`TestSpyBreaker` switches it on)."""
     kwargs.setdefault("skip_events", ())
+    kwargs.setdefault("no_buy_spy_fall_k", 0.0)
+    kwargs.setdefault("sell_on_spy_drop_k", 0.0)
     return AppleTraderConfig(model_key=apple_models.GOODMOMENTS_KEY, ticker=TICKER, **kwargs)
 
 
@@ -985,27 +989,198 @@ class TestDownNegativeGamma:
         assert "nobuy" not in config_signature(gm_config())
 
 
-class TestSpyFall:
-    """GoodMoments reads the SPY rule too: an edge at the entry while SPY is
-    falling more than usual buys nothing."""
+class TestSpyBreaker:
+    """GoodMoments reads the SPY circuit breaker too (a breaker since
+    2026-12-03): once SPY falls more than the limit, no edge buys for the
+    rest of the session; a held position keeps its exits."""
 
-    def test_refused_while_spy_falls_and_said_once(self, monkeypatch, state):
-        move = at.market_fall.SpyMove(35, 600.0, 594.0, -1.0, 0.25)
-        monkeypatch.setattr(at.market_fall, "read", lambda *a, **k: self.move)
-        self.move = move
-        trader, tracker, tape = _setup(monkeypatch, state, no_buy_spy_fall_k=3)
-        tape.append(100.0)
+    FALLING = at.market_fall.SpyMove(60, 600.0, 594.0, -1.0, 0.25)
+    MILD = at.market_fall.SpyMove(61, 600.0, 599.0, -0.17, 0.25)
+
+    def _setup(self, monkeypatch, state, **config):
+        self.asked = []
+
+        def read(day, minute, key=None, secret=None):
+            self.asked.append(minute)
+            return self.move
+
+        monkeypatch.setattr(at.market_fall, "read", read)
+        self.move = self.FALLING
+        return _setup(monkeypatch, state, no_buy_spy_fall_k=3, **config)
+
+    @staticmethod
+    def _trips(state):
+        return [e["text"] for e in state.agent_log if "no further entries today" in (e.get("text") or "")]
+
+    def test_a_fall_without_an_edge_still_stops_the_day(self, monkeypatch, state):
+        trader, tracker, tape = self._setup(monkeypatch, state)
+        tape.append(100.0)                            # no edge: SPY is read anyway
         assert cycle(trader, state, tracker) == "hold"
-        for _ in range(2):
+        [tripped] = self._trips(state)
+        assert f"{TICKER}: SPY -1.00% from its open at 10:30, over 3 × its usual move" in tripped
+        assert at.breaker_hold(state.apple_trader_levels) == (
+            "stood down for the day (SPY -1.00% from its open at 10:30, over 3 × its usual move)"
+        )
+        self.move = self.MILD                         # SPY recovers: still nothing
+        for _ in range(3):
             tape.append(100.0, edge=ENTER)
             assert cycle(trader, state, tracker) == "hold"
-        refused = [e for e in state.agent_log if "it usually moves" in (e.get("text") or "")]
-        assert len(refused) == 1                      # once per stretch
-        self.move = at.market_fall.SpyMove(36, 600.0, 599.0, -0.17, 0.25)
+        assert tracker.position_for(TICKER) == 0 and len(self._trips(state)) == 1
+        assert len(self.asked) == 1                   # stood down: nothing left to read
+        assert trader.activity("hold", tracker) == (at.rule_agent.WAITING, "Agent stood down for the day")
+
+    def test_a_held_position_keeps_its_exits(self, monkeypatch, state):
+        trader, tracker, tape = self._setup(monkeypatch, state)
+        self.move = self.MILD
         tape.append(100.0, edge=ENTER)
         assert cycle(trader, state, tracker) == "bought"
+        self.move = self.FALLING
+        tape.append(100.0)
+        assert cycle(trader, state, tracker) == "hold"
+        assert len(self._trips(state)) == 1
+        tape.append(TAKE + 0.01, high=TAKE + 0.01)
+        assert cycle(trader, state, tracker) == "sold"
+
+    def test_a_lift_buys_again_and_rearms_once_spy_is_back(self, monkeypatch, state):
+        trader, tracker, tape = self._setup(monkeypatch, state)
+        tape.append(100.0)
+        cycle(trader, state, tracker)
+        at.ask_breaker_lift(state, at.breaker_key(TICKER, trader.config.model_key))
+        tape.append(100.0, edge=ENTER)                # still falling: the lift stands
+        assert cycle(trader, state, tracker) == "bought"
+        assert at.breaker_hold(state.apple_trader_levels) is None
+        assert any("circuit breaker lifted by hand" in (e.get("text") or "") for e in state.agent_log)
+        assert state.apple_trader_levels["memory"]["spy_lifted"] is True
+        tape.append(TAKE + 0.01, high=TAKE + 0.01)
+        assert cycle(trader, state, tracker) == "sold"
+        self.move = self.MILD                         # back within the limit: re-armed
+        tape.append(100.0)
+        cycle(trader, state, tracker)
+        assert not trader.session.get("spy_lifted")
+        self.move = self.FALLING                      # a new fall trips it again
+        tape.append(100.0)
+        cycle(trader, state, tracker)
+        assert len(self._trips(state)) == 2
+
+    def test_a_restart_keeps_the_stand_down(self, monkeypatch, state):
+        trader, tracker, tape = self._setup(monkeypatch, state)
+        tape.append(100.0)
+        cycle(trader, state, tracker)
+        again = at.build_trader(trader.config, BUNDLE)
+        again.session = {"date": trader.session["date"], "stops": 0, "cool_until": 0}
+        again._resume(state, trader.memory())
+        assert again.session["spy_breaker"] == trader.session["spy_breaker"]
+        assert any("continuing today's run, which had stood down" in (e.get("text") or "")
+                   for e in state.agent_log)
+
+    def test_not_read_before_0935(self, monkeypatch, state):
+        trader, tracker, tape = self._setup(monkeypatch, state)
+        tape.append(100.0, minute=3)
+        cycle(trader, state, tracker)
+        assert self.asked == [] and not trader.session.get("spy_breaker")
+        tape.append(100.0, minute=5)
+        cycle(trader, state, tracker)
+        assert self.asked == [5] and trader.session.get("spy_breaker")
 
     def test_signed_after_the_size(self):
         sig = config_signature(gm_config(no_buy_spy_fall_k=3))
-        assert sig.index(",nobuy=spy<-3xusual") > sig.index(",size=")
+        assert sig.index(",breaker=spy<-3xusual") > sig.index(",size=")
         assert "spy" not in config_signature(gm_config())
+
+    def test_on_by_default(self):
+        assert AppleTraderConfig(model_key=apple_models.GOODMOMENTS_KEY).no_buy_spy_fall_k == 3
+        assert ("Circuit breaker", at.SPY_FALL_LABEL, "3 × its usual move") in at.config_settings(
+            AppleTraderConfig(model_key=apple_models.GOODMOMENTS_KEY)
+        )
+
+
+class TestSpyDrop:
+    """The rapid SPY drop exit on GoodMoments (`sell_on_spy_drop_k`,
+    2026-12-03): held, a fall of SPY over the last 10 minutes beyond its limit
+    sells at market and stands the session down; flat, it does nothing. The
+    stop and the take on the same bar come first."""
+
+    DROPPING = at.market_fall.SpyMove(60, 600.0, 596.4, -0.6, 0.25, -0.6, 0.05)
+    CALM = at.market_fall.SpyMove(61, 600.0, 599.4, -0.1, 0.25, -0.05, 0.05)
+
+    def _setup(self, monkeypatch, state, **config):
+        self.asked = []
+
+        def read(day, minute, key=None, secret=None):
+            self.asked.append(minute)
+            return self.move
+
+        monkeypatch.setattr(at.market_fall, "read", read)
+        self.move = self.CALM
+        return _setup(monkeypatch, state, sell_on_spy_drop_k=10.0, **config)
+
+    def _bought(self, monkeypatch, state, **config):
+        trader, tracker, tape = self._setup(monkeypatch, state, **config)
+        tape.append(100.0, edge=ENTER)
+        assert cycle(trader, state, tracker) == "bought"
+        return trader, tracker, tape
+
+    @staticmethod
+    def _trips(state):
+        return [e["text"] for e in state.agent_log if "no further entries today" in (e.get("text") or "")]
+
+    def test_held_it_sells_and_stands_the_session_down(self, monkeypatch, state):
+        trader, tracker, tape = self._bought(monkeypatch, state)
+        self.move = self.DROPPING
+        tape.append(100.0, edge=ENTER)               # still an edge: sold all the same
+        assert cycle(trader, state, tracker) == "sold"
+        assert tracker.position_for(TICKER) == 0
+        assert _exits(state) == [at.GoodMomentsTrader.EXIT_SPY_DROP]
+        [tripped] = self._trips(state)
+        assert f"{TICKER}: SPY -0.60% in 10 min to " in tripped
+        assert at.breaker_hold(state.apple_trader_levels).startswith("stood down for the day (SPY -0.60% in 10 min")
+        self.move = self.CALM
+        tape.append(100.0, edge=ENTER)
+        assert cycle(trader, state, tracker) == "hold"
+        assert tracker.position_for(TICKER) == 0
+
+    def test_flat_it_does_nothing(self, monkeypatch, state):
+        trader, tracker, tape = self._setup(monkeypatch, state)
+        self.move = self.DROPPING
+        tape.append(100.0)
+        assert cycle(trader, state, tracker) == "hold"
+        assert self.asked == [] and not trader.session.get("spy_breaker")
+
+    def test_the_stop_on_the_same_bar_is_the_sale(self, monkeypatch, state):
+        trader, tracker, tape = self._bought(monkeypatch, state)
+        self.move = self.DROPPING
+        tape.append(STOP - 0.01, low=STOP - 0.01)
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == [at.GoodMomentsTrader.EXIT_STOP]
+        assert trader.session["spy_breaker"].startswith("SPY -0.60% in 10 min")
+        assert len(self._trips(state)) == 1
+
+    def test_a_lift_buys_again_and_rearms_once_spy_is_back(self, monkeypatch, state):
+        trader, tracker, tape = self._bought(monkeypatch, state)
+        self.move = self.DROPPING
+        tape.append(100.0)
+        assert cycle(trader, state, tracker) == "sold"
+        at.ask_breaker_lift(state, at.breaker_key(TICKER, trader.config.model_key))
+        tape.append(100.0, edge=ENTER)
+        assert cycle(trader, state, tracker) == "bought"
+        tape.append(100.0)                            # still dropping: kept
+        assert cycle(trader, state, tracker) == "hold"
+        self.move = self.CALM                         # back within the limit: re-armed
+        tape.append(100.0)
+        cycle(trader, state, tracker)
+        assert not trader.session.get("spy_lifted")
+        self.move = self.DROPPING
+        tape.append(100.0)
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == [at.GoodMomentsTrader.EXIT_SPY_DROP] * 2
+
+    def test_on_by_default_and_signed(self):
+        config = AppleTraderConfig(model_key=apple_models.GOODMOMENTS_KEY)
+        assert config.sell_on_spy_drop_k == 10
+        sig = config_signature(gm_config(sell_on_spy_drop_k=10))
+        assert sig.index(",spydrop=10x/10m") > sig.index(",size=")
+        assert "spydrop" not in config_signature(gm_config())
+        assert any(
+            label == at.SPY_DROP_LABEL and value == "10 × its usual 10-min move"
+            for _, label, value in at.config_settings(config)
+        )

@@ -243,12 +243,18 @@ def dayrange_config(**kwargs) -> AppleTraderConfig:
     days-off calendar would otherwise decide which of these tests' dates trade.
     `TestDaysOff` is where it is switched on.
 
+    `no_buy_spy_fall_k` and `sell_on_spy_drop_k` are pinned off: the notebook
+    knows nothing of SPY, and both would otherwise read it on every bar.
+    `TestSpyBreaker` and `TestSpyDrop` are where they are switched on.
+
     The model is HighLow (TimeToChange3, which these tests were written on, was
     removed 2026-10-25), with the stop pinned to the shared default -- half the
     predicted gain -- rather than HighLow AAPL's tuned 1.0, which `STOP_PRICE`
     above is arithmetic on.
     """
     kwargs.setdefault("skip_events", ())
+    kwargs.setdefault("no_buy_spy_fall_k", 0.0)
+    kwargs.setdefault("sell_on_spy_drop_k", 0.0)
     kwargs.setdefault("limit_entry", False)
     kwargs.setdefault("momentum_confirmation_bars", 0)
     kwargs.setdefault("take_after_minutes", 0)
@@ -6117,13 +6123,15 @@ class TestDownNegativeGammaForm:
         assert self._box(app) == []
 
 
-class TestSpyFall:
-    """No buy while SPY is down from its open by more than the configured
-    multiple of its usual move (2026-11-18): the market turning after the open,
-    which the pre-market shock check cannot see."""
+class TestSpyBreaker:
+    """The SPY circuit breaker (2026-11-18 as a per-bar refusal, a breaker
+    since 2026-12-03, the user's request: "we want to stop trades if such a
+    thing happens during a session"): once SPY is down from its open by more
+    than the configured multiple of its usual move, no new entry for the rest
+    of the session."""
 
-    FALLING = at.market_fall.SpyMove(35, 600.0, 594.0, -1.0, 0.25)   # 4 x usual
-    MILD = at.market_fall.SpyMove(35, 600.0, 598.8, -0.2, 0.25)      # under 1 x usual
+    FALLING = at.market_fall.SpyMove(60, 600.0, 594.0, -1.0, 0.25)   # 4 x usual
+    MILD = at.market_fall.SpyMove(60, 600.0, 598.8, -0.2, 0.25)      # under 1 x usual
 
     def _setup(self, state, monkeypatch, move, **kwargs):
         broker = FakeBroker(103.0)
@@ -6142,43 +6150,65 @@ class TestSpyFall:
         return at.DayRangeTrader(dayrange_config(**kwargs)), tracker, tape
 
     @staticmethod
-    def _refusals(state):
-        return [e["text"] for e in state.agent_log if "it usually moves" in (e.get("text") or "")]
+    def _trips(state):
+        return [e["text"] for e in state.agent_log if "no further entries today" in (e.get("text") or "")]
 
-    def test_off_by_default_and_signed_only_while_on(self):
+    def test_on_at_3_by_default_and_signed_only_while_on(self):
         config = AppleTraderConfig()
-        assert config.no_buy_spy_fall_k == 0
-        assert "spy" not in config_signature(config)
+        assert config.no_buy_spy_fall_k == 3
+        assert "breaker=spy" not in config_signature(replace(config, no_buy_spy_fall_k=0))
         on = config_signature(replace(config, no_buy_spy_fall_k=3))
-        assert ",nobuy=spy<-3xusual" in on and on.index(",nobuy=") > on.index(",size=")
+        assert ",breaker=spy<-3xusual" in on and on.index(",breaker=spy") > on.index(",size=")
+        # The per-bar rule's token is gone: none of its results is the breaker's.
+        assert "nobuy=spy" not in on
 
     def test_a_negative_limit_is_refused(self):
         with pytest.raises(ValueError, match="no_buy_spy_fall_k"):
             dayrange_config(no_buy_spy_fall_k=-1)
 
-    def test_spy_falling_buys_nothing_until_it_recovers(self, state, market_open, monkeypatch):
+    def test_a_fall_stands_the_session_down_for_the_rest_of_the_day(
+        self, state, market_open, monkeypatch,
+    ):
         trader, tracker, tape = self._setup(state, monkeypatch, self.FALLING, no_buy_spy_fall_k=3)
-        tape.append(103.0, low=BUY_LEVEL - 0.01)
+        # No dip to the buy level in sight: the breaker reads SPY anyway.
+        tape.append(105.0)
         assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
-        assert tracker.position_for(TICKER) == 0
-        [refused] = self._refusals(state)
-        assert "SPY is -1.00% from its $600.00 open, more than 3 × the 0.25%" in refused
-        assert "Not buying yet; the next bar is judged again." in refused
-        # The bar it was asked about is the newest one, in minutes past 09:30.
         stamp = tape.index[-1]
         assert self.asked[-1] == (stamp.date(), at.market_fall.minute_of(stamp))
+        [tripped] = self._trips(state)
+        headline = f"SPY -1.00% from its open at {stamp:%H:%M}, over 3 × its usual move"
+        assert f"{TICKER}: {headline} — no further entries today." in tripped
+        assert "$594.00 against its $600.00 open" in tripped and "0.25%" in tripped
+        assert "a position already held keeps its exits" in tripped
+        assert at.breaker_hold({"memory": trader.memory()}) == f"stood down for the day ({headline})"
+        # SPY recovers and the price dips to the buy level: still nothing.
         self.move = self.MILD
-        tape.append(103.0, low=BUY_LEVEL - 0.01)
-        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
+        for _ in range(3):
+            tape.append(103.0, low=BUY_LEVEL - 0.01)
+            assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        assert tracker.position_for(TICKER) == 0
+        assert len(self._trips(state)) == 1
+        # Stood down: nothing left to read SPY for.
+        assert len(self.asked) == 1
+
+    def test_held_for_the_day_even_with_the_until_revised_box(self, state, market_open, monkeypatch):
+        trader, tracker, tape = self._setup(
+            state, monkeypatch, self.FALLING, no_buy_spy_fall_k=3, breaker_until_revised=True,
+        )
+        tape.append(105.0)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert trader.plan.get("stand_down") and not trader.plan.get("paused")
 
     def test_a_fall_inside_the_limit_buys(self, state, market_open, monkeypatch):
         trader, tracker, tape = self._setup(state, monkeypatch, self.MILD, no_buy_spy_fall_k=3)
         tape.append(103.0, low=BUY_LEVEL - 0.01)
         assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
-        assert self._refusals(state) == []
+        assert self._trips(state) == []
 
     def test_off_it_never_reads_spy(self, state, market_open, monkeypatch):
         trader, tracker, tape = self._setup(state, monkeypatch, self.FALLING)
+        tape.append(105.0)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
         tape.append(103.0, low=BUY_LEVEL - 0.01)
         assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
         assert self.asked == []
@@ -6195,7 +6225,7 @@ class TestSpyFall:
         said = [e for e in state.agent_log if "could not be read" in (e.get("text") or "")]
         assert len(said) == 1 and "no bars" in said[0]["text"]
 
-    def test_an_add_is_refused_too(self, state, market_open, monkeypatch):
+    def test_tripped_while_held_no_add_but_the_exits_stand(self, state, market_open, monkeypatch):
         trader, tracker, tape = self._setup(
             state, monkeypatch, self.MILD, no_buy_spy_fall_k=3,
             scale_in=True, position_pct=50.0, buy_step_k=0.1,
@@ -6207,27 +6237,58 @@ class TestSpyFall:
         tape.append(101.0, low=100.9)
         assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
         assert tracker.position_for(TICKER) == first
-        assert len(self._refusals(state)) == 1
-
-    def test_a_sell_is_never_held_back(self, state, market_open, monkeypatch):
-        trader, tracker, tape = self._setup(state, monkeypatch, self.MILD, no_buy_spy_fall_k=3)
-        tape.append(103.0, low=BUY_LEVEL - 0.01)
-        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
-        self.move = self.FALLING
+        assert len(self._trips(state)) == 1
         tape.append(SELL_LEVEL + 0.1, high=SELL_LEVEL + 0.2)
         assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "sold"
 
+    def test_a_lift_buys_again_and_rearms_once_spy_is_back(self, state, market_open, monkeypatch):
+        trader, tracker, tape = self._setup(state, monkeypatch, self.FALLING, no_buy_spy_fall_k=3)
+        tape.append(105.0)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert trader.plan.get("stand_down")
+        at.ask_breaker_lift(state, at.breaker_key(TICKER, trader.config.model_key))
+        # Still falling: the lift stands, it does not trip on the next bar.
+        tape.append(103.0, low=BUY_LEVEL - 0.01)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
+        assert trader.memory()["spy_lifted"] is True
+        assert len(self._trips(state)) == 1
+        # Back within the limit: re-armed ...
+        self.move = self.MILD
+        tape.append(105.0)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert not trader.plan.get("spy_lifted")
+        # ... so a new fall trips it again.
+        self.move = self.FALLING
+        tape.append(105.0)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        assert trader.plan.get("stand_down") and len(self._trips(state)) == 2
+
+    def test_a_restart_keeps_the_stand_down_and_the_lift(self, state, market_open, monkeypatch):
+        trader, tracker, tape = self._setup(state, monkeypatch, self.FALLING, no_buy_spy_fall_k=3)
+        tape.append(105.0)
+        trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+        again = at.DayRangeTrader(trader.config)
+        again.plan = {}
+        again._resume(state, trader.memory())
+        assert again.plan["stand_down"] == trader.plan["stand_down"]
+        lifted = at.DayRangeTrader(trader.config)
+        lifted.plan = {}
+        lifted._resume(state, {**trader.memory(), "stand_down": None, "spy_lifted": True})
+        assert lifted.plan.get("spy_lifted") and not lifted.plan.get("stand_down")
+
     def test_the_settings_table_and_the_opening_line_say_it(self):
         config = dayrange_config(no_buy_spy_fall_k=2.5)
-        assert ("Days off", at.SPY_FALL_LABEL, "2.5 × its usual move") in at.config_settings(config)
-        assert ("Days off", at.SPY_FALL_LABEL, "off") in at.config_settings(dayrange_config())
+        assert ("Circuit breaker", at.SPY_FALL_LABEL, "2.5 × its usual move") in at.config_settings(config)
+        assert ("Circuit breaker", at.SPY_FALL_LABEL, "off") in at.config_settings(dayrange_config())
         assert "more than 2.5 × its usual move" in at._spy_fall_sentence(config)
+        assert "rest of the session" in at._spy_fall_sentence(config)
         assert at._spy_fall_sentence(dayrange_config()) == ""
 
 
-class TestSpyFallForm:
-    """The number under the negative-gamma box: the day-range rules and
-    GoodMoments write it, Fast&Furious has none."""
+class TestSpyBreakerForm:
+    """The box and the number in the Circuit breaker section: the day-range
+    rules and GoodMoments write it, Fast&Furious has none. On at the default
+    3; unticked is 0."""
 
     @pytest.fixture
     def app(self, monkeypatch):
@@ -6240,22 +6301,229 @@ class TestSpyFallForm:
         return app
 
     @staticmethod
-    def _inputs(app):
-        return [n for n in app.number_input if n.label == at.SPY_FALL_LABEL]
+    def _boxes(app):
+        return [b for b in app.checkbox if b.label == at.SPY_FALL_LABEL]
+
+    @staticmethod
+    def _numbers(app):
+        return [n for n in app.number_input if n.label.startswith("…by more than (× its usual move)")]
 
     @pytest.mark.parametrize("model_key", ["highlow", apple_models.GOODMOMENTS_KEY])
-    def test_off_and_set_it_is_on(self, app, model_key):
+    def test_on_at_3_unticked_is_off(self, app, model_key):
         app.selectbox(key="t_model_AAPL").select(model_key).run()
-        [number] = self._inputs(app)
-        assert number.value == 0 and app.session_state["out"].no_buy_spy_fall_k == 0
-        number.set_value(3.0).run()
-        assert not app.exception, app.exception
+        [box], [number] = self._boxes(app), self._numbers(app)
+        assert box.value and number.value == 3.0
         assert app.session_state["out"].no_buy_spy_fall_k == 3.0
+        number.set_value(4.0).run()
+        assert not app.exception, app.exception
+        assert app.session_state["out"].no_buy_spy_fall_k == 4.0
+        self._boxes(app)[0].uncheck().run()
+        assert not app.exception, app.exception
+        assert app.session_state["out"].no_buy_spy_fall_k == 0
+        assert self._numbers(app)[0].disabled
+
+    def test_in_the_circuit_breaker_section_after_the_weak_trade_box(self, app):
+        app.selectbox(key="t_model_AAPL").select("highlow").run()
+        labels = [b.label for b in app.checkbox]
+        assert labels.index(at.SPY_FALL_LABEL) > labels.index("Stand down after a weak trade")
+        assert labels.index(at.SPY_FALL_LABEL) > labels.index(at.DOWN_GAMMA_LABEL)
 
     def test_fast_and_furious_has_none(self, app):
         app.selectbox(key="t_model_AAPL").select(apple_models.FASTFURIOUS_KEY).run()
         assert not app.exception, app.exception
-        assert self._inputs(app) == []
+        assert self._boxes(app) == [] and self._numbers(app) == []
+
+
+
+class TestSpyDrop:
+    """The rapid SPY drop exit (`sell_on_spy_drop_k`, 2026-12-03, the user's
+    request: "In exits, add box to sell on rapid SPY drop down"): held, a fall
+    of SPY over the last 10 minutes beyond k times its usual 10-minute move
+    sells the position at market and stands the session down; flat, it does
+    nothing."""
+
+    # -0.60% in 10 minutes against a usual 0.05%: 12 x. From the open only
+    # 2.4 x its usual move, under the breaker's 3.
+    DROPPING = at.market_fall.SpyMove(60, 600.0, 596.4, -0.6, 0.25, -0.6, 0.05)
+    CALM = at.market_fall.SpyMove(60, 600.0, 599.4, -0.1, 0.25, -0.05, 0.05)
+
+    def _setup(self, state, monkeypatch, move, **kwargs):
+        broker = FakeBroker(103.0)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
+        tape = Tape(monkeypatch, broker)
+        self.asked = []
+        self.move = move
+
+        def read(day, minute, key=None, secret=None):
+            self.asked.append(minute)
+            return self.move
+
+        monkeypatch.setattr(at.market_fall, "read", read)
+        kwargs.setdefault("sell_on_spy_drop_k", 10.0)
+        return at.DayRangeTrader(dayrange_config(**kwargs)), tracker, tape
+
+    def _bought(self, state, monkeypatch, **kwargs):
+        trader, tracker, tape = self._setup(state, monkeypatch, self.CALM, **kwargs)
+        tape.append(103.0, low=BUY_LEVEL - 0.01)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
+        return trader, tracker, tape
+
+    @staticmethod
+    def _sales(state):
+        return [e for e in state.agent_log if e.get("type") == "decision" and e.get("action") == "sell"]
+
+    @staticmethod
+    def _trips(state):
+        return [e["text"] for e in state.agent_log if "no further entries today" in (e.get("text") or "")]
+
+    def test_on_at_10_by_default_and_signed_only_while_on(self):
+        config = AppleTraderConfig()
+        assert config.sell_on_spy_drop_k == 10
+        assert "spydrop" not in config_signature(replace(config, sell_on_spy_drop_k=0))
+        on = config_signature(replace(config, sell_on_spy_drop_k=10))
+        assert ",spydrop=10x/10m" in on and on.index(",spydrop=") > on.index(",size=")
+
+    def test_a_negative_limit_is_refused(self):
+        with pytest.raises(ValueError, match="sell_on_spy_drop_k"):
+            dayrange_config(sell_on_spy_drop_k=-1)
+
+    def test_held_it_sells_at_market_and_stands_the_session_down(self, state, market_open, monkeypatch):
+        trader, tracker, tape = self._bought(state, monkeypatch)
+        self.move = self.DROPPING
+        tape.append(103.0)                            # no exit of its own on this bar
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "sold"
+        assert tracker.position_for(TICKER) == 0
+        stamp = tape.index[-1]
+        [sale] = self._sales(state)
+        assert sale["exit"] == at.DayRangeTrader.EXIT_SPY_DROP
+        assert sale["reasoning"].startswith(
+            f"Rapid SPY drop: SPY fell -0.60% over the 10 minutes to {stamp:%H:%M}, more than "
+            "10 × the 0.05% it usually moves"
+        )
+        headline = f"SPY -0.60% in 10 min to {stamp:%H:%M}, over 10 × its usual 10-min move"
+        assert at.breaker_hold({"memory": trader.memory()}) == f"stood down for the day ({headline})"
+        [tripped] = self._trips(state)
+        assert f"{TICKER}: {headline} — no further entries today." in tripped
+        # SPY calms down and the price dips to the buy level again: nothing today.
+        self.move = self.CALM
+        tape.append(103.0, low=BUY_LEVEL - 0.01)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        assert tracker.position_for(TICKER) == 0
+
+    def test_flat_it_does_nothing(self, state, market_open, monkeypatch):
+        trader, tracker, tape = self._setup(state, monkeypatch, self.DROPPING)
+        tape.append(105.0)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        # Nothing held and the breaker off: SPY is not even read.
+        assert self.asked == [] and not trader.plan.get("stand_down")
+        tape.append(103.0, low=BUY_LEVEL - 0.01)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
+
+    def test_a_drop_inside_the_limit_keeps_the_position(self, state, market_open, monkeypatch):
+        trader, tracker, tape = self._bought(state, monkeypatch, sell_on_spy_drop_k=12.0)
+        self.move = self.DROPPING                     # 12 x, not over 12 x
+        tape.append(103.0)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        assert tracker.position_for(TICKER) > 0 and self.asked
+
+    def test_the_bars_own_stop_is_the_sale_and_the_day_still_stands_down(
+        self, state, market_open, monkeypatch,
+    ):
+        trader, tracker, tape = self._bought(state, monkeypatch)
+        self.move = self.DROPPING
+        tape.append(99.6, low=STOP_PRICE - 0.01)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "sold"
+        [sale] = self._sales(state)
+        assert sale["exit"] != at.DayRangeTrader.EXIT_SPY_DROP
+        assert trader.plan["stand_down"].startswith("SPY -0.60% in 10 min")
+
+    def test_with_the_breaker_on_too_the_drop_says_it_once(self, state, market_open, monkeypatch):
+        trader, tracker, tape = self._bought(state, monkeypatch, no_buy_spy_fall_k=3)
+        # Over both limits on the same bar.
+        self.move = at.market_fall.SpyMove(60, 600.0, 594.0, -1.0, 0.25, -0.6, 0.05)
+        tape.append(103.0)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "sold"
+        [tripped] = self._trips(state)
+        assert "in 10 min" in tripped and "from its open" not in tripped
+
+    def test_a_lift_buys_again_and_rearms_once_spy_is_back(self, state, market_open, monkeypatch):
+        trader, tracker, tape = self._bought(state, monkeypatch)
+        self.move = self.DROPPING
+        tape.append(103.0)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "sold"
+        at.ask_breaker_lift(state, at.breaker_key(TICKER, trader.config.model_key))
+        tape.append(103.0, low=BUY_LEVEL - 0.01)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "bought"
+        # Still dropping: the lift stands, the new position is kept ...
+        tape.append(103.0)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        assert trader.plan.get("spy_lifted")
+        # ... until SPY has been back within its limit and drops again.
+        self.move = self.CALM
+        tape.append(103.0)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "hold"
+        assert not trader.plan.get("spy_lifted")
+        self.move = self.DROPPING
+        tape.append(103.0)
+        assert trader.run_cycle(DAYRANGE_BUNDLE, state, tracker) == "sold"
+        assert len(self._sales(state)) == 2
+
+    def test_the_settings_table_and_the_opening_line_say_it(self):
+        config = dayrange_config(sell_on_spy_drop_k=8.0)
+        assert ("Exits", at.SPY_DROP_LABEL, "8 × its usual 10-min move") in at.config_settings(config)
+        assert ("Exits", at.SPY_DROP_LABEL, "off") in at.config_settings(dayrange_config())
+        assert "more than 8 × its usual 10-minute move" in at._spy_drop_sentence(config)
+        assert at._spy_drop_sentence(dayrange_config()) == ""
+
+
+class TestSpyDropForm:
+    """The box and the number last in the Exits (the day-range rules) and
+    after the time limit (GoodMoments); Fast&Furious has none. On at the
+    default 10; unticked is 0."""
+
+    @pytest.fixture
+    def app(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        monkeypatch.setattr(apple_models, "load", lambda *a, **k: {"model": "stub"})
+        app = AppTest.from_function(_down_gamma_form, default_timeout=30)
+        app.run()
+        assert not app.exception, app.exception
+        return app
+
+    @staticmethod
+    def _boxes(app):
+        return [b for b in app.checkbox if b.label == at.SPY_DROP_LABEL]
+
+    @staticmethod
+    def _numbers(app):
+        return [n for n in app.number_input if n.label.startswith("…on a fall over")]
+
+    @pytest.mark.parametrize("model_key", ["highlow", apple_models.GOODMOMENTS_KEY])
+    def test_on_at_10_unticked_is_off(self, app, model_key):
+        app.selectbox(key="t_model_AAPL").select(model_key).run()
+        [box], [number] = self._boxes(app), self._numbers(app)
+        assert box.value and number.value == 10.0
+        assert app.session_state["out"].sell_on_spy_drop_k == 10.0
+        number.set_value(15.0).run()
+        assert not app.exception, app.exception
+        assert app.session_state["out"].sell_on_spy_drop_k == 15.0
+        self._boxes(app)[0].uncheck().run()
+        assert not app.exception, app.exception
+        assert app.session_state["out"].sell_on_spy_drop_k == 0
+        assert self._numbers(app)[0].disabled
+
+    @pytest.mark.parametrize("model_key", ["highlow", apple_models.GOODMOMENTS_KEY])
+    def test_after_the_time_limit(self, app, model_key):
+        app.selectbox(key="t_model_AAPL").select(model_key).run()
+        labels = [n.label for n in app.number_input]
+        drop = labels.index(self._numbers(app)[0].label)
+        assert drop > labels.index("Time limit: sell in profit after (min, 0 = off)")
+
+    def test_fast_and_furious_has_none(self, app):
+        app.selectbox(key="t_model_AAPL").select(apple_models.FASTFURIOUS_KEY).run()
+        assert not app.exception, app.exception
+        assert self._boxes(app) == [] and self._numbers(app) == []
 
 
 class TestByHand:

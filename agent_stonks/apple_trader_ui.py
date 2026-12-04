@@ -38,9 +38,9 @@ from typing import TYPE_CHECKING
 
 import streamlit as st
 
-from . import apple_models, base_configs, event_days, intraday_vol_model
+from . import apple_models, base_configs, event_days, intraday_vol_model, market_fall
 from .apple_trader import (
-    DOWN_GAMMA_LABEL, SPY_FALL_LABEL, AppleTraderConfig, base_record, confirmation_for, dayrange_levels,
+    DOWN_GAMMA_LABEL, SPY_DROP_LABEL, SPY_FALL_LABEL, AppleTraderConfig, base_record, confirmation_for, dayrange_levels,
     default_config, min_win_for, shipped_config, stop_for,
 )
 
@@ -50,6 +50,8 @@ if TYPE_CHECKING:
 from .config import (
     APPLE_TRADER_GM_STOP_RAISE,
     APPLE_TRADER_MIN_WIN_K,
+    APPLE_TRADER_NO_BUY_SPY_FALL_K,
+    APPLE_TRADER_SELL_ON_SPY_DROP_K,
     BREACH_BROWNIAN,
     BREACH_CONDITIONAL,
     BREACH_LABELS,
@@ -187,8 +189,8 @@ def probability_params(
     """GoodMoments' rules: the edge a buy needs, the take and the stop in ADRs,
     the take's optional fall with the intraday volatility curve, the optional
     momentum confirmation of the buy and the take, the optional sale on a
-    fading edge -- notebook 4's pick by default -- and the circuit breaker,
-    which raises the edge a buy needs after every stop.
+    fading edge -- notebook 4's pick by default -- and the circuit breakers:
+    the raise of the edge a buy needs after every stop, and SPY's.
 
     Keyed by model and instrument like Fast&Furious's, and read once, at
     ▶ Start. The size is the day-range form's own widget, so one number is the
@@ -270,6 +272,7 @@ def probability_params(
         help=copy.help.get("gm_confirm_bars"),
     )
     time_limit = time_limit_param(defaults, copy, col_b)
+    spy_drop = spy_drop_param(defaults, copy)
     if gm_exit is not None and gm_exit >= float(enter):
         st.warning(
             f"The exit ({gm_exit:+.3f}) has to sit below the entry ({float(enter):+.3f}), or every "
@@ -277,13 +280,13 @@ def probability_params(
         )
         gm_exit = None
     gm_stop_raise = stop_raise_param(defaults, model_key, ticker, copy)
+    spy_fall = spy_fall_param(defaults, copy)
     levels = (
         hybrid_levels_params(defaults, model_key, ticker, copy)
         if apple_models.levels_of(model_key) is not None else {}
     )
     skip_events = skip_param(defaults, copy)
     down_gamma = down_gamma_param(defaults, copy)
-    spy_fall = spy_fall_param(defaults, copy)
     return replace(
         defaults,
         model_key=model_key,
@@ -297,6 +300,7 @@ def probability_params(
         gm_confirm_bars=int(confirm_bars),
         gm_stop_raise=gm_stop_raise,
         time_limit_minutes=time_limit,
+        sell_on_spy_drop_k=spy_drop,
         skip_events=skip_events,
         no_buy_down_negative_gamma=down_gamma,
         no_buy_spy_fall_k=spy_fall,
@@ -629,6 +633,7 @@ def dayrange_params(
         ticker, gain if same_unit else None, unit_label, copy, float(defaults.min_win_k),
         config=defaults, rules=rules,
     )
+    rules["no_buy_spy_fall_k"] = spy_fall_param(defaults, copy)
     return replace(
         defaults,
         model_key=model_key,
@@ -824,7 +829,6 @@ def rule_params(
         **exits,
         "skip_events": skip_events,
         "no_buy_down_negative_gamma": down_gamma_param(defaults, copy),
-        "no_buy_spy_fall_k": spy_fall_param(defaults, copy),
     }
 
 
@@ -850,8 +854,7 @@ def down_gamma_param(defaults: AppleTraderConfig, copy: FormCopy) -> bool:
     """No buy on a falling, negative-gamma day (`no_buy_down_negative_gamma`):
     under the days off, as the other "not today" rule, and like them one box
     for every rule set that reads it -- in Orchestra for every pair. With no
-    days off drawn it and the SPY rule under it have a heading of their own, not
-    the section above's."""
+    days off drawn it has a heading of its own, not the section above's."""
     if not copy.days_off:
         section("Market", copy.sections.get("down_gamma"))
     return bool(st.checkbox(
@@ -863,15 +866,58 @@ def down_gamma_param(defaults: AppleTraderConfig, copy: FormCopy) -> bool:
 
 
 def spy_fall_param(defaults: AppleTraderConfig, copy: FormCopy) -> float:
-    """No buy while SPY is falling more than usual (`no_buy_spy_fall_k`): beside
-    the negative-gamma rule, the other "not while the tape looks like this"
-    rule, and like it one number for every pair of an Orchestra. 0 is off."""
-    return float(st.number_input(
+    """The SPY circuit breaker (`no_buy_spy_fall_k`), last in the Circuit
+    breaker section (the user's ask, 2026-12-03; it sat under the days off
+    while it refused buys bar by bar): a box and how far SPY has to fall, in
+    its usual moves. One setting for every pair of an Orchestra, so not keyed
+    by ticker.
+
+    Switched off by its box rather than by a 0, like the other breakers, so
+    the number stays on screen, greyed out. Its keys are new with the breaker
+    (`spy_breaker_on`, `spy_breaker_k`): a form left on the per-bar rule's
+    number -- the last setup keeps it -- opens on the pair's own value, else
+    the breaker's default, rather than on that."""
+    k = float(defaults.no_buy_spy_fall_k)
+    # The box level with the number's field rather than with its label.
+    col_a, col_b = st.columns(2, vertical_alignment="bottom")
+    on = col_a.checkbox(
         SPY_FALL_LABEL,
-        min_value=0.0, value=float(defaults.no_buy_spy_fall_k), step=0.5, format="%g",
-        key=copy.key("no_buy_spy_fall_k"),
+        value=k > 0,
+        key=copy.key("spy_breaker_on"),
         help=copy.help.get("no_buy_spy_fall_k"),
-    ))
+    )
+    limit = col_b.number_input(
+        "…by more than (× its usual move)",
+        min_value=0.5, max_value=20.0, value=k or APPLE_TRADER_NO_BUY_SPY_FALL_K,
+        step=0.5, format="%g", disabled=not on,
+        key=copy.key("spy_breaker_k"),
+        help=copy.help.get("no_buy_spy_fall_k"),
+    )
+    return float(limit) if on else 0.0
+
+
+def spy_drop_param(defaults: AppleTraderConfig, copy: FormCopy) -> float:
+    """The rapid SPY drop exit (`sell_on_spy_drop_k`), last in the Exits
+    (the user's ask, 2026-12-03): a box and how far SPY has to fall over 10
+    minutes, in its usual 10-minute moves. One setting for every pair of an
+    Orchestra, so not keyed by ticker. Off by its box, the number greyed out,
+    as the SPY circuit breaker is."""
+    k = float(defaults.sell_on_spy_drop_k)
+    col_a, col_b = st.columns(2, vertical_alignment="bottom")
+    on = col_a.checkbox(
+        SPY_DROP_LABEL,
+        value=k > 0,
+        key=copy.key("spy_drop_on"),
+        help=copy.help.get("sell_on_spy_drop_k"),
+    )
+    limit = col_b.number_input(
+        f"…on a fall over (× its usual {market_fall.DROP_MINUTES}-min move)",
+        min_value=2.0, max_value=50.0, value=k or APPLE_TRADER_SELL_ON_SPY_DROP_K,
+        step=1.0, format="%g", disabled=not on,
+        key=copy.key("spy_drop_k"),
+        help=copy.help.get("sell_on_spy_drop_k"),
+    )
+    return float(limit) if on else 0.0
 
 
 def min_win_param(
@@ -1303,10 +1349,12 @@ def exit_params(
         )
     col_a, _ = st.columns(2)
     time_limit = time_limit_param(defaults, copy, col_a)
+    spy_drop = spy_drop_param(defaults, copy)
     return {
         **sold,
         **stopped,
         "time_limit_minutes": time_limit,
+        "sell_on_spy_drop_k": spy_drop,
         "take_trigger": TAKE_EITHER,
         "zone_min_bars": int(zone_min_bars) if zone_min_bars >= 2 else 0,
         "zone_width": float(zone_width),
@@ -1587,10 +1635,12 @@ def orchestra_params(
                 icon=":material/warning:",
             )
         until_revised = breaker_until_param(defaults, copy, rules, until_col)
+        rules["no_buy_spy_fall_k"] = spy_fall_param(defaults, copy)
     else:
         # GoodMoments pairs alone: what every pair shares is the size, the
-        # time limit, the days off and the negative-gamma rule
-        # (`orchestra.SHARED_BY_ALL`); the rest is each pair's own.
+        # time limit, the rapid SPY drop exit, the days off, the negative-gamma
+        # rule and the SPY circuit breaker (`orchestra.SHARED_BY_ALL`); the rest is each
+        # pair's own.
         sizing = {
             "position_pct": float(col_a.number_input(
                 "Position size (% of cash)",
@@ -1599,12 +1649,14 @@ def orchestra_params(
                 help=copy.help.get("position_pct"),
             )),
             "time_limit_minutes": time_limit_param(defaults, copy, col_b),
+            "sell_on_spy_drop_k": spy_drop_param(defaults, copy),
         }
         rules = {
             "skip_events": skip_param(defaults, copy),
             "no_buy_down_negative_gamma": down_gamma_param(defaults, copy),
-            "no_buy_spy_fall_k": spy_fall_param(defaults, copy),
         }
+        section("Circuit breaker", copy.sections.get("spy_breaker"))
+        rules["no_buy_spy_fall_k"] = spy_fall_param(defaults, copy)
         until_revised = defaults.breaker_until_revised
     base = replace(
         defaults, level_unit=level_unit, min_win_k=min_win_k,

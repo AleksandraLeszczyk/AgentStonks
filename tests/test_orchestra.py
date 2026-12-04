@@ -2137,6 +2137,26 @@ class TestGoodMomentsPairsRace:
         assert board["AMD:goodmoments"]["edge"] == pytest.approx(0.05)
         assert board["AMD:goodmoments"]["entry"] == pytest.approx(0.02)
 
+    def test_a_spy_fall_stands_every_pair_down(self, market_open, monkeypatch):
+        """The SPY circuit breaker (2026-12-03): every racer reads the same
+        SPY, so each stands down on the same bar, GoodMoments ones too."""
+        monkeypatch.setattr(
+            at.market_fall, "read",
+            lambda *a, **k: at.market_fall.SpyMove(60, 600.0, 594.0, -1.0, 0.25),
+        )
+        tracker, tapes, edges, state, race = self._setup(
+            monkeypatch, racer("AAPL", no_buy_spy_fall_k=3), gm_racer("AMD", no_buy_spy_fall_k=3),
+        )
+        tapes.bar(AAPL=104.0, AMD=104.0)
+        race.run_cycle(state, tracker)
+        edges.next(tapes, "AMD", 0.05)
+        tapes.bar(AAPL=(103.0, BUY_LEVEL - 0.01), AMD=104.0)
+        race.run_cycle(state, tracker)
+        assert tracker.position_for("AAPL") == 0 and tracker.position_for("AMD") == 0
+        board = {row["key"]: row["status"] for row in state.orchestra["board"]}
+        for key in ("AAPL:highlow", "AMD:goodmoments"):
+            assert board[key].startswith("stood down (SPY -1.00% from its open at "), board
+
     def test_its_stop_pauses_only_it_and_never_stops_the_race(self, market_open, monkeypatch):
         tracker, tapes, edges, state, race = self._setup(
             monkeypatch, racer("AAPL"), gm_racer("AMD"),
@@ -2309,7 +2329,11 @@ class TestGoodMomentsPairsConfig:
             ar.orchestra_signature(ranged).split("](")[1][:-1] + ",stop_out=pair,hold=several)"
         )
         alone = ar.orchestra_signature(ar.build_orchestra_config(["AMD:goodmoments"], base))
-        assert alone.endswith("](size=95%,skip=earn+cpi+nfp+mkt+geo)")
+        # The SPY breaker (3) and the rapid SPY drop exit (10) are on by
+        # default since 2026-12-03, each signed once.
+        assert alone.endswith(
+            "](size=95%,breaker=spy<-3xusual,spydrop=10x/10m,skip=earn+cpi+nfp+mkt+geo)"
+        )
         split = ar.build_orchestra_config(
             ["AMD:goodmoments"], base, mode=ar.MODE_SPLIT, budget_pct={"AMD:goodmoments": 40},
         )
@@ -2398,18 +2422,19 @@ class TestTimeLimitIsShared:
 
 
 class TestSpyFallRuleIsShared:
-    """One SPY rule for every pair (2026-11-18), GoodMoments pairs too."""
+    """One SPY circuit breaker for every pair (2026-11-18, a breaker since
+    2026-12-03), GoodMoments pairs too."""
 
     def test_every_pair_gets_it(self):
-        base = replace(at.AppleTraderConfig(), no_buy_spy_fall_k=3.0)
+        base = replace(at.AppleTraderConfig(), no_buy_spy_fall_k=4.0)
         race = ar.build_orchestra_config(["MU:highlow", "AAPL:goodmoments"], base)
-        assert {r.no_buy_spy_fall_k for r in race.racers} == {3.0}
+        assert {r.no_buy_spy_fall_k for r in race.racers} == {4.0}
 
     def test_signed_once_with_the_shared_rules(self):
         base = replace(at.AppleTraderConfig(), no_buy_spy_fall_k=3.0)
         for pairs in (["MU:highlow", "AAPL:goodmoments"], ["AAPL:goodmoments"]):
             sig = ar.orchestra_signature(ar.build_orchestra_config(pairs, base))
-            assert sig.count(",nobuy=spy<-3xusual") == 1
+            assert sig.count(",breaker=spy<-3xusual") == 1
 
     def test_the_form_number_reaches_every_pair(self):
         from streamlit.testing.v1 import AppTest
@@ -2418,10 +2443,51 @@ class TestSpyFallRuleIsShared:
             app = AppTest.from_function(_orchestra_form, default_timeout=30)
             app.session_state["o_pairs"] = pairs
             app.run()
-            [number] = [n for n in app.number_input if n.label == at.SPY_FALL_LABEL]
-            number.set_value(3.0).run()
+            [box] = [b for b in app.checkbox if b.label == at.SPY_FALL_LABEL]
+            assert box.value
+            [number] = [n for n in app.number_input if n.label.startswith("…by more than (× its usual")]
+            number.set_value(4.0).run()
             assert not app.exception, app.exception
-            assert {r.no_buy_spy_fall_k for r in app.session_state["out"].racers} == {3.0}
+            assert {r.no_buy_spy_fall_k for r in app.session_state["out"].racers} == {4.0}
+            [box] = [b for b in app.checkbox if b.label == at.SPY_FALL_LABEL]
+            box.uncheck().run()
+            assert not app.exception, app.exception
+            assert {r.no_buy_spy_fall_k for r in app.session_state["out"].racers} == {0.0}
+
+
+class TestSpyDropExitIsShared:
+    """One rapid SPY drop exit for every pair (2026-12-03), GoodMoments pairs
+    too: the form's box sits in the shared Exits, or beside the time limit
+    when the pairs are GoodMoments alone."""
+
+    def test_every_pair_gets_it(self):
+        base = replace(at.AppleTraderConfig(), sell_on_spy_drop_k=8.0)
+        race = ar.build_orchestra_config(["MU:highlow", "AAPL:goodmoments"], base)
+        assert {r.sell_on_spy_drop_k for r in race.racers} == {8.0}
+
+    def test_signed_once_with_the_shared_rules(self):
+        base = replace(at.AppleTraderConfig(), sell_on_spy_drop_k=10.0)
+        for pairs in (["MU:highlow", "AAPL:goodmoments"], ["AAPL:goodmoments"]):
+            sig = ar.orchestra_signature(ar.build_orchestra_config(pairs, base))
+            assert sig.count(",spydrop=10x/10m") == 1
+
+    def test_the_form_number_reaches_every_pair(self):
+        from streamlit.testing.v1 import AppTest
+
+        for pairs in (["AAPL:highlow", "AMD:goodmoments"], ["AAPL:goodmoments", "AMD:goodmoments"]):
+            app = AppTest.from_function(_orchestra_form, default_timeout=30)
+            app.session_state["o_pairs"] = pairs
+            app.run()
+            [box] = [b for b in app.checkbox if b.label == at.SPY_DROP_LABEL]
+            assert box.value
+            [number] = [n for n in app.number_input if n.label.startswith("…on a fall over")]
+            number.set_value(12.0).run()
+            assert not app.exception, app.exception
+            assert {r.sell_on_spy_drop_k for r in app.session_state["out"].racers} == {12.0}
+            [box] = [b for b in app.checkbox if b.label == at.SPY_DROP_LABEL]
+            box.uncheck().run()
+            assert not app.exception, app.exception
+            assert {r.sell_on_spy_drop_k for r in app.session_state["out"].racers} == {0.0}
 
 
 class TestDownGammaRuleIsShared:

@@ -174,10 +174,11 @@ PER_RACER_FIELDS = ("ticker", "model_key", "min_win_k") + DAYRANGE_PAIR_FIELDS
 # The fields every racer must share, whatever its rule set: Orchestra's sizing,
 # its closing flatten, its time limit (one for every pair, the user's request
 # of 2026-11-02), the sessions it sits out, the no-buy rule on a falling,
-# negative-gamma day (2026-11-05) and the one while SPY is falling (2026-11-18).
+# negative-gamma day (2026-11-05) and the SPY circuit breaker (2026-11-18, a
+# breaker since 2026-12-03).
 SHARED_BY_ALL = (
     "position_pct", "flatten_before_close_min", "time_limit_minutes", "skip_events",
-    "no_buy_down_negative_gamma", "no_buy_spy_fall_k",
+    "no_buy_down_negative_gamma", "no_buy_spy_fall_k", "sell_on_spy_drop_k",
 )
 # What Orchestra sets on a GoodMoments racer, over its pair's own configuration
 # (`build_orchestra_config`): the edge a buy needs, the take, the stop and the
@@ -1330,9 +1331,11 @@ class Orchestra:
         if is_signal(racer.config):
             # Reading its edge, and not past the last minute it may buy in.
             minute = getattr(trader, "last_minute", None)
+            session = getattr(trader, "session", None)
             return (
                 trader.blocked is None
-                and getattr(trader, "session", None) is not None
+                and session is not None
+                and not session.get("spy_breaker")
                 and (minute is None or minute <= APPLE_TRADER_GM_LAST_ENTRY_MINUTE)
             )
         plan = getattr(trader, "plan", None)
@@ -1414,6 +1417,8 @@ class Orchestra:
             minute = getattr(trader, "last_minute", None)
             if session is None:
                 return "waiting for the forecast"
+            if session.get("spy_breaker"):
+                return f"stood down ({session['spy_breaker']})"
             if minute is not None and minute < int(session.get("cool_until") or 0):
                 return f"paused after a stop, until {at._session_clock(session['cool_until'])}"
             if minute is not None and minute > APPLE_TRADER_GM_LAST_ENTRY_MINUTE:

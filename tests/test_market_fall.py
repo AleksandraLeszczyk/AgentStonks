@@ -126,6 +126,55 @@ class TestMoveAt:
         assert mf.SpyMove(35, 100.0, 99.0, move_pct, 0.25).is_fall_over(k) is over
 
 
+class TestUsualDrops:
+    """The usual size of SPY's 10-minute change at each minute, for the rapid
+    drop exit (`sell_on_spy_drop_k`)."""
+
+    def test_the_median_10_minute_change_of_the_sessions_before(self):
+        usual = mf.usual_drops(sessions_before(DAY, 20), DAY)
+        assert np.isnan(usual[mf.DROP_MINUTES - 1])
+        # Each session drifts 0.5% over 389 minutes.
+        assert usual[100] == pytest.approx(0.5 / 389 * mf.DROP_MINUTES, rel=0.05)
+
+    def test_only_sessions_before_the_day_count(self):
+        history = sessions_before(DAY, 20)
+        today = bars(DAY, np.linspace(0, -9.0, 390))
+        np.testing.assert_allclose(
+            mf.usual_drops(pd.concat([history, today]), DAY), mf.usual_drops(history, DAY)
+        )
+
+    def test_too_few_sessions_is_not_a_usual_drop(self):
+        with pytest.raises(mf.Unavailable, match="only 9 complete SPY sessions"):
+            mf.usual_drops(sessions_before(DAY, 9), DAY)
+
+
+class TestDropAt:
+    USUAL = np.full(390, 0.25)
+    USUAL_DROP = np.full(390, 0.05)
+
+    def test_the_change_over_the_last_10_bars(self):
+        iex = bars(DAY, [0.0] * 30 + [-0.6] * 6)
+        move = mf.move_at(iex[:0], iex, 35, self.USUAL, self.USUAL_DROP)
+        assert move.drop_pct == pytest.approx(-0.6) and move.usual_drop_pct == 0.05
+        assert move.is_drop_over(10) and not move.is_drop_over(12)
+
+    def test_without_the_usual_drop_it_is_not_known(self):
+        iex = bars(DAY, [0.0] * 30 + [-0.6] * 6)
+        move = mf.move_at(iex[:0], iex, 35, self.USUAL)
+        assert move.drop_pct is None and not move.is_drop_over(1)
+
+    def test_not_10_minutes_into_the_session(self):
+        iex = bars(DAY, [-0.6] * 6)
+        move = mf.move_at(iex[:0], iex, 5, self.USUAL, self.USUAL_DROP)
+        assert move.drop_pct is None and not move.is_drop_over(1)
+
+    @pytest.mark.parametrize("drop_pct, k, over", [
+        (-0.6, 10, True), (-0.5, 10, False), (0.9, 10, False), (-0.11, 2, True),
+    ])
+    def test_a_drop_is_over_the_limit_only_past_it(self, drop_pct, k, over):
+        assert mf.SpyMove(35, 100.0, 99.0, -1.0, 0.25, drop_pct, 0.05).is_drop_over(k) is over
+
+
 class TestRead:
     """A past session is read whole and cut; today is fetched at the bar."""
 
@@ -151,6 +200,13 @@ class TestRead:
         self._past(monkeypatch, [-0.4] * 60 + [-5.0] * 330)
         assert mf.read(self.PAST, 59).move_pct == pytest.approx(-0.4)
         assert mf.read(self.PAST, 60).move_pct == pytest.approx(-5.0)
+
+    def test_a_replay_reads_the_rapid_drop_too(self, monkeypatch):
+        self._past(monkeypatch, [-0.4] * 60 + [-5.0] * 330)
+        move = mf.read(self.PAST, 65)
+        assert move.drop_pct == pytest.approx((95.0 / 99.6 - 1) * 100)
+        assert move.usual_drop_pct > 0 and move.is_drop_over(10)
+        assert mf.read(self.PAST, 75).drop_pct == pytest.approx(0.0)
 
     def test_a_replay_reads_each_session_once(self, monkeypatch):
         calls = self._past(monkeypatch, [-0.4] * 390)

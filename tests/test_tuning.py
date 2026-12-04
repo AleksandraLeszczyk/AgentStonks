@@ -3547,4 +3547,5 @@ class TestCompareSettings:
         step = next(r for r in rows if r["setting"] == "Next buy")
         assert step["base"] is None and step["changed"]
         assert names.index("Next buy") == names.index("Buy again lower while cash allows") + 1
-        assert names[-3:] == ["Sit out these sessions", DOWN_GAMMA_LABEL, SPY_FALL_LABEL]
+        assert names[-2:] == ["Sit out these sessions", DOWN_GAMMA_LABEL]
+        assert names.index(SPY_FALL_LABEL) == names.index("Stand down after a trade under") + 1

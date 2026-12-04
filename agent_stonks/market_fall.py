@@ -2,8 +2,14 @@
 
 The days-off check reads the market once, before the session: a market that
 turns after the open is not in it. This is the same question asked during the
-session, for Apple Trader's "no buys while SPY is falling" rule
-(`AppleTraderConfig.no_buy_spy_fall_k`).
+session, for Apple Trader's SPY circuit breaker
+(`AppleTraderConfig.no_buy_spy_fall_k`), read at every bar.
+
+Each read also says how far SPY has fallen over the last `DROP_MINUTES`
+minutes against its usual move over that span at that minute -- the "rapid SPY
+drop" exit (`AppleTraderConfig.sell_on_spy_drop_k`, 2026-12-03). Usual the same
+way: the median absolute 10-minute change over the last `USUAL_SESSIONS`
+sessions, pooled over `SMOOTH_MINUTES` either side.
 
 "Usually" is per clock minute, because a move from the open grows through the
 day: 0.2% is a lot at 09:40 and nothing at 15:00. The usual move at a minute is
@@ -47,6 +53,9 @@ HISTORY_CALENDAR_DAYS = 45
 # samples a minute, which leaves a jagged median. As `minute_momentum`'s band.
 SMOOTH_MINUTES = 5
 
+# The span a rapid drop is measured over (`SpyMove.drop_pct`), in minutes.
+DROP_MINUTES = 10
+
 # The regular session's bars, 09:30 = 0.
 SESSION_MINUTES = 390
 _OPEN_MINUTE = 9 * 60 + 30
@@ -76,10 +85,21 @@ class SpyMove:
     price: float
     move_pct: float   # from the open, signed
     usual_pct: float  # the usual size of that move at this minute, positive
+    # The change over the last `DROP_MINUTES` minutes, signed, and its usual
+    # size at this minute; None before 09:40 or with no bar that far back.
+    drop_pct: "float | None" = None
+    usual_drop_pct: "float | None" = None
 
     def is_fall_over(self, k: float) -> bool:
         """Whether SPY is down by more than `k` times its usual move."""
         return self.move_pct < 0 and -self.move_pct > float(k) * self.usual_pct
+
+    def is_drop_over(self, k: float) -> bool:
+        """Whether SPY fell by more than `k` times its usual move over the last
+        `DROP_MINUTES` minutes. False when that is not known."""
+        if self.drop_pct is None or not self.usual_drop_pct:
+            return False
+        return self.drop_pct < 0 and -self.drop_pct > float(k) * self.usual_drop_pct
 
 
 def _ff():
@@ -148,9 +168,54 @@ def usual_moves(bars: pd.DataFrame, day: date) -> np.ndarray:
     return usual
 
 
-def move_at(sip: pd.DataFrame, iex: pd.DataFrame, minute: int, usual: np.ndarray) -> SpyMove:
+def usual_drops(bars: pd.DataFrame, day: date, window: int = DROP_MINUTES) -> np.ndarray:
+    """The usual absolute % change over the last `window` minutes at each
+    minute of `day`, from the `USUAL_SESSIONS` sessions before it in `bars`,
+    as `usual_moves` does for the move from the open. NaN for the first
+    `window` minutes. Raises `Unavailable` with too few sessions."""
+    moves = session_moves(bars)
+    moves = moves[moves.index < day.isoformat()].tail(USUAL_SESSIONS)
+    if len(moves) < MIN_USUAL_SESSIONS:
+        raise Unavailable(
+            f"only {len(moves)} complete {SYMBOL} sessions before {day} "
+            f"({MIN_USUAL_SESSIONS} are needed to say what is usual)"
+        )
+    level = 1.0 + moves.to_numpy(dtype=float) / 100.0
+    change = np.full_like(level, np.nan)
+    change[:, window:] = (level[:, window:] / level[:, :-window] - 1.0) * 100.0
+    values = np.abs(change)
+    usual = np.full(SESSION_MINUTES, np.nan)
+    for minute in range(window, SESSION_MINUTES):
+        pooled = values[:, max(window, minute - SMOOTH_MINUTES): minute + SMOOTH_MINUTES + 1]
+        pooled = pooled[np.isfinite(pooled)]
+        if pooled.size:
+            usual[minute] = float(np.median(pooled))
+    return usual
+
+
+def _drop_at(tape: pd.DataFrame, minute: int, price: float,
+             usual_drop: "np.ndarray | None") -> "tuple[float | None, float | None]":
+    """The change from the close `DROP_MINUTES` bars back to `price`, and its
+    usual size at `minute`; (None, None) when either is not known."""
+    if usual_drop is None or not 0 <= minute < SESSION_MINUTES:
+        return None, None
+    typical = float(usual_drop[minute])
+    if not typical > 0:
+        return None, None
+    back = tape[_minutes(tape) <= minute - DROP_MINUTES]
+    if not len(back):
+        return None, None
+    then = float(back["close"].iloc[-1])
+    if not then:
+        return None, None
+    return (price / then - 1.0) * 100.0, typical
+
+
+def move_at(sip: pd.DataFrame, iex: pd.DataFrame, minute: int, usual: np.ndarray,
+            usual_drop: "np.ndarray | None" = None) -> SpyMove:
     """SPY at the close of bar `minute`, from the two tapes as they stand then
-    (`sip` cut 15 bars back, `iex` at the bar)."""
+    (`sip` cut 15 bars back, `iex` at the bar). The rapid drop is IEX's own
+    change over the last `DROP_MINUTES` bars, read only with `usual_drop`."""
     tape = iex if len(iex) else sip
     if not len(tape):
         raise Unavailable(f"{SYMBOL} has printed no bar yet today")
@@ -164,13 +229,15 @@ def move_at(sip: pd.DataFrame, iex: pd.DataFrame, minute: int, usual: np.ndarray
     price = float(tape["close"].iloc[-1])
     if not opened:
         raise Unavailable(f"{SYMBOL}'s opening price is not known")
-    return SpyMove(minute, opened, price, (price / opened - 1.0) * 100.0, typical)
+    drop, usual_drop_pct = _drop_at(tape, minute, price, usual_drop)
+    return SpyMove(minute, opened, price, (price / opened - 1.0) * 100.0, typical,
+                   drop, usual_drop_pct)
 
 
 # --- reading it, once per day and per bar --------------------------------------
 
 _lock = threading.RLock()
-_usual: "dict[date, np.ndarray]" = {}
+_usual: "dict[date, tuple[np.ndarray, np.ndarray]]" = {}
 _sessions: "dict[date, tuple[pd.DataFrame, pd.DataFrame]]" = {}
 _live: "dict[tuple[date, int], SpyMove]" = {}
 _failed: "dict[tuple, tuple[float, str]]" = {}
@@ -191,11 +258,14 @@ def _remember(store: dict, key, value) -> None:
     store[key] = value
 
 
-def _usual_for(day: date, key, secret) -> np.ndarray:
+def _usual_for(day: date, key, secret) -> "tuple[np.ndarray, np.ndarray]":
+    """The usual move from the open and the usual 10-minute change, per
+    minute of `day`."""
     found = _usual.get(day)
     if found is None:
         first = day - timedelta(days=HISTORY_CALENDAR_DAYS)
-        found = usual_moves(_ff().raw_history(SYMBOL, first, day, key, secret)["sip"], day)
+        sip = _ff().raw_history(SYMBOL, first, day, key, secret)["sip"]
+        found = (usual_moves(sip, day), usual_drops(sip, day))
         _remember(_usual, day, found)
     return found
 
@@ -228,16 +298,16 @@ def read(day: date, minute: int, key: "str | None" = None, secret: "str | None" 
         if failed is not None and time.monotonic() - failed[0] < _RETRY_SEC:
             raise Unavailable(failed[1])
         try:
-            usual = _usual_for(day, key, secret)
+            usual, usual_drop = _usual_for(day, key, secret)
             ff = _ff()
             if day >= ff._today_et():
                 sip, iex, settled = ff.live_tapes(SYMBOL, day, minute, key, secret, retries=0)
-                move = move_at(sip, iex, minute, usual)
+                move = move_at(sip, iex, minute, usual, usual_drop)
                 if settled:
                     _remember(_live, memo, move)
                 return move
             sip, iex = _past_tapes(day, minute, key, secret)
-            return move_at(sip, iex, minute, usual)
+            return move_at(sip, iex, minute, usual, usual_drop)
         except Exception as exc:  # noqa: BLE001 -- any failure means "not known"
             why = str(exc) or type(exc).__name__
             _remember(_failed, memo, (time.monotonic(), why))

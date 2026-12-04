@@ -1907,14 +1907,16 @@ _APPLE_TRADER_COPY_FIELDS = dict(
             "update is worth anything — neither has ever been swept."
         ),
         "dayrange_exits": (
-            "Four exits, all measured from the fill, each switched off by a 0 in its "
-            "first box.\n\n"
+            "Five exits. The first four are measured from the fill and switched off by a 0 "
+            "in their first box.\n\n"
             "- **Stop loss** — a share of what the trade is playing for.\n"
             "- **Momentum fade** — a share of the position, after a wait.\n"
             "- **Sell at forming zone** — the same share after the same wait, on a stall "
             "zone; both takes on means whichever fires first.\n"
             "- **Time limit** — everything, on the first bar in profit once the position "
             "is that old.\n"
+            "- **Rapid SPY drop** — everything, at market, on a fast SPY fall; then no "
+            "buy for the rest of the session (its box).\n"
             "- Each switched-on knob is in the signature, so sweeping one queues its own "
             "configuration. With all off a run files beside the records made before the "
             "exit existed, which replay that way."
@@ -1927,8 +1929,10 @@ _APPLE_TRADER_COPY_FIELDS = dict(
         ),
         "dayrange_breaker": (
             "When to stop for the day.\n\n"
-            "- Its own axis on the Tuning tab, and worth one: it changes how many trades "
-            "a session takes at all — the number most of the other knobs only nudge."
+            "- The weak-trade threshold is its own axis on the Tuning tab, and worth one: it "
+            "changes how many trades a session takes at all — the number most of the other "
+            "knobs only nudge.\n"
+            "- SPY's breaker ends the day's buying on a market fall, `breaker=spy<-3xusual`."
         ),
         "momentum": (
             "Fast&Furious's rules: a forecast of the next 30 minutes' momentum at every bar, "
@@ -1966,7 +1970,8 @@ _APPLE_TRADER_COPY_FIELDS = dict(
         "probability_breaker": (
             "Each stop raises the edge a buy needs for the rest of the session, on top of "
             "the 15-minute pause. In the signature as `raise=0.05/stop` while it is on; a "
-            "Tuning axis of its own."
+            "Tuning axis of its own.\n\n"
+            "- SPY's breaker ends the day's buying on a market fall, `breaker=spy<-3xusual`."
         ),
         "gm_stop_raise": (
             "How much each stop raises the entry, for the rest of the session: the entry plus "
@@ -2309,14 +2314,27 @@ _APPLE_TRADER_COPY_FIELDS = dict(
             "without it."
         ),
         "no_buy_spy_fall_k": (
-            "No buy while SPY is down from its open by more than this many times its usual move "
-            "for that minute: the median size of the move from the open over the 20 sessions "
-            "before.\n\n"
+            "Circuit breaker: no new buy for the rest of the session once SPY is down from its "
+            "open by more than this many times its usual move for that minute — the median "
+            "size of the move from the open over the 20 sessions before. Read at every bar "
+            "from 09:35; a position held keeps its exits.\n\n"
             "- A replay reads SPY as the live app would have at that bar: SIP 15 minutes back, "
             "IEX up to the bar (Alpaca, cached under `data/fastfurious/`).\n"
-            "- In the signature as `nobuy=spy<-3xusual`; a record from before it replays "
+            "- In the signature as `breaker=spy<-3xusual`; a record from before it replays "
+            "without it. From 2026-11-18 to 12-03 it only refused buys bar by bar and signed "
+            "`nobuy=spy<-3xusual`; no stored run used that.\n"
+            "- Unticked, it is off."
+        ),
+        "sell_on_spy_drop_k": (
+            "Exit: sells what is held at market once SPY falls more than this many times its "
+            "usual 10-minute move within 10 minutes — the median size of the 10-minute change "
+            "at that minute over the 20 sessions before — and stands the session down. Read "
+            "at every bar from 09:35 while something is held; flat, it does nothing.\n\n"
+            "- A replay reads SPY as the live app would have at that bar: SIP 15 minutes back, "
+            "IEX up to the bar (Alpaca, cached under `data/fastfurious/`).\n"
+            "- In the signature as `spydrop=10x/10m`; a record from before it replays "
             "without it.\n"
-            "- 0 switches it off."
+            "- Unticked, it is off."
         ),
         "take_after_minutes": (
             "The take fires only once this many minutes of bars have passed "
