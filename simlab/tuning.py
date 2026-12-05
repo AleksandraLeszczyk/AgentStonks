@@ -63,6 +63,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -1554,13 +1555,16 @@ def bests(record: dict) -> "dict[str, dict | None]":
     by -- each under its minimum share of days traded, as the pick is, so the
     first two are what the pick would be under `PICK_MAX` and `PICK_SHARPE`.
     None for one with no eligible combination yet."""
-    spec = record["spec"]
-    cells = summed_cells(record)
-    share = float(spec.get("min_traded_share") or 0.0)
-    return {
-        name: pick_best(cells, spec["axes"], PICK_METRIC, rule, share)
-        for name, rule in BESTS.items()
-    }
+    def work() -> "dict[str, dict | None]":
+        spec = record["spec"]
+        cells = summed_cells(record)
+        share = float(spec.get("min_traded_share") or 0.0)
+        return {
+            name: pick_best(cells, spec["axes"], PICK_METRIC, rule, share)
+            for name, rule in BESTS.items()
+        }
+
+    return kept_memo(record, "bests", work)
 
 
 def overlapping_days(first: "list[str]", second: "list[str]") -> "list[str]":
@@ -1763,7 +1767,9 @@ def dataset_names(spec: dict, by_date: bool = False) -> "list[str]":
 
 
 def _cells_by_key(record: dict, name: str) -> "dict[str, dict]":
-    return {overrides_key(c["overrides"]): c for c in record["cells"].get(name) or ()}
+    return kept_memo(record, ("cells_by_key", name), lambda: {
+        overrides_key(c["overrides"]): c for c in record["cells"].get(name) or ()
+    })
 
 
 def combine(overrides: dict, parts: "list[dict | None]") -> "dict | None":
@@ -1921,29 +1927,38 @@ def without_days(record: dict, days, skip_events=(), drop: bool = False) -> dict
     days = set(days)
     if not days and not skip_events:
         return record
-    cash = float(record["spec"].get("starting_cash") or 0.0)
-    base = dict(record["spec"]["base"])
-    if not drop:
-        base["skip_events"] = list(
-            event_days.normalise([*(base.get("skip_events") or ()), *skip_events])
-        )
-    out = {
-        **record,
-        "spec": {**record["spec"], "base": base},
-        "cells": {
-            name: [exclude_days(c, days, cash, drop=drop) for c in found]
-            for name, found in record["cells"].items()
-        },
-        "baseline": {
-            name: exclude_days(cell, days, cash, drop=drop)
-            for name, cell in record["baseline"].items()
-        },
-    }
-    if drop:
-        out["dropped_days"] = sorted({*(record.get("dropped_days") or ()), *days})
-    else:
-        out["excluded_days"] = sorted(days)
-    return refresh_pick(out)
+
+    def build() -> dict:
+        cash = float(record["spec"].get("starting_cash") or 0.0)
+        base = dict(record["spec"]["base"])
+        if not drop:
+            base["skip_events"] = list(
+                event_days.normalise([*(base.get("skip_events") or ()), *skip_events])
+            )
+        out = {
+            **record,
+            "spec": {**record["spec"], "base": base},
+            "cells": {
+                name: [exclude_days(c, days, cash, drop=drop) for c in found]
+                for name, found in record["cells"].items()
+            },
+            "baseline": {
+                name: exclude_days(cell, days, cash, drop=drop)
+                for name, cell in record["baseline"].items()
+            },
+        }
+        if drop:
+            out["dropped_days"] = sorted({*(record.get("dropped_days") or ()), *days})
+        else:
+            out["excluded_days"] = sorted(days)
+        # The pick is re-read off the new sum, which `_kept_view` keeps.
+        summed = _summed_cells(out)
+        _pick_into(out, summed)
+        out["_summed"] = summed
+        return out
+
+    key = ("without_days", frozenset(days), tuple(sorted(set(skip_events))), drop)
+    return _kept_view(record, key, build)
 
 
 def summed_cells(record: dict) -> "list[dict]":
@@ -1951,7 +1966,12 @@ def summed_cells(record: dict) -> "list[dict]":
 
     Only cells every dataset has answered are summed (plus refused ones), so
     while a job runs the sum fills in as each combination completes everywhere.
+    Kept beside a kept record (`kept_memo`): read it, never change it.
     """
+    return kept_memo(record, "summed_cells", lambda: _summed_cells(record))
+
+
+def _summed_cells(record: dict) -> "list[dict]":
     names = dataset_names(record["spec"])
     by_name = [_cells_by_key(record, name) for name in names]
     out = []
@@ -2053,8 +2073,11 @@ def best_daily_cell(record: dict) -> "dict | None":
     every dataset of the job (`daily_profit`). Read off the whole grid, not the
     pick, whose plateau rule and minimum share of days traded can pass it over.
     None while no combination is answered on every dataset."""
-    cells = [cell for cell in summed_cells(record) if daily_profit(cell) is not None]
-    return max(cells, key=daily_profit, default=None)
+    def work() -> "dict | None":
+        cells = [cell for cell in summed_cells(record) if daily_profit(cell) is not None]
+        return max(cells, key=daily_profit, default=None)
+
+    return kept_memo(record, "best_daily_cell", work)
 
 
 def best_daily_profit(record: dict) -> "float | None":
@@ -2095,9 +2118,13 @@ def refresh_pick(record: dict) -> dict:
     job's pick rule and minimum share of days traded, counted over every
     session of every dataset.
     """
+    return _pick_into(record, summed_cells(record))
+
+
+def _pick_into(record: dict, summed: "list[dict]") -> dict:
     spec = record["spec"]
     record["best"] = pick_best(
-        summed_cells(record), spec["axes"], PICK_METRIC,
+        summed, spec["axes"], PICK_METRIC,
         spec.get("rule", PICK_MAX), float(spec.get("min_traded_share") or 0.0),
     )
     return record
@@ -2147,10 +2174,162 @@ def _write(record: dict) -> None:
 
 
 def get_job(job_id: str) -> "dict | None":
+    """One job record, parsed afresh: what the write paths change and write
+    back, so never the shared copy `list_jobs` may keep."""
     try:
         return _upgrade(json.loads(_path(job_id).read_text()))
     except (OSError, json.JSONDecodeError):
         return None
+
+
+# --- parsed records kept between listings ----------------------------------
+# SimLab lists the store on every rerun -- several times on the Tuning tab,
+# again on ML summary -- and parsing it (~300 MB of JSON, 2026-12) costs over a
+# second a time. With `keep_parsed_records()`, which only the app calls, each
+# record is parsed once per version of its file. A write is temp file +
+# rename (`_replace`), so a new (inode, mtime, size) is a new version. Workers
+# and the sweep do not keep them: a sweep lives for hours and would hold the
+# whole parsed store (~650 MB) all that time.
+#
+# What is worked out of a kept record is kept beside it (`kept_memo`): its
+# summed grid, its bests, its cells by combination, ML summary's matches of
+# each stored base, and its views without some days (`without_days`, the
+# Tuning tab's special- and breach-day switches), which get the same
+# treatment. A memo holds (depends, value); a view is held under its own key. All of it goes when the file changes; views
+# beyond the last `_KEPT_VIEWS` go too, each a copy of its job's cells.
+#
+# A kept record, and everything kept beside it, is shared by every reader until
+# its file changes: never change one in place -- build a new dict, as
+# `without_days` does -- and write through `get_job`, which parses afresh.
+
+_keep_parsed = False
+_parsed: "dict[Path, tuple[tuple, dict]]" = {}  # path -> (file version, record)
+# id -> (record or view, {what was worked out of it}, its file, id of the
+# kept object it is a view of or None, its key in that one's memo)
+_kept: "dict[int, tuple[dict, dict, Path, int | None, object]]" = {}
+_views: "list[int]" = []  # kept views, least recently read first
+_KEPT_VIEWS = 6
+_parsed_lock = threading.RLock()
+_MISSING = object()
+
+
+def keep_parsed_records(keep: bool = True) -> None:
+    """Keep listed records between `list_jobs` calls (`keep=False` drops them)."""
+    global _keep_parsed
+    with _parsed_lock:
+        _keep_parsed = keep
+        if not keep:
+            _parsed.clear()
+            _kept.clear()
+            _views.clear()
+
+
+def _file_version(path: Path) -> tuple:
+    stat = path.stat()
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+def store_version() -> tuple:
+    """Every job file's name and version: changes whenever a job does."""
+    if not TUNING_DIR.exists():
+        return ()
+    out = []
+    for path in sorted(TUNING_DIR.glob("*.json")):
+        try:
+            out.append((path.name, *_file_version(path)))
+        except OSError:
+            continue
+    return tuple(out)
+
+
+def _kept_entry(record: dict) -> "tuple | None":
+    entry = _kept.get(id(record))
+    return entry if entry is not None and entry[0] is record else None
+
+
+def _forget(ids) -> None:
+    """Forget kept objects and every view read off them (lock held)."""
+    stack = list(ids)
+    while stack:
+        gone = stack.pop()
+        entry = _kept.pop(gone, None)
+        if entry is None:
+            continue
+        if gone in _views:
+            _views.remove(gone)
+        parent = _kept.get(entry[3]) if entry[3] is not None else None
+        if parent is not None:
+            parent[1].pop(entry[4], None)
+        stack += [k for k, e in _kept.items() if e[3] == gone]
+
+
+def _drop_path(path: Path) -> None:
+    """Forget the record kept for `path` and all kept beside it (lock held)."""
+    _parsed.pop(path, None)
+    _forget([k for k, e in _kept.items() if e[2] == path])
+
+
+def kept_memo(record: dict, name, compute: "Callable[[], object]", depends=None):
+    """`compute()`, worked out once per version of a kept record's file (or
+    once per kept view) and kept beside it; done afresh for any other record,
+    a derived job say. `depends` is whatever else the value is worked out of
+    (a version of another file): a new one works it out again, in its place.
+    The value is shared: read it, never change it."""
+    with _parsed_lock:
+        entry = _kept_entry(record)
+        memo = None if entry is None else entry[1]
+        found = None if memo is None else memo.get(name)
+    if found is not None and found[0] == depends:
+        return found[1]
+    value = compute()
+    if memo is not None:
+        with _parsed_lock:
+            memo[name] = (depends, value)
+    return value
+
+
+def _kept_view(record: dict, key: tuple, build: "Callable[[], dict]") -> dict:
+    """A view of `record` (`without_days`), kept beside it when it is kept:
+    `build()` makes it, with its summed grid worked out, once."""
+    with _parsed_lock:
+        parent = _kept_entry(record)
+        view = None if parent is None else parent[1].get(key)
+        if view is not None:
+            _views.remove(id(view))
+            _views.append(id(view))
+            return view
+    view = build()
+    if parent is not None:
+        with _parsed_lock:
+            if _kept_entry(record) is parent:  # its file did not change meanwhile
+                _kept[id(view)] = (view, {"summed_cells": (None, view.pop("_summed"))},
+                                   parent[2], id(record), key)
+                parent[1][key] = view
+                _views.append(id(view))
+                while len(_views) > _KEPT_VIEWS:
+                    _forget([_views[0]])
+                return view
+    view.pop("_summed", None)
+    return view
+
+
+def _listed(path: Path) -> dict:
+    """The record at `path` as `list_jobs` gives it: upgraded, a dead worker's
+    job marked failed -- from the kept parse while its file is unchanged."""
+    if not _keep_parsed:
+        return _upgrade(_reap(json.loads(path.read_text())))
+    version = _file_version(path)  # before reading: a newer file reads again
+    with _parsed_lock:
+        hit = _parsed.get(path)
+    if hit is not None and hit[0] == version:
+        return _reap(hit[1])  # a worker can die without writing a word
+    record = _upgrade(_reap(json.loads(path.read_text())))
+    with _parsed_lock:
+        if _keep_parsed:
+            _drop_path(path)
+            _parsed[path] = (version, record)
+            _kept[id(record)] = (record, {}, path, None, None)
+    return record
 
 
 def list_jobs() -> "list[dict]":
@@ -2158,11 +2337,16 @@ def list_jobs() -> "list[dict]":
     if not TUNING_DIR.exists():
         return []
     jobs = []
-    for path in sorted(TUNING_DIR.glob("*.json"), reverse=True):
+    paths = sorted(TUNING_DIR.glob("*.json"), reverse=True)
+    for path in paths:
         try:
-            jobs.append(_upgrade(_reap(json.loads(path.read_text()))))
+            jobs.append(_listed(path))
         except (OSError, json.JSONDecodeError):
             continue
+    if _keep_parsed:
+        with _parsed_lock:
+            for gone in set(_parsed) - set(paths):
+                _drop_path(gone)  # deleted, merged aside, or another store
     return jobs
 
 

@@ -8221,6 +8221,9 @@ def build_ui() -> None:
     # ticks here, above the tabs: `on_change="rerun"` below makes the tabs lazy,
     # and a tick that only ran while Simulate is open would stall a batch the
     # moment anyone went to read a result. Experiments run whatever is on screen.
+    # Parse each tuning job once per version of its file, not on every rerun
+    # (`tuning.keep_parsed_records`): only this process, never a worker's.
+    sim_tuning.keep_parsed_records()
     _repair_incomplete_store()
     _tick_pipeline()
     _refresh_tab_keep()

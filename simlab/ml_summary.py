@@ -192,9 +192,19 @@ def _job_base(job: dict) -> "BaseSeries | None":
     return out if out.daily else None
 
 
-def _replays(job: dict):
+def _replays(job: dict) -> "list[tuple[object, dict]]":
     """(configuration, cell) for every scored cell of a job -- its base's on
-    each dataset and its grid's -- decoded once per combination."""
+    each dataset and its grid's -- decoded once per combination. Kept beside a
+    kept job (`tuning.kept_memo`) while the stored bases are unchanged: a
+    configuration decoded with a level left unset reads the pair's base."""
+    from agent_stonks import base_configs
+
+    return tuning.kept_memo(
+        job, "ml_replays", lambda: list(_decoded_replays(job)), depends=base_configs.version()
+    )
+
+
+def _decoded_replays(job: dict):
     spec = job["spec"]
     decoded: "dict[str, object]" = {}
     for name in tuning.dataset_names(spec):
@@ -216,6 +226,29 @@ def _trades_more_days(replayed, config) -> bool:
     session -- a replay of it on every session `config` trades."""
     return set(replayed.skip_events) < set(config.skip_events) and (
         replace(replayed, skip_events=config.skip_events) == config
+    )
+
+
+def _base_matches(job: dict, config) -> "list[tuple[dict, frozenset | None]]":
+    """(cell, kinds of special session `config` sits out and the replay
+    traded) for every replay of `config` in `job`: None for the replay of
+    `config` itself, else the kinds of one that sits out fewer
+    (`_trades_more_days`). The comparisons build a configuration a replay,
+    seconds over the store, so they are kept beside a kept job while it and
+    the stored bases are unchanged."""
+    from agent_stonks import base_configs
+
+    def work():
+        out = []
+        for replayed, cell in _replays(job):
+            if replayed == config:
+                out.append((cell, None))
+            elif _trades_more_days(replayed, config):
+                out.append((cell, frozenset(config.skip_events) - frozenset(replayed.skip_events)))
+        return out
+
+    return tuning.kept_memo(
+        job, ("ml_base_matches", repr(config)), work, depends=base_configs.version()
     )
 
 
@@ -242,14 +275,11 @@ def _stored_base(jobs: "list[dict]", config, set_at: str) -> "BaseSeries | None"
     for job in sorted(jobs, key=lambda j: str(j.get("created_at") or "")):
         matched = False
         kinds = None
-        for replayed, cell in _replays(job):
+        for cell, extra in _base_matches(job, config):
             left_out = None
-            if replayed != config:
-                if not _trades_more_days(replayed, config):
-                    continue
+            if extra is not None:
                 if kinds is None:
                     kinds = _special_kinds(job)
-                extra = set(config.skip_events) - set(replayed.skip_events)
                 left_out = {
                     day: tuple(k for k in event_days.CATEGORIES if k in extra & found)
                     for day, found in kinds.items() if extra & found

@@ -512,6 +512,26 @@ class TestLeftOutDays:
         assert s.daily[self.CPI_DAY] == -200.0 and s.left_out == {self.CPI_DAY: ("cpi",)}
         assert self.CPI_DAY not in s.sat_out
 
+    def test_kept_jobs_read_alike_and_a_new_base_file_compares_again(self, monkeypatch):
+        """With SimLab's kept records (`tuning.keep_parsed_records`) a pair's
+        replays are matched once per version of the job and of the stored
+        bases' file, and read as a fresh job's are."""
+        from agent_stonks import base_configs
+
+        tu._write(job("a", WEEK2))
+        fresh = self.series(tu.list_jobs())
+        tu.keep_parsed_records()
+        compared = []
+        real = ms._trades_more_days
+        monkeypatch.setattr(ms, "_trades_more_days",
+                            lambda *a: compared.append(1) or real(*a))
+        assert self.series(tu.list_jobs()) == fresh
+        once = len(compared)
+        assert once > 0
+        assert self.series(tu.list_jobs()) == fresh and len(compared) == once
+        base_configs.BASE_PATH.write_text('{"version": 1, "pairs": {}}')
+        assert self.series(tu.list_jobs()) == fresh and len(compared) == 2 * once
+
     def test_a_replay_sitting_out_more_than_the_base_is_not_its(self):
         """It has no answer for days the base trades."""
         s = self.series([job("a", WEEK2, skip=("cpi", "nfp"))])

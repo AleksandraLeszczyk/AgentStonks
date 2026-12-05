@@ -2441,6 +2441,122 @@ def tuning_dir(tmp_path, monkeypatch):
     return tmp_path / "tuning"
 
 
+class TestKeptRecords:
+    """SimLab's page keeps each parsed job, and what is worked out of it,
+    until the job's file changes (`keep_parsed_records`); nothing else does."""
+
+    @pytest.fixture(autouse=True)
+    def kept(self, tuning_dir):
+        tu.keep_parsed_records()
+        yield
+        tu.keep_parsed_records(False)
+
+    def write(self, profit=900.0, job_id="j") -> dict:
+        record = job_record({
+            "w1": [scored({"buy_k": 0.3}, profit), scored({"buy_k": 0.5}, 400.0)],
+        })
+        record["job_id"] = job_id
+        tu._write(tu.refresh_pick(record))
+        return record
+
+    def listed(self, job_id="j") -> dict:
+        return next(j for j in tu.list_jobs() if j["job_id"] == job_id)
+
+    def test_an_unchanged_file_is_parsed_once(self):
+        self.write()
+        assert self.listed() is self.listed()
+
+    def test_a_written_file_is_read_again(self):
+        self.write()
+        first = self.listed()
+        self.write(profit=-1234.5)
+        again = self.listed()
+        assert again is not first
+        assert tu.summed_cells(again)[0]["profit"] == -1234.5
+
+    def test_what_is_worked_out_goes_with_the_file(self):
+        self.write()
+        job = self.listed()
+        summed, best = tu.summed_cells(job), tu.bests(job)
+        assert tu.summed_cells(job) is summed and tu.bests(job) is best
+        assert tu.best_daily_cell(job) is tu.best_daily_cell(job)
+        self.write(profit=-1234.5)
+        job = self.listed()
+        assert tu.summed_cells(job) is not summed
+        assert tu.best_daily_cell(job)["overrides"] == {"buy_k": 0.5}
+
+    def test_a_record_not_kept_is_worked_out_afresh(self):
+        """`get_job` parses afresh for the write paths, and a derived job or a
+        record built in memory has no file to version."""
+        self.write()
+        listed, fresh = self.listed(), tu.get_job("j")
+        assert fresh is not listed and fresh == listed
+        assert tu.summed_cells(fresh) is not tu.summed_cells(fresh)
+        loose = job_record({"w1": [scored({"buy_k": 0.3}, 1.0)]})
+        assert tu.summed_cells(loose) is not tu.summed_cells(loose)
+
+    def test_a_memo_depending_on_another_file_is_redone_when_it_changes(self):
+        self.write()
+        job, made = self.listed(), []
+
+        def work():
+            made.append(1)
+            return len(made)
+
+        assert tu.kept_memo(job, "x", work, depends=1) == 1
+        assert tu.kept_memo(job, "x", work, depends=1) == 1
+        assert tu.kept_memo(job, "x", work, depends=2) == 2
+
+    def test_a_view_without_days_is_kept_beside_its_record(self):
+        self.write()
+        job = self.listed()
+        view = tu.without_days(job, {"2026-06-15"}, ["earnings"])
+        assert tu.without_days(job, {"2026-06-15"}, ["earnings"]) is view
+        assert "earnings" in view["spec"]["base"]["skip_events"]
+        assert view["excluded_days"] == ["2026-06-15"]
+        assert tu.summed_cells(view) is tu.summed_cells(view)
+        # Its pick is read as it is built, as a fresh view's would be.
+        assert view["best"] == tu.refresh_pick(dict(view))["best"]
+        nested = tu.without_days(view, {"2026-06-16"}, drop=True)
+        assert tu.without_days(view, {"2026-06-16"}, drop=True) is nested
+
+        self.write(profit=-1234.5)
+        job = self.listed()
+        assert tu.without_days(job, {"2026-06-15"}, ["earnings"]) is not view
+        # The old views went with the old record.
+        assert tu.summed_cells(nested) is not tu.summed_cells(nested)
+
+    def test_only_the_last_views_are_kept(self, monkeypatch):
+        monkeypatch.setattr(tu, "_KEPT_VIEWS", 2)
+        self.write()
+        job = self.listed()
+        views = [tu.without_days(job, {f"2026-06-1{i}"}, ["cpi"]) for i in range(3)]
+        assert tu.without_days(job, {"2026-06-12"}, ["cpi"]) is views[2]
+        assert tu.without_days(job, {"2026-06-10"}, ["cpi"]) is not views[0]
+
+    def test_a_dead_worker_is_noticed_without_a_write(self, monkeypatch):
+        record = self.write()
+        record.update(status=tu.RUNNING, pid=os.getpid())
+        tu._write(record)
+        assert self.listed()["status"] == tu.RUNNING
+        monkeypatch.setattr(tu, "_pid_alive", lambda pid: False)
+        job = self.listed()
+        assert job["status"] == tu.FAILED and "died" in job["error"]
+
+    def test_a_deleted_job_is_forgotten(self):
+        self.write()
+        self.write(job_id="k")
+        assert {j["job_id"] for j in tu.list_jobs()} == {"j", "k"}
+        tu.delete_job("k")
+        assert [j["job_id"] for j in tu.list_jobs()] == ["j"]
+        assert [p.stem for p in tu._parsed] == ["j"]
+
+    def test_workers_and_sweeps_parse_afresh(self):
+        tu.keep_parsed_records(False)
+        self.write()
+        assert self.listed() is not self.listed()
+
+
 class TestStore:
     def test_a_job_whose_worker_is_gone_is_failed_not_stuck(self, tuning_dir):
         record = tu.submit(spec(), launch=False)

@@ -100,6 +100,16 @@ def load() -> dict:
     return pairs
 
 
+def version() -> "tuple | None":
+    """The stored bases' file as (path, mtime, size), None while there is none:
+    a new one whenever a base is set or cleared, here or in the other app."""
+    try:
+        status = BASE_PATH.stat()
+    except OSError:
+        return None
+    return (str(BASE_PATH), status.st_mtime_ns, status.st_size)
+
+
 def entry(model_key: str, ticker: str) -> "dict | None":
     """The pair's stored base -- its config, when it was set and from what -- or None."""
     return load().get(pair_key(model_key, ticker))

@@ -158,6 +158,10 @@ def _tuning_jobs_in_tmp(monkeypatch, tmp_path):
 
     monkeypatch.setattr(tuning, "TUNING_DIR", tmp_path / "tuning")
     monkeypatch.setattr(orchestra, "_profits_cache", None)
+    yield
+    # Only SimLab's page keeps parsed records (`build_ui` turns it on): a test
+    # that drew it must not leave them kept for the next.
+    tuning.keep_parsed_records(False)
 
 
 @pytest.fixture(autouse=True)
