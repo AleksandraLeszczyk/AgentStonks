@@ -329,9 +329,13 @@ def test_both_apps_render_the_same_panel():
 
     assert callable(model_catalogue_ui.model_catalogue_panel)
     root = Path(__file__).resolve().parents[1]
-    for app in ("agent_stonks/ui.py", "simlab/app.py"):
+    # The live app calls it; SimLab hands it to `_draw_tab`, which calls it
+    # only while its tab is open.
+    for app, use in (("agent_stonks/ui.py", "model_catalogue_panel()"),
+                     ("simlab/app.py", "_draw_tab(TAB_MODELS, tab_models, model_catalogue_panel)")):
         source = (root / app).read_text()
-        assert "model_catalogue_panel()" in source, app
+        assert "model_catalogue_ui import model_catalogue_panel" in source, app
+        assert use in source, app
 
 
 def test_building_the_catalogue_does_not_import_torch_or_lightgbm():

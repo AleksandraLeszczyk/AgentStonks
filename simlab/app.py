@@ -14,7 +14,7 @@ import statistics
 import textwrap
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, time, timedelta, timezone
 from html import escape
 from itertools import combinations
@@ -533,14 +533,22 @@ def render_datasets_tab() -> None:
         "earlier days download empty. Use `live` or `sip` (Alpaca) for an older window. "
         "yfinance bars also carry no per-bar VWAP."
     )
-    with st.form("dataset_form"):
-        name = st.text_input("Dataset name", placeholder="e.g. nvda-earnings-week")
-        symbols_raw = st.text_input("Symbols (comma-separated)", placeholder="NVDA, AAPL")
+    # Not an st.form: a form sends nothing until it is submitted, so a half-
+    # filled one would come back empty after a look at another tab (hidden
+    # tabs are not drawn, `_draw_tab`). Its keyed fields are kept instead, and
+    # a rerun of this tab is cheap.
+    with st.container(border=True):
+        name = st.text_input(
+            "Dataset name", placeholder="e.g. nvda-earnings-week", key="ds_form_name")
+        symbols_raw = st.text_input(
+            "Symbols (comma-separated)", placeholder="NVDA, AAPL", key="ds_form_symbols")
         col_start, col_end, col_feed = st.columns(3)
-        start = col_start.date_input("Start", value=date.today() - timedelta(days=7))
+        start = col_start.date_input(
+            "Start", value=date.today() - timedelta(days=7), key="ds_form_start")
         end = col_end.date_input(
             "End",
             value=sim_data.last_final_day(datetime.now(timezone.utc), sim_data.session_final_at),
+            key="ds_form_end",
             help=(
                 "Today can be included from 16:30 ET, once its regular session has settled. "
                 "Its after-hours minutes (to 20:00 ET) are downloaded automatically after "
@@ -554,6 +562,7 @@ def render_datasets_tab() -> None:
         feed = col_feed.selectbox(
             "Feed",
             list(sim_data.FEEDS),
+            key="ds_form_feed",
             help=(
                 "Alpaca credentials come from `ALPACA_API_KEY` / `ALPACA_SECRET` in the "
                 f"environment ({'set' if api_key and api_secret else '**not set**'}). They are "
@@ -561,7 +570,10 @@ def render_datasets_tab() -> None:
                 "and fetch news only — without them the dataset has no news."
             ),
         )
-        submitted = st.form_submit_button("Download dataset", icon=":material/download:", type="primary")
+        submitted = st.button(
+            "Download dataset", icon=":material/download:", type="primary",
+            key="ds_form_download",
+        )
 
     if submitted:
         symbols = [s.strip().upper() for s in symbols_raw.split(",") if s.strip()]
@@ -2812,15 +2824,17 @@ def render_simulate_tab() -> None:
 
     with st.expander("Simulation settings"):
         col_cash, col_max = st.columns(2)
-        starting_cash = col_cash.number_input("Starting cash", value=100_000.0, step=10_000.0)
+        starting_cash = col_cash.number_input(
+            "Starting cash", value=100_000.0, step=10_000.0, key="sim_starting_cash")
         max_cycles = col_max.number_input(
             "Max LLM cycles per day", value=40, min_value=1, max_value=200,
+            key="sim_max_cycles",
             help="There is no cycle timer: as live, the agent runs again only when an "
                  "alert, a tactic, news or its own check-in (wake_in_minutes) wakes it. "
                  "This caps how many such wakes one simulated day may spend on the LLM.",
         )
         run_judge = st.checkbox(
-            "Judge the run with an LLM after the simulation", value=True,
+            "Judge the run with an LLM after the simulation", value=True, key="sim_run_judge",
             help="Grades every entry on the information available at entry time, plus an "
                  "overall strategy-adherence review.",
         )
@@ -2835,20 +2849,25 @@ def render_simulate_tab() -> None:
         # Judging with the agent's own model is per-combination; a single
         # explicit judge is shared by every experiment in the grid.
         judge_override = run_judge and bool(llm_personalities) and st.checkbox(
-            "Judge with a different LLM than the agent", value=False,
+            "Judge with a different LLM than the agent", value=False, key="sim_judge_override",
             help="By default each agent's own provider/model grades its run. Pick a "
                  "separate judge to avoid an agent marking its own homework.",
         )
         judge_provider = judge_model = judge_api_key = None
         if judge_override:
             col_jprov, col_jmodel, col_jkey = st.columns(3)
-            judge_provider = col_jprov.selectbox("Judge provider", list(PROVIDERS))
+            judge_provider = col_jprov.selectbox(
+                "Judge provider", list(PROVIDERS), key="sim_judge_provider")
+            # Per provider, as before they had keys: another provider's
+            # models and key open on its own defaults.
             judge_model = col_jmodel.selectbox(
                 "Judge model",
                 models_for(judge_provider, default=DEFAULT_AGENT_MODELS[judge_provider]),
+                key=f"sim_judge_model_{judge_provider}",
             )
             judge_api_key = col_jkey.text_input(
-                "Judge API key", value=_env_key(judge_provider), type="password"
+                "Judge API key", value=_env_key(judge_provider), type="password",
+                key=f"sim_judge_key_{judge_provider}",
             )
 
     # One combination per (agent, model, dataset) for the LLM agents; a rule
@@ -3309,12 +3328,13 @@ def _confirm_delete_all_runs(total: int) -> None:
     with st.container(horizontal=True):
         if st.button("Delete them", type="primary", icon=":material/delete_forever:"):
             removed = sim_results.delete_all_runs()
-            for key in ["last_run_id"] + [
+            # Summary's filters are on a hidden tab, remembered for its
+            # reopening (`_draw_tab`): forget them there too.
+            _forget_kept(["last_run_id"] + [
                 f"{prefix}_filter_{dimension}"
                 for prefix in ("results", "summary")
                 for dimension, *_ in _RUN_FILTERS
-            ]:
-                st.session_state.pop(key, None)
+            ])
             st.toast(f"Deleted {removed} run{'' if removed == 1 else 's'}",
                      icon=":material/delete_sweep:")
             st.rerun()
@@ -3411,6 +3431,9 @@ def render_results_tab() -> None:
         index=ids.index(default_id) if default_id in ids else 0,
         format_func=lambda rid: labels[rid],
     )
+    # The tab is not drawn while hidden (`_draw_tab`), and an unkeyed picker
+    # cannot be put back: the plain key it seeds from carries the choice.
+    st.session_state["last_run_id"] = selected
     record = next(r for r in runs if r["run_id"] == selected)
     _render_run(record)
     with st.container(horizontal=True):
@@ -4231,9 +4254,15 @@ def _render_tuning_jobs() -> None:
     # Refreshes itself while a job or a sweep runs, like the experiment
     # pipeline, and renders statically once nothing is running. A sweep counts
     # on its own: between two of its jobs nothing else is running.
-    auto_refresh = any(
-        j["status"] == sim_tuning.RUNNING for j in sim_tuning.list_jobs()
-    ) or sim_tuning.sweep_active(sim_tuning.get_sweep())
+    running = sorted(
+        j["job_id"] for j in sim_tuning.list_jobs() if j["status"] == sim_tuning.RUNNING
+    )
+    auto_refresh = bool(running) or sim_tuning.sweep_active(sim_tuning.get_sweep())
+    # A full run draws the results below from the store as it is now, so only
+    # the card's own reruns need to spot a job that finished. The tab is not
+    # drawn while hidden (`_draw_tab`): ids left from when it was last open
+    # would read as a finish and draw the whole tab twice on reopening.
+    st.session_state["tune_running_ids"] = running
     st.fragment(run_every=3.0 if auto_refresh else None)(
         lambda: _render_tuning_jobs_body(auto_refresh)
     )()
@@ -8024,6 +8053,163 @@ def _repair_incomplete_store() -> None:
         _repair_lock.release()
 
 
+# --- Hidden tabs are not drawn ---------------------------------------------
+# `st.tabs(on_change="rerun")` only says which tab is open: a `with tab:` body
+# still runs on every rerun unless it is gated on `tab.open`, so ungated every
+# click paid for all ten tabs (Tuning and ML summary alone parse the whole
+# tuning store, seconds each). Gated, a hidden tab costs nothing -- but
+# Streamlit drops the state of every widget a run does not draw, and a form,
+# filter or picker would reopen at its default each time. So each tab's keyed
+# widgets are remembered as they were when it was last on screen and written
+# back before it draws again, which is what an always-drawn tab kept by
+# itself. Only what was on screen is remembered: a widget the tab itself had
+# stopped drawing (a choice inside it hid the widget, or its key carries a
+# model or base digest that changed) is seeded afresh as before. An unkeyed
+# widget cannot be put back (its id is made from its arguments): give it a key,
+# or seed it from a plain session key as the Results and Tuning pickers do.
+#
+# Which keys a tab drew, and which can be written back, come from Streamlit's
+# internals (1.59). If they move, nothing is remembered and a tab reopens
+# fresh: never an error.
+
+_TAB_KEEP_KEY = "_simlab_tab_keep"     # {tab label: {widget key: value}}
+_TAB_DRAWN_KEY = "_simlab_tabs_drawn"  # tab labels drawn on this full run
+
+# Widget values Session State takes back. Buttons, file and chat inputs refuse
+# a write (trigger / upload / chat value types); a data_editor's edits and a
+# chart or dataframe selection read as mappings and are refused too.
+_KEPT_VALUE_TYPES = frozenset({
+    "bool_value", "int_value", "double_value", "string_value",
+    "string_array_value", "double_array_value", "int_array_value",
+})
+
+
+def _widget_keys_drawn() -> "frozenset | None":
+    """The keys of the keyed widgets drawn so far this run, None if unknown."""
+    try:
+        from streamlit.runtime.scriptrunner_utils.script_run_context import (
+            get_script_run_ctx,
+        )
+
+        return frozenset(
+            get_script_run_ctx(suppress_warning=True).shared.widget_user_keys_this_run.snapshot()
+        )
+    except Exception:
+        return None
+
+
+def _kept_values(keys) -> dict:
+    """The values of `keys` (widgets drawn this run) that can be written back."""
+    try:
+        from streamlit.runtime.state.session_state_proxy import get_session_state
+
+        state = get_session_state()._state
+        mapper, metadata = state._key_id_mapper, state._new_widget_state.widget_metadata
+    except Exception:
+        return {}
+    out = {}
+    for key in keys:
+        try:
+            meta = metadata.get(mapper.get_id_from_key(key))
+            value = st.session_state[key]
+        except Exception:
+            continue
+        if meta is None or meta.value_type not in _KEPT_VALUE_TYPES:
+            continue
+        if isinstance(value, Mapping):
+            continue
+        out[key] = list(value) if isinstance(value, list) else value
+    return out
+
+
+def _refresh_tab_keep() -> None:
+    """Top of a full run: bring every remembered value up to date.
+
+    A remembered key still in Session State holds its latest value, an edit
+    made just before switching tabs included. One that is gone was dropped by
+    Streamlit, because its tab was hidden on the last run -- what remembering
+    is for -- or, if its tab was drawn, by the app itself (a reset): that one
+    is forgotten, or the reset would be undone on the next switch.
+    """
+    drawn_last = set(st.session_state.get(_TAB_DRAWN_KEY) or ())
+    st.session_state[_TAB_DRAWN_KEY] = []
+    for label, values in (st.session_state.get(_TAB_KEEP_KEY) or {}).items():
+        for key in list(values):
+            if key in st.session_state:
+                value = st.session_state[key]
+                values[key] = list(value) if isinstance(value, list) else value
+            elif label in drawn_last:
+                del values[key]
+
+
+def _forget_kept(keys) -> None:
+    """Pop `keys` from Session State and from every tab's remembered values:
+    how code resets a widget that may sit on a hidden tab."""
+    keys = set(keys)
+    for key in keys:
+        st.session_state.pop(key, None)
+    for values in (st.session_state.get(_TAB_KEEP_KEY) or {}).values():
+        for key in keys & set(values):
+            del values[key]
+
+
+def _draw_tab(label: str, tab, render: Callable[[], None]) -> None:
+    """Run `render` in `tab` only while the tab is open, its keyed widgets
+    holding what they held when it was last on screen."""
+    with tab:
+        if tab.open is False:
+            return
+        st.session_state.setdefault(_TAB_DRAWN_KEY, []).append(label)
+        keep = st.session_state.setdefault(_TAB_KEEP_KEY, {})
+        restored = []
+        for key, value in keep.get(label, {}).items():
+            if key in st.session_state:
+                continue  # set since (a jump from another tab): that wins
+            try:
+                st.session_state[key] = list(value) if isinstance(value, list) else value
+                restored.append(key)
+            except Exception:
+                pass
+        if restored:
+            try:
+                # Streamlit logs, once a process and with a stack trace, that a
+                # widget with a default also got a Session State value: here
+                # that is the point, not a mistake.
+                from streamlit.elements.lib import policies
+
+                policies._shown_default_value_warning = True
+            except Exception:
+                pass
+        before = _widget_keys_drawn()
+        try:
+            render()
+        except Exception:
+            if not restored:
+                raise
+            # A value put back may no longer fit its widget (a slider whose
+            # range moved since): reopen the tab fresh rather than fail.
+            for key in restored:
+                st.session_state.pop(key, None)
+            keep.pop(label, None)
+            st.rerun()
+        except BaseException:
+            # st.rerun / st.stop from the tab, or a click cut the run short:
+            # add what was drawn so far, the rest is still in Session State.
+            after = _widget_keys_drawn()
+            if before is not None and after is not None:
+                keep.setdefault(label, {}).update(_kept_values(after - before))
+            raise
+        after = _widget_keys_drawn()
+        if before is None or after is None:
+            keep.pop(label, None)  # what the tab drew is unknown: remember nothing
+            return
+        drawn = after - before
+        keep[label] = _kept_values(drawn)
+        for key in restored:
+            if key not in drawn:  # no longer on the tab: as if never drawn
+                st.session_state.pop(key, None)
+
+
 def build_ui() -> None:
     st.set_page_config(page_title="AgentStonks SimLab", page_icon="🧪", layout="wide")
     st.title("SimLab — strategy testing")
@@ -8037,6 +8223,7 @@ def build_ui() -> None:
     # moment anyone went to read a result. Experiments run whatever is on screen.
     _repair_incomplete_store()
     _tick_pipeline()
+    _refresh_tab_keep()
     (
         tab_agents, tab_models, tab_tuning, tab_drift, tab_ml_summary, tab_analyses,
         tab_datasets, tab_sim, tab_results, tab_summary,
@@ -8046,31 +8233,19 @@ def build_ui() -> None:
         # readable and *writable* through `st.session_state[TAB_STATE_KEY]`,
         # which is how a Summary card opens its run in Results
         # (`_open_run_in_results`) -- without it the write is accepted and the
-        # frontend ignores it. And tab bodies stop running when they are not
-        # open, so opening SimLab no longer scores every drift model and parses
-        # every stored run before drawing the first tab.
+        # frontend ignores it. And each tab's `.open` says whether it is shown,
+        # which `_draw_tab` reads to skip the hidden ones: a `with tab:` body
+        # runs whatever is open, so the gate is what keeps SimLab from scoring
+        # every drift model and parsing every stored run on each click.
         on_change="rerun",
     )
-    with tab_agents:
-        render_agents_tab()
-    with tab_models:
-        model_catalogue_panel()
-    with tab_tuning:
-        render_tuning_tab()
-    with tab_drift:
-        render_drift_tab()
-    with tab_ml_summary:
-        render_ml_summary_tab()
-    with tab_analyses:
-        # Drawn only while open: a `with` body runs whichever tab is shown,
-        # and a chosen analysis is a page of figures and tables.
-        if tab_analyses.open is not False:
-            render_analyses_tab()
-    with tab_datasets:
-        render_datasets_tab()
-    with tab_sim:
-        render_simulate_tab()
-    with tab_results:
-        render_results_tab()
-    with tab_summary:
-        render_summary_tab()
+    _draw_tab(TAB_AGENTS, tab_agents, render_agents_tab)
+    _draw_tab(TAB_MODELS, tab_models, model_catalogue_panel)
+    _draw_tab(TAB_TUNING, tab_tuning, render_tuning_tab)
+    _draw_tab(TAB_DRIFT, tab_drift, render_drift_tab)
+    _draw_tab(TAB_ML_SUMMARY, tab_ml_summary, render_ml_summary_tab)
+    _draw_tab(TAB_ANALYSES, tab_analyses, render_analyses_tab)
+    _draw_tab(TAB_DATASETS, tab_datasets, render_datasets_tab)
+    _draw_tab(TAB_SIMULATE, tab_sim, render_simulate_tab)
+    _draw_tab(TAB_RESULTS, tab_results, render_results_tab)
+    _draw_tab(TAB_SUMMARY, tab_summary, render_summary_tab)
