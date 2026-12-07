@@ -247,6 +247,10 @@ def dayrange_config(**kwargs) -> AppleTraderConfig:
     knows nothing of SPY, and both would otherwise read it on every bar.
     `TestSpyBreaker` and `TestSpyDrop` are where they are switched on.
 
+    `no_buy_down_negative_gamma` is pinned off: the notebook knows nothing of
+    options, and the rule (on by default since 2026-12-07) would otherwise read
+    net gamma before every buy. `TestDownNegativeGamma` is where it is switched on.
+
     The model is HighLow (TimeToChange3, which these tests were written on, was
     removed 2026-10-25), with the stop pinned to the shared default -- half the
     predicted gain -- rather than HighLow AAPL's tuned 1.0, which `STOP_PRICE`
@@ -255,6 +259,7 @@ def dayrange_config(**kwargs) -> AppleTraderConfig:
     kwargs.setdefault("skip_events", ())
     kwargs.setdefault("no_buy_spy_fall_k", 0.0)
     kwargs.setdefault("sell_on_spy_drop_k", 0.0)
+    kwargs.setdefault("no_buy_down_negative_gamma", False)
     kwargs.setdefault("limit_entry", False)
     kwargs.setdefault("momentum_confirmation_bars", 0)
     kwargs.setdefault("take_after_minutes", 0)
@@ -5980,12 +5985,12 @@ class TestDownNegativeGamma:
             if "net gamma is negative" in (e.get("text") or "")
         ]
 
-    def test_off_by_default_and_signed_only_while_on(self):
+    def test_on_by_default_and_signed_only_while_on(self):
         config = AppleTraderConfig()
-        assert config.no_buy_down_negative_gamma is False
-        assert "nobuy" not in config_signature(config)
-        on = config_signature(replace(config, no_buy_down_negative_gamma=True))
+        assert config.no_buy_down_negative_gamma is True
+        on = config_signature(config)
         assert ",nobuy=day<0&gamma<0" in on and on.index(",nobuy=") > on.index(",size=")
+        assert "nobuy" not in config_signature(replace(config, no_buy_down_negative_gamma=False))
 
     def test_a_down_day_with_negative_gamma_buys_nothing(self, state, market_open, monkeypatch):
         trader, tracker, tape = self._setup(
@@ -6109,13 +6114,13 @@ class TestDownNegativeGammaForm:
         return [c for c in app.checkbox if c.label == at.DOWN_GAMMA_LABEL]
 
     @pytest.mark.parametrize("model_key", ["highlow", apple_models.GOODMOMENTS_KEY])
-    def test_off_and_ticked_it_is_on(self, app, model_key):
+    def test_ticked_by_default_and_unticked_it_is_off(self, app, model_key):
         app.selectbox(key="t_model_AAPL").select(model_key).run()
         [box] = self._box(app)
-        assert box.value is False and app.session_state["out"].no_buy_down_negative_gamma is False
-        box.check().run()
+        assert box.value is True and app.session_state["out"].no_buy_down_negative_gamma is True
+        box.uncheck().run()
         assert not app.exception, app.exception
-        assert app.session_state["out"].no_buy_down_negative_gamma is True
+        assert app.session_state["out"].no_buy_down_negative_gamma is False
 
     def test_fast_and_furious_has_no_box(self, app):
         app.selectbox(key="t_model_AAPL").select(apple_models.FASTFURIOUS_KEY).run()

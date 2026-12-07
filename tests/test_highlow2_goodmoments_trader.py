@@ -141,6 +141,7 @@ def hybrid_config(**kwargs) -> AppleTraderConfig:
     kwargs.setdefault("skip_events", ())
     kwargs.setdefault("no_buy_spy_fall_k", 0.0)
     kwargs.setdefault("sell_on_spy_drop_k", 0.0)
+    kwargs.setdefault("no_buy_down_negative_gamma", False)
     kwargs.setdefault("buy_k", 0.6)
     return AppleTraderConfig(model_key=KEY, ticker=TICKER, **kwargs)
 

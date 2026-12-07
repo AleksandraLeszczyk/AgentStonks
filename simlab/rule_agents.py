@@ -263,8 +263,8 @@ _APPLE_LEGACY = {
     # the signature.
     "skip_events": (),
     # And no buy was refused for a falling day with negative net gamma (before
-    # 2026-11-05). False is that rule, also today's default, kept here so it
-    # means the same if the default moves; it is left out of the signature.
+    # 2026-11-05). False is that rule; it is left out of the signature.
+    # Today's default is True (since 2026-12-07).
     "no_buy_down_negative_gamma": False,
     # And no SPY circuit breaker (before 2026-11-18). 0 is that rule; it is
     # left out of the signature. Today's default is 3 (since 2026-12-03).

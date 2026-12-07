@@ -491,9 +491,11 @@ APPLE_TRADER_TIME_LIMIT_MINUTES = 0
 # (day)" card below zero -- and net dealer gamma at that close is negative too,
 # where dealers sell into a fall rather than buy it. Both at once, the user's
 # choice; a net gamma not known (no options chain yet live, a SimLab day the
-# live app never kept one for) lets the buy through. Off by default, the rule
-# before it existed, which every SimLab record written before then replays as.
-APPLE_TRADER_NO_BUY_DOWN_NEGATIVE_GAMMA = False
+# live app never kept one for) lets the buy through. On by default since
+# 2026-12-07 (the user's request: "checked by default"); off, the rule before
+# it existed, is what every SimLab record written before 2026-11-05 replays as
+# (`simlab.rule_agents._APPLE_LEGACY`).
+APPLE_TRADER_NO_BUY_DOWN_NEGATIVE_GAMMA = True
 # The SPY circuit breaker: no new buys for the rest of the session once SPY is
 # down from its open by more than this many times its usual move at that
 # minute of the session (`market_fall`). Added 2026-11-18 as a per-bar "no buy
