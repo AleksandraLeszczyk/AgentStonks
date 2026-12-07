@@ -1533,3 +1533,30 @@ class TestStandAsideAndProtection:
         assert tuple(STAND_ASIDE_REASONS) == STAND_ASIDE_REASON_KEYS
         schema = _TOOL_SUBMIT_DECISION["function"]["parameters"]["properties"]["stand_aside"]
         assert schema["properties"]["reason"]["enum"] == list(STAND_ASIDE_REASON_KEYS)
+
+
+def test_intraday_read_splits_sessions_by_trading_day(monkeypatch):
+    # Since 2026-12-06 the SIP carries 21:00-04:00 ET. Today's and yesterday's
+    # sessions are 04:00-20:00 ET trading days (market_hours.trading_day_of),
+    # so neither the overnight nor its calendar date can join either one.
+    from agent_stonks import agent as agent_mod
+
+    seen = {}
+    monkeypatch.setattr(agent_mod.ta, "analyze_intraday", lambda bars, **kw: seen.update(kw) or {})
+    monkeypatch.setattr(agent_mod.historical, "fetch_market_beta", lambda symbol: None)
+    monkeypatch.setattr(agent_mod, "_fetch_prev_session_bars", lambda symbol, day: None)
+    app = AppState()
+    app.set_symbols(["AAPL"])
+    state = app.sym("AAPL")
+    stamps = [
+        "2026-12-07T20:00:00Z",  # Mon 15:00 ET
+        "2026-12-08T00:30:00Z",  # Mon 19:30 ET
+        "2026-12-08T02:30:00Z",  # Mon 21:30 ET, overnight
+        "2026-12-08T06:00:00Z",  # Tue 01:00 ET, overnight
+        "2026-12-08T09:00:00Z",  # Tue 04:00 ET
+        "2026-12-08T14:30:00Z",  # Tue 09:30 ET
+    ]
+    state.bars.extend({"t": t, "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 1.0} for t in stamps)
+    agent_mod._tool_analyze_intraday_momentum(state)
+    assert [b["t"] for b in seen["full_session_bars"]] == stamps[4:]
+    assert [b["t"] for b in seen["prev_session_bars"]] == stamps[:2]

@@ -2381,7 +2381,7 @@ class TestReplayInputs:
         from agent_stonks import gamma_history
 
         days = [str(TUNE_DAY), str(TEST_DAY)]
-        off = AppleTraderConfig(ticker=TICKER, skip_events=())
+        off = AppleTraderConfig(ticker=TICKER, skip_events=(), no_buy_down_negative_gamma=False)
         on = AppleTraderConfig(ticker=TICKER, skip_events=(), no_buy_down_negative_gamma=True)
         added = set(tu._replay_inputs(on, days, "yfinance")) - set(tu._replay_inputs(off, days, "yfinance"))
         assert added == {

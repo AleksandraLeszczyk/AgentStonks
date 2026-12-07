@@ -178,6 +178,24 @@ class TestCandleBuilder:
         ]
 
 
+class TestOvernightTrades:
+    # Since 2026-12-06 the exchanges trade 21:00-04:00 ET; the buffer keeps
+    # the 04:00-20:00 ET trading day only (market_hours.trading_day_of).
+    def test_an_overnight_trade_opens_no_candle(self):
+        _, state = _app()
+        assert _builder(state).add_trade(100.0, 10, "2026-12-08T02:30:05Z") is None  # Mon 21:30 ET
+        assert list(state.bars) == []
+
+    def test_it_moves_the_last_price_but_not_the_days_volume(self):
+        _, state = _app()
+        finnhub_stream.apply_trade(
+            state, _builder(state), {"p": 101.5, "s": 40, "t": "2026-12-08T02:30:05Z"}
+        )
+        assert state.last_price == 101.5
+        assert not state.day_volume
+        assert list(state.bars) == []
+
+
 class TestCloseIfElapsed:
     def _ts(self, iso: str) -> float:
         from agent_stonks import clock

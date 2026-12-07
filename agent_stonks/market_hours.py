@@ -8,7 +8,8 @@ sandbox, and it avoids shipping (and maintaining) a holiday calendar.
 """
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from . import clock
@@ -16,6 +17,58 @@ from . import clock
 MARKET_TZ = ZoneInfo("America/New_York")
 MARKET_OPEN = time(9, 30)
 MARKET_CLOSE = time(16, 0)
+
+# The trading day the app works in: from the pre-market at 04:00 ET to the end
+# of after-hours at 20:00 ET. Since 2026-12-06 the exchanges also trade
+# overnight, 21:00-04:00 ET (23/5), and the consolidated tape carries those
+# minutes: Alpaca's SIP bars have them from Sunday 21:00 ET on (IEX does not
+# trade overnight). The app leaves them out, for two reasons:
+#
+# - SimLab stores 04:00-20:00 ET a day and every model was trained on windows
+#   inside it, so a live buffer holding overnight bars reads a tape no replay
+#   ever sees;
+# - grouped by calendar date, an overnight bar joins the wrong day. Trades from
+#   21:00 to midnight belong to the next day's session, and Sunday night's make
+#   Sunday look like a session of its own.
+#
+# So the live buffer never takes a bar outside this window
+# (`bar_history.fetch_live_bars` and both live sockets), and readers that group
+# bars into sessions ask `trading_day_of` rather than a bar's calendar date.
+TRADING_DAY_START = time(4, 0)
+TRADING_DAY_END = time(20, 0)
+
+
+def _as_utc(ts: object) -> "datetime | None":
+    if isinstance(ts, datetime):
+        return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+    return clock.parse_iso(ts) if ts else None
+
+
+def trading_day_of(ts: object) -> "date | None":
+    """The ET date of the trading day a bar starting at `ts` belongs to, or None
+    when `ts` is overnight (20:00-04:00 ET) or not a timestamp.
+
+    `ts` is a datetime or an RFC-3339 string such as Alpaca's bar `t` (naive
+    means UTC, as everywhere in `clock`). Only the clock is checked, not the
+    weekday: no weekend bar falls inside the window.
+    """
+    utc = _as_utc(ts)
+    if utc is None:
+        return None
+    et = utc.astimezone(MARKET_TZ)
+    return et.date() if TRADING_DAY_START <= et.time() < TRADING_DAY_END else None
+
+
+def in_trading_day(ts: object) -> bool:
+    """Whether a bar starting at `ts` lies in a 04:00-20:00 ET trading day."""
+    return trading_day_of(ts) is not None
+
+
+def trading_day_bars(bars: "Iterable[dict]") -> "list[dict]":
+    """`bars` without the ones outside the trading day: overnight bars, and bars
+    with no usable `t`. For intraday bars only; a daily bar is stamped at
+    midnight ET and would be dropped."""
+    return [bar for bar in bars if in_trading_day(bar.get("t"))]
 
 
 def _as_market_time(now: "datetime | None") -> datetime:

@@ -1,12 +1,15 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from agent_stonks.market_hours import (
     MARKET_TZ,
+    in_trading_day,
     is_market_open,
     last_session_open,
     next_market_open,
     seconds_until_next_open,
     session_open,
+    trading_day_bars,
+    trading_day_of,
 )
 
 
@@ -120,3 +123,48 @@ class TestLastSessionOpen:
 
     def test_returned_in_utc(self):
         assert last_session_open(_et(2026, 7, 6, 11, 0)).tzinfo == timezone.utc
+
+
+# 2026-12-06, a Sunday, is the first night the exchanges traded 21:00-04:00 ET
+# (23/5); 2026-12-07 is the Monday after it (EST, UTC-5).
+class TestTradingDay:
+    def test_the_pre_market_open_starts_it(self):
+        assert trading_day_of(_et(2026, 12, 7, 4, 0)) == date(2026, 12, 7)
+
+    def test_the_minute_before_is_overnight(self):
+        assert trading_day_of(_et(2026, 12, 7, 3, 59)) is None
+
+    def test_the_last_after_hours_minute_is_in_it(self):
+        assert trading_day_of(_et(2026, 12, 7, 19, 59)) == date(2026, 12, 7)
+
+    def test_the_after_hours_close_ends_it(self):
+        assert trading_day_of(_et(2026, 12, 7, 20, 0)) is None
+
+    def test_sunday_night_is_no_trading_day(self):
+        # Sun 21:30 ET: on the SIP since 2026-12-06, and by calendar date a Sunday.
+        assert trading_day_of("2026-12-07T02:30:00Z") is None
+
+    def test_reads_alpaca_bar_stamps(self):
+        assert trading_day_of("2026-12-07T14:30:00Z") == date(2026, 12, 7)
+
+    def test_an_evening_bar_keeps_its_et_date_not_its_utc_one(self):
+        # Mon 19:30 ET is already Tuesday in UTC.
+        assert trading_day_of("2026-12-08T00:30:00Z") == date(2026, 12, 7)
+
+    def test_naive_means_utc(self):
+        assert trading_day_of(datetime(2026, 12, 7, 14, 30)) == date(2026, 12, 7)
+
+    def test_anything_else_is_no_trading_day(self):
+        assert trading_day_of("garbage") is None
+        assert trading_day_of(None) is None
+        assert not in_trading_day("")
+
+    def test_bars_outside_it_are_dropped(self):
+        bars = [
+            {"t": "2026-12-07T02:30:00Z"},  # Sun 21:30 ET
+            {"t": "2026-12-07T09:00:00Z"},  # Mon 04:00 ET
+            {"t": "2026-12-07T14:30:00Z"},  # Mon 09:30 ET
+            {"o": 1.0},  # no stamp
+            {"t": "2026-12-08T01:30:00Z"},  # Mon 20:30 ET
+        ]
+        assert trading_day_bars(bars) == [bars[1], bars[2]]

@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from .market_hours import MARKET_TZ
+from .market_hours import MARKET_TZ, trading_day_of
 
 # The windows offered in Chart Settings. "session" is deliberately the odd one
 # out: its per-minute shape would be a tracing of the very bars it is drawn
@@ -82,8 +82,15 @@ def _session_dates(bars: "list[dict]") -> "list[str]":
 
 
 def _bar_session_date(bar: dict) -> "str | None":
-    ts = _bar_time(bar)
-    return None if ts is None else ts.astimezone(MARKET_TZ).strftime("%Y-%m-%d")
+    """The 04:00-20:00 ET trading day `bar` belongs to, as YYYY-MM-DD, or None.
+
+    None for an overnight bar too (21:00-04:00 ET, on the tape since
+    2026-12-06): by calendar date Sunday night's bars would make Sunday a
+    session -- one of the week's five, and Monday's "yesterday" -- and every
+    evening's would join the day before the session it belongs to.
+    """
+    day = trading_day_of(_bar_time(bar))
+    return None if day is None else day.isoformat()
 
 
 def _bar_time(bar: dict) -> "datetime | None":

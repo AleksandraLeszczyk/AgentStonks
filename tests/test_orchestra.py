@@ -2330,9 +2330,11 @@ class TestGoodMomentsPairsConfig:
         )
         alone = ar.orchestra_signature(ar.build_orchestra_config(["AMD:goodmoments"], base))
         # The SPY breaker (3) and the rapid SPY drop exit (10) are on by
-        # default since 2026-12-03, each signed once.
+        # default since 2026-12-03, the negative-gamma rule since 2026-12-07,
+        # each signed once.
         assert alone.endswith(
-            "](size=95%,breaker=spy<-3xusual,spydrop=10x/10m,skip=earn+cpi+nfp+mkt+geo)"
+            "](size=95%,nobuy=day<0&gamma<0,breaker=spy<-3xusual,spydrop=10x/10m,"
+            "skip=earn+cpi+nfp+mkt+geo)"
         )
         split = ar.build_orchestra_config(
             ["AMD:goodmoments"], base, mode=ar.MODE_SPLIT, budget_pct={"AMD:goodmoments": 40},
@@ -2503,9 +2505,10 @@ class TestDownGammaRuleIsShared:
         for pairs in (["MU:highlow", "AAPL:goodmoments"], ["AAPL:goodmoments"]):
             sig = ar.orchestra_signature(ar.build_orchestra_config(pairs, base))
             assert sig.count(",nobuy=day<0&gamma<0") == 1
-        off = ar.orchestra_signature(
-            ar.build_orchestra_config(["MU:highlow", "AAPL:goodmoments"], at.AppleTraderConfig())
-        )
+        off = ar.orchestra_signature(ar.build_orchestra_config(
+            ["MU:highlow", "AAPL:goodmoments"],
+            replace(at.AppleTraderConfig(), no_buy_down_negative_gamma=False),
+        ))
         assert "nobuy" not in off
 
     def test_the_form_box_reaches_every_pair(self):
@@ -2516,6 +2519,9 @@ class TestDownGammaRuleIsShared:
             app.session_state["o_pairs"] = pairs
             app.run()
             [box] = [c for c in app.checkbox if c.label == at.DOWN_GAMMA_LABEL]
-            box.check().run()
-            assert not app.exception, app.exception
+            # Ticked by default since 2026-12-07; unticked, no pair keeps it.
+            assert box.value is True
             assert {r.no_buy_down_negative_gamma for r in app.session_state["out"].racers} == {True}
+            box.uncheck().run()
+            assert not app.exception, app.exception
+            assert {r.no_buy_down_negative_gamma for r in app.session_state["out"].racers} == {False}

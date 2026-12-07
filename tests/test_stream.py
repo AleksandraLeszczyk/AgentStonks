@@ -478,3 +478,21 @@ class TestBackfillBars:
 def test_floor_ts_emits_alpaca_z_format():
     # Must match REST bar timestamps so buckets dedupe across sources.
     assert stream._floor_ts("2024-01-01T14:03:27.5Z", 5) == "2024-01-01T14:00:00Z"
+
+
+def test_the_bars_socket_drops_overnight_bars():
+    # Since 2026-12-06 the SIP streams 21:00-04:00 ET too; the buffer keeps the
+    # 04:00-20:00 ET trading day only, as SimLab's tapes do.
+    import json
+
+    app = AppState()
+    app.set_symbols(["AAPL"])
+    state = app.sym("AAPL")
+    sock = stream._bars_socket(["AAPL"], "k", "s", "sip", app)
+    bar = {"T": "b", "S": "AAPL", "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0}
+    sock.ws.on_message(None, json.dumps([
+        {**bar, "t": "2026-12-08T00:59:00Z", "v": 200},  # Mon 19:59 ET
+        {**bar, "t": "2026-12-08T02:30:00Z", "v": 500},  # Mon 21:30 ET
+    ]))
+    assert [b["t"] for b in state.bars] == ["2026-12-08T00:59:00Z"]
+    assert state.day_volume == 200

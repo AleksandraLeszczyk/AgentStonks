@@ -32,6 +32,7 @@ from .config import (
     YF_NEWS_POLL_SEC,
 )
 from . import bar_history
+from . import market_hours
 from . import finnhub_stream
 from . import scoring
 from . import stream_common
@@ -188,6 +189,10 @@ def _bars_socket(
 
             if t == "b":
                 bar = {k: msg[k] for k in ("t", "o", "h", "l", "c", "v", "vw") if k in msg}
+                # The overnight session (21:00-04:00 ET, on the tape since
+                # 2026-12-06) is not part of the trading day the buffer holds.
+                if not market_hours.in_trading_day(bar.get("t")):
+                    continue
                 # The tape it is, for readers comparing volumes (bar_history.BAR_SOURCE_OF_FEED).
                 bar["src"] = "iex" if feed == "iex" else "sip"
                 # First bar after a (re)connect logs at INFO; identical repeats

@@ -53,7 +53,14 @@ from .config import (
 )
 from .datalog import log_fetch, log_fetch_failure
 from .historical import fetch_intraday_bars, fetch_intraday_bars_window
-from .market_hours import MARKET_CLOSE, MARKET_OPEN, MARKET_TZ
+from .market_hours import (
+    MARKET_CLOSE,
+    MARKET_OPEN,
+    MARKET_TZ,
+    TRADING_DAY_END,
+    TRADING_DAY_START,
+    trading_day_bars,
+)
 from .rest import KEEP_NEWEST, fetch_bars, fetch_bars_range, fetch_bars_window, fetch_daily_bars
 
 logger = logging.getLogger(__name__)
@@ -422,6 +429,29 @@ _BAR_MINUTES: dict[str, int] = {
 }
 
 
+# The overnight between two trading days, 20:00-04:00 ET (`market_hours`): what
+# the live buffer leaves out since the tape began carrying it on 2026-12-06.
+_OVERNIGHT_MINUTES = (
+    24 * 60
+    - (TRADING_DAY_END.hour * 60 + TRADING_DAY_END.minute)
+    + TRADING_DAY_START.hour * 60 + TRADING_DAY_START.minute
+)
+
+
+def _intraday(timeframe: str) -> bool:
+    return _BAR_MINUTES.get(timeframe, 1) < _BAR_MINUTES["1Day"]
+
+
+def _overnight_allowance(timeframe: str) -> int:
+    """How many `timeframe` bars an overnight can hold: what a fetch asks for on
+    top of `limit` so that, with them dropped, `limit` trading-day bars are still
+    left -- reaching back into the previous evening as it did before 2026-12-06.
+    Zero for daily bars, which are not dropped."""
+    if not _intraday(timeframe):
+        return 0
+    return _OVERNIGHT_MINUTES // _BAR_MINUTES.get(timeframe, 1)
+
+
 def _over_by(ts: object, timeframe: str, cut: datetime) -> bool:
     """Whether the `timeframe` bar starting at `ts` had ended by `cut`. A bar
     that started before the settled cut can still be in progress on a 15Min or
@@ -509,9 +539,16 @@ def fetch_live_bars(
     regular-session minute that no Alpaca tier has comes from yfinance:
     settled once old enough, provisional before that.
 
+    Intraday bars outside the 04:00-20:00 ET trading day -- the overnight
+    session the tape carries since 2026-12-06 -- are dropped from every tier
+    (`market_hours.trading_day_bars`), so the buffer holds what SimLab's tapes
+    do; the resolved feed is asked for a night's worth more bars to make up
+    for them.
+
     Raises only when no tier returned anything and something failed.
     """
     now = now or datetime.now(timezone.utc)
+    trading_day_only = _intraday(timeframe)
     settled_cut = now - timedelta(minutes=SETTLED_BAR_AGE_MIN)
     current = _bucket_start(now, timeframe)
     failures: list[tuple[str, object]] = []
@@ -525,11 +562,14 @@ def fetch_live_bars(
     try:
         base, base_label, base_failures = fetch_history_bars(
             symbol, timeframe, key, secret, feed,
-            limit=limit, lookback_hours=lookback_hours, what=what,
+            limit=limit + _overnight_allowance(timeframe),
+            lookback_hours=lookback_hours, what=what,
         )
     except Exception:
         base, base_label, base_failures = [], "", []
     failures.extend(base_failures)
+    if trading_day_only:
+        base = trading_day_bars(base)
     base_is_iex = base_label == SOURCE_LABELS["iex"]
     base_src = next(
         (BAR_SOURCE_OF_FEED[f] for f, label in SOURCE_LABELS.items() if label == base_label),
@@ -598,6 +638,8 @@ def fetch_live_bars(
         except Exception as exc:
             failures.append((SOURCE_LABELS[recent_feed], exc))
             recent = []
+        if trading_day_only:
+            recent = trading_day_bars(recent)
         added = 0
         for bar in tag_source(recent, recent_feed):
             if "t" not in bar:

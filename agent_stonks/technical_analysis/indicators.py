@@ -483,17 +483,20 @@ def analyze_intraday(
     }
 
 def _session_bars(bars: list[dict]) -> list[dict]:
-    """The subset of bars belonging to the latest bar's calendar day.
+    """The subset of bars belonging to the latest 04:00-20:00 ET trading day.
 
     VWAP is session-anchored -- it resets each trading day -- so the bands are
-    only meaningful over today's bars. Falls back to all bars when timestamps
-    are missing (e.g. synthetic/test bars) so the math still runs.
+    only meaningful over today's bars. The day is `market_hours.trading_day_of`:
+    not the UTC date, which in winter starts at 19:00 ET the evening before,
+    and never the overnight session the tape carries since 2026-12-06. Falls
+    back to all bars when no bar has a trading-day timestamp (e.g. synthetic/test
+    bars) so the math still runs.
     """
-    today = str(bars[-1].get("t", ""))[:10]
-    if not today:
+    days = [market_hours.trading_day_of(b.get("t")) for b in bars]
+    today = next((d for d in reversed(days) if d is not None), None)
+    if today is None:
         return bars
-    day_bars = [b for b in bars if str(b.get("t", ""))[:10] == today]
-    return day_bars or bars
+    return [b for b, d in zip(bars, days) if d == today]
 
 
 def session_vwap_series(session: list[dict]) -> list[float]:

@@ -48,6 +48,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import clock
+from . import market_hours
 from . import scoring
 from .config import FINNHUB_BAR_FLUSH_SEC, FINNHUB_STREAM_URL
 from .datalog import log_fetch
@@ -153,8 +154,12 @@ class CandleBuilder:
         A trade stamped *before* the bar being filled -- an out-of-order print,
         or a late arrival after the timer already closed that minute -- is
         dropped rather than rewriting a settled bar: bars the app has already
-        reasoned over must not move underneath it.
+        reasoned over must not move underneath it. So is an overnight trade
+        (21:00-04:00 ET, traded since 2026-12-06): the buffer holds the
+        04:00-20:00 ET trading day only (`market_hours.trading_day_of`).
         """
+        if not market_hours.in_trading_day(ts):
+            return None
         bucket = floor_ts(ts, self.tf_minutes)
         state = self.state
         with state.lock:
@@ -247,7 +252,8 @@ def apply_trade(state: SymbolState, builder: CandleBuilder, trade: dict) -> None
         state.trades.append({k: v for k, v in trade.items() if k != "S"})
         state.last_price = price
         state.recent_prices.append((time.monotonic(), price))
-        if size:
+        # The day's volume is the trading day's, as the buffer's bars are.
+        if size and market_hours.in_trading_day(ts):
             state.day_volume = (state.day_volume or 0.0) + size
     scoring.record_price(app, state.symbol, price)
 

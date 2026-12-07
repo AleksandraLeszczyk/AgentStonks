@@ -360,3 +360,37 @@ class TestVolumeBand:
     def test_nothing_to_measure(self):
         assert volume_band([], self.TODAY) is None
         assert volume_band(bars(self.TODAY, range(10), 100.0), self.TODAY) is None
+
+
+class TestOvernightBars:
+    """Since 2026-12-06 the SIP carries 21:00-04:00 ET (23/5). Stamped with
+    its calendar date, Sunday night's tape would read as a session of its own
+    and the evenings' would join the wrong day: only 04:00-20:00 ET counts."""
+
+    TODAY = "2026-09-21"  # a Monday
+
+    @staticmethod
+    def sunday_night() -> list[dict]:
+        # 2026-09-20 21:30-22:29 ET (EDT): Sunday by calendar date.
+        base = datetime.fromisoformat("2026-09-21T01:30:00+00:00")
+        return [
+            {"t": (base + timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "o": 100.0, "h": 101.0, "l": 99.0, "c": 100.0, "v": 300.0}
+            for m in range(60)
+        ]
+
+    def test_sunday_night_is_not_yesterday(self, today, history):
+        result = minute_volume_baseline(
+            "yesterday", today, history + self.sunday_night(), today=self.TODAY
+        )
+        assert result["dates"] == ["2026-09-18"]
+
+    def test_sunday_night_takes_no_place_in_the_week(self, today, history):
+        result = minute_volume_baseline("week", today, history + self.sunday_night(), today=self.TODAY)
+        assert result["dates"] == WEEK
+        assert result["sessions"] == WEEK_SESSIONS
+
+    def test_the_band_spans_five_real_sessions(self, history):
+        result = volume_band(history + self.sunday_night(), self.TODAY)
+        assert result["dates"] == WEEK
+        assert result["sessions"] == 5

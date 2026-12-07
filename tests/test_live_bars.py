@@ -215,6 +215,47 @@ class TestFetchLiveBars:
         raise AssertionError("expected RuntimeError")
 
 
+    # Since 2026-12-06 the SIP carries 21:00-04:00 ET (23/5). SimLab and every
+    # model work in 04:00-20:00 ET, so the buffer must not hold the rest.
+    def test_overnight_bars_never_reach_the_buffer(self, monkeypatch):
+        now = datetime(2026, 12, 7, 15, 0, 30, tzinfo=timezone.utc)  # Mon 10:00 ET
+        overnight = [_bar(_iso(t)) for t in _minutes("2026-12-07T02:00:00Z", "2026-12-07T09:00:00Z")]
+        day = [_bar(_iso(t)) for t in _minutes("2026-12-07T09:00:00Z", "2026-12-07T14:45:00Z")]
+        self._patch(monkeypatch, overnight + day, yf=[], recent=[])
+        live = bar_history.fetch_live_bars("AAPL", "1Min", "k", "s", "sip_delayed", now=now)
+        assert [b["t"] for b in live.bars] == [b["t"] for b in day]
+
+    def test_a_young_overnight_bar_is_dropped_too(self, monkeypatch):
+        now = datetime(2026, 12, 8, 3, 0, 30, tzinfo=timezone.utc)  # Mon 22:00 ET
+        after_hours = [_bar(_iso(t)) for t in _minutes("2026-12-08T00:00:00Z", "2026-12-08T01:00:00Z")]
+        self._patch(monkeypatch, after_hours, yf=[], recent=[_bar("2026-12-08T02:50:00Z")])
+        live = bar_history.fetch_live_bars("AAPL", "1Min", "k", "s", "sip", now=now)
+        assert [b["t"] for b in live.bars] == [b["t"] for b in after_hours]
+
+    def test_asks_past_the_overnight_so_the_buffer_still_fills(self, monkeypatch):
+        # A night's worth of minutes more than the buffer holds: once they are
+        # dropped, `limit` trading-day bars are left, as before 2026-12-06.
+        seen = {}
+
+        def _history(symbol, timeframe, key, secret, feed, **kw):
+            seen[timeframe] = kw["limit"]
+            return [], bar_history.SOURCE_LABELS["sip_delayed"], []
+
+        monkeypatch.setattr(bar_history, "fetch_history_bars", _history)
+        monkeypatch.setattr(bar_history, "_fetch_recent_bars", lambda *a, **k: [])
+        for timeframe in ("1Min", "5Min", "1Day"):
+            bar_history.fetch_live_bars("AAPL", timeframe, "k", "s", "sip_delayed", limit=420, now=NOW)
+        assert seen == {"1Min": 420 + 480, "5Min": 420 + 96, "1Day": 420}
+
+    def test_daily_bars_are_kept_whole(self, monkeypatch):
+        # Alpaca stamps a daily bar at midnight ET, outside the trading day's clock.
+        daily = [_bar("2026-12-04T05:00:00Z"), _bar("2026-12-07T05:00:00Z")]
+        self._patch(monkeypatch, daily, yf=[], recent=[])
+        now = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
+        live = bar_history.fetch_live_bars("AAPL", "1Day", "k", "s", "sip_delayed", now=now)
+        assert [b["t"] for b in live.bars] == [b["t"] for b in daily]
+
+
 class TestMergeLiveBars:
     def test_settled_bar_replaces_a_provisional_one(self):
         state = _state()

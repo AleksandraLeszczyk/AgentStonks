@@ -80,16 +80,18 @@ import requests
 
 from agent_stonks import minute_momentum
 from agent_stonks.config import DATA_REST, SIP_DELAY_MIN
-from agent_stonks.market_hours import MARKET_CLOSE, MARKET_TZ
+from agent_stonks.market_hours import MARKET_CLOSE, MARKET_TZ, TRADING_DAY_END, TRADING_DAY_START
 
 SIMLAB_DIR = Path(__file__).resolve().parent.parent / "data" / "simlab"
 STORE_DIR = SIMLAB_DIR / "store"
 MANIFEST_PATH = SIMLAB_DIR / "datasets.json"
 
 # Stored minute-bar window per trading day, ET: full pre-market through
-# post-market so premarket reads and opening tactics have real tape.
-DAY_START_ET = time(4, 0)
-DAY_END_ET = time(20, 0)
+# post-market so premarket reads and opening tactics have real tape. The live
+# app's trading day (`market_hours.TRADING_DAY_START`/`_END`), so the overnight
+# session the tape carries since 2026-12-06 is left out of both alike.
+DAY_START_ET = TRADING_DAY_START
+DAY_END_ET = TRADING_DAY_END
 
 # Daily-bar history stored per symbol: enough for analyze_daily_trend (1y),
 # order blocks, and the ADV/rvol baselines at any simulated day in range.

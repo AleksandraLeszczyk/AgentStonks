@@ -154,8 +154,10 @@ def _tool_get_quote(state: "SymbolState") -> dict:
 
 
 def _bar_et_date(bar: dict):
-    dt = clock.bar_dt(bar)
-    return dt.astimezone(market_hours.MARKET_TZ).date() if dt else None
+    """The 04:00-20:00 ET trading day `bar` belongs to, or None for an overnight
+    bar (the tape carries 21:00-04:00 ET since 2026-12-06) or one with no stamp:
+    by calendar date, 21:00-24:00 would join the day before its session."""
+    return market_hours.trading_day_of(bar.get("t"))
 
 
 def _fetch_prev_session_bars(symbol: str, today_et) -> "list[dict] | None":

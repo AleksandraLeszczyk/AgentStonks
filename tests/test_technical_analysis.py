@@ -1166,3 +1166,30 @@ class TestProfile2BracketsSpot:
         top = self._result(spot=100.5)["range_high"]
         result = self._result(spot=top * 1.005)
         assert result["brackets_spot"] is True
+
+
+class TestSessionBarsAreTheTradingDay:
+    """`_session_bars` -- the VWAP bands' and the regime read's "today" -- is the
+    latest 04:00-20:00 ET trading day: not the UTC date (which starts at 19:00 ET
+    in winter), and never the overnight tape the SIP carries since 2026-12-06."""
+
+    @staticmethod
+    def _bar(ts):
+        return {"t": ts, "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 10.0}
+
+    def test_yesterdays_evening_and_last_night_are_left_out(self):
+        from agent_stonks.technical_analysis.indicators import _session_bars as session_of
+
+        bars = [
+            self._bar("2026-12-08T00:30:00Z"),  # Mon 19:30 ET: Tuesday by UTC
+            self._bar("2026-12-08T03:00:00Z"),  # Mon 22:00 ET, overnight
+            self._bar("2026-12-08T09:00:00Z"),  # Tue 04:00 ET
+            self._bar("2026-12-08T14:30:00Z"),  # Tue 09:30 ET
+        ]
+        assert session_of(bars) == bars[2:]
+
+    def test_bars_without_stamps_are_one_session(self):
+        from agent_stonks.technical_analysis.indicators import _session_bars as session_of
+
+        bars = [{"o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 1.0} for _ in range(3)]
+        assert session_of(bars) == bars
