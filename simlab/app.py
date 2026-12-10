@@ -2178,8 +2178,13 @@ _APPLE_TRADER_COPY_FIELDS = dict(
             "- **Conditional Brownian extension** — the extreme so far on every breach, "
             "and the Brownian reach on top only once the breach has held: 2 bars in a "
             "row, each at least 0.05 ADR past the level it broke (both set below it). "
-            "Signs `breach=conditional,held=0.05A/2b`.\n\n"
-            "Either extension can be scaled (`reach=`) and made to shrink with the time "
+            "Signs `breach=conditional,held=0.05A/2b`.\n"
+            "- **Hybrid Brownian extension** — the Brownian extension, but the whole range "
+            "moves only as far as it still holds the session's high and low: past the "
+            "extreme by the reach, capped at the unit's width less the session's range so "
+            "far. Once the session spans the width it is the extreme so far. Signs "
+            "`breach=hybrid`.\n\n"
+            "Each extension can be scaled (`reach=`) and made to shrink with the time "
             "left (`decay`), both set below it.\n\n"
             "The moving policies keep the range at the unit's width — the 9:35 predicted "
             "range, or the ADR — and widen it only to hold what the session has printed "
@@ -2202,13 +2207,13 @@ _APPLE_TRADER_COPY_FIELDS = dict(
             "`held=`. Not swept."
         ),
         "breach_reach_k": (
-            "Under the two extensions: the share of ADR × √(session left) ÷ 2 added past "
+            "Under the extensions: the share of ADR × √(session left) ÷ 2 added past "
             "the extreme. 1 is the walk's expected further run (reached about a third of "
             "the time on stored SIP bars), 0 is the extreme so far. In the signature as "
             "`reach=0.5` unless 1; a tuning axis."
         ),
         "breach_decay": (
-            "Under the two extensions: whether an extended side comes in, bar by bar, to "
+            "Under the extensions: whether an extended side comes in, bar by bar, to "
             "the session's extreme plus the reach left at that bar, instead of staying at "
             "the reach left at the breach. In only, never inside the extreme. In the "
             "signature as `decay`; a tuning axis."

@@ -113,6 +113,8 @@ from .config import (
     APPLE_TRADER_TUNED_STOP,
     BREACH_BROWNIAN,
     BREACH_CONDITIONAL,
+    BREACH_EXTENDS,
+    BREACH_HYBRID,
     BREACH_KEEPS_WIDTH,
     BREACH_LABELS,
     BREACH_OFF,
@@ -738,8 +740,10 @@ class AppleTraderConfig:
     # notebook's rule (one forecast, held all day); "shift" moves both sides by
     # the breach, "brownian" past it by the expected excursion (both sides
     # with `keep_width`, the breached one without), "conditional" as "shift"
-    # until a breach holds and then as "brownian", "extreme" the breached side
-    # only -- and the levels with it. See `_update_range`. None -> the pair's
+    # until a breach holds and then as "brownian", "hybrid" as "brownian" but
+    # only as far as the range still holds the session's high and low (then
+    # as "shift"), "extreme" the breached side only -- and the levels with
+    # it. See `day_range.updated_range`. None -> the pair's
     # own (`breach_for`: its base's, else "shift"), filled in by
     # `__post_init__`, so after construction it is one of them.
     breach_update: Optional[str] = None
@@ -748,9 +752,9 @@ class AppleTraderConfig:
     # broke (`DayRangeTrader._held_breaches`). Read only under it.
     breach_hold_bars: int = APPLE_TRADER_BREACH_HOLD_BARS
     breach_hold_k: float = APPLE_TRADER_BREACH_HOLD_K
-    # How much of the Brownian reach "brownian" and "conditional" add past the
-    # extreme: 1 the walk's expected further run, 0 none (then "brownian" is
-    # "shift" under `keep_width`). Read only under those two.
+    # How much of the Brownian reach "brownian", "conditional" and "hybrid"
+    # add past the extreme: 1 the walk's expected further run, 0 none (then
+    # each is "shift" under `keep_width`). Read only under those three.
     breach_reach_k: float = APPLE_TRADER_BREACH_REACH_K
     # Whether an extension shrinks with the time left, bar by bar
     # (`day_range.decayed_range`). Read only where there is an extension.
@@ -1210,13 +1214,10 @@ class AppleTraderConfig:
     @property
     def extends_breaches(self) -> bool:
         """Whether a breach is carried past the extreme by a share of the
-        Brownian reach: "brownian", or "conditional" once it holds, with a
-        `breach_reach_k` above 0. What `breach_reach_k` and `breach_decay`
-        mean anything under."""
-        return (
-            self.breach_update in (BREACH_BROWNIAN, BREACH_CONDITIONAL)
-            and self.breach_reach_k > 0
-        )
+        Brownian reach: "brownian", "conditional" once it holds, or "hybrid"
+        while the session leaves it room, with a `breach_reach_k` above 0.
+        What `breach_reach_k` and `breach_decay` mean anything under."""
+        return self.breach_update in BREACH_EXTENDS and self.breach_reach_k > 0
 
     @property
     def range_can_move(self) -> bool:
@@ -1832,10 +1833,10 @@ def _held_token(c: AppleTraderConfig) -> str:
 def _reach_token(c: AppleTraderConfig) -> str:
     """How far an extension goes, in signature form: `reach=0.5` for half the
     Brownian reach, `decay` when it shrinks with the time left. Only under the
-    two policies that extend, and each only off its default -- the whole reach,
+    policies that extend, and each only off its default -- the whole reach,
     held where the breach left it -- so every record from before either
     existed keeps the signature it was filed under."""
-    if c.breach_update not in (BREACH_BROWNIAN, BREACH_CONDITIONAL):
+    if c.breach_update not in BREACH_EXTENDS:
         return ""
     out = "" if c.breach_reach_k == 1 else f",reach={c.breach_reach_k:g}"
     if c.breach_decay and c.extends_breaches:
@@ -1854,9 +1855,9 @@ def _reach_words(c: AppleTraderConfig) -> str:
 
 
 def _extension_rows(section: str, c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
-    """The extension's two settings as settings-table rows, under the two
+    """The extension's two settings as settings-table rows, under the
     policies that extend; the shrinking only while there is an extension."""
-    if c.breach_update not in (BREACH_BROWNIAN, BREACH_CONDITIONAL):
+    if c.breach_update not in BREACH_EXTENDS:
         return []
     rows = [(section, "Extension past the extreme", _reach_words(c))]
     if c.extends_breaches:
@@ -4352,6 +4353,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         # And, under "conditional", the level each breach that has now held
         # broke, which is what was extended.
         before["held_high"], before["held_low"] = held_high, held_low
+        # The session's extremes the range was moved against -- what held a
+        # "hybrid" extension back, for the line that says how far it went.
+        before["session_high"], before["session_low"] = session_high, session_low
         return before
 
     def _mark_extensions(
@@ -4362,8 +4366,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         extension (`plan["extended"]`), after this bar's update: what
         `day_range.decayed_range` shrinks, and nothing else.
 
-        A side the policy extended on this bar -- breached under "brownian",
-        held under "conditional" -- is one, while any reach is left to extend
+        A side the policy extended on this bar -- breached under "brownian" or
+        "hybrid", held under "conditional" -- is one, while any reach is left to
+        extend
         it by. A side that moved otherwise -- to the extreme, or after the
         other at the unit's width -- is not, whatever it was before: it is the
         extreme so far or a follower now. A side that did not move keeps what
@@ -4379,8 +4384,11 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         for side, now, was, broke, kept in zip(
             ("high", "low"), moved, (before["pred_high"], before["pred_low"]), breached, held,
         ):
+            # A "hybrid" side the session left no room to extend sits on the
+            # extreme; marking it costs nothing, since a shrink never pulls a
+            # side inside the extreme.
             extends = kept is not None or (
-                config.breach_update == BREACH_BROWNIAN and broke
+                config.breach_update in (BREACH_BROWNIAN, BREACH_HYBRID) and broke
             )
             if extends and reach > 0:
                 extended[side] = True
@@ -4736,6 +4744,8 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             how = "the extreme so far, extended by " + self._reach_phrase(ts)
             if width and breached_high != breached_low:
                 how += f", and the other side ${width:,.2f} from it"
+        elif config.breach_update == BREACH_HYBRID and breached_high != breached_low:
+            how = self._hybrid_how(ts, before, breached_high)
         elif width and breached_high != breached_low:
             how = (
                 f"the breached side moved to the extreme so far and the other ${width:,.2f} "
@@ -4757,6 +4767,48 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             f"Predicted range is now ${float(plan['pred_low']):,.2f} – "
             f"${float(plan['pred_high']):,.2f} ({how}). {self._levels_moved(before)}"
         )
+
+    def _hybrid_how(self, ts, before: dict, up: bool) -> str:
+        """How a "hybrid" breach moved the range, for `_range_summary`: how
+        much of the Brownian reach the session's other extreme let it add --
+        all, part, or none -- and where the other side went."""
+        plan, config = self.plan, self.config
+        high, low = float(plan["pred_high"]), float(plan["pred_low"])
+        s_high = before.get("session_high", high)
+        s_low = before.get("session_low", low)
+        moved, extreme = (high, s_high) if up else (low, s_low)
+        other, handle = (low, s_low) if up else (high, s_high)
+        handle_name = "low" if up else "high"
+        added = abs(moved - extreme)
+        reach = config.breach_reach_k * day_range.brownian_reach(
+            float(plan.get("adr14_abs") or 0.0), day_range.minutes_left_at(ts)
+        )
+        # Held back by the handle, the other side sits on it (to the cent).
+        width = high - low if abs(other - handle) > 0.005 else None
+        if added >= reach - 0.005:
+            how = (
+                "the extreme so far, extended by " + self._reach_phrase(ts)
+                + (f" — the range still holds the session's ${handle:,.2f} {handle_name}"
+                   if reach > 0 else "")
+            )
+        elif added > 0.005:
+            how = (
+                f"the extreme so far, extended by ${added:,.2f} of "
+                + self._reach_phrase(ts)
+                + f" — as far as the range can move and still hold the session's "
+                f"${handle:,.2f} {handle_name}"
+            )
+        else:
+            how = (
+                "the breached side moved to the extreme so far, with no Brownian extension: "
+                "the session has already spanned the range's width, so the range cannot "
+                f"move on and still hold its ${handle:,.2f} {handle_name}"
+            )
+        if width is not None:
+            how += f", and the other side ${width:,.2f} from it"
+        else:
+            how += f", and the other side at that {handle_name}"
+        return how
 
     def _reach_phrase(self, ts) -> str:
         """What an extension at bar `ts` adds past the extreme, in words: the
@@ -7627,7 +7679,7 @@ def build_trader(config: AppleTraderConfig, bundle: "dict | None" = None):
 
 def _breach_side(config: AppleTraderConfig) -> str:
     """What a breach moves under this policy, for the log lines that say so."""
-    if config.breach_update in (BREACH_SHIFT, BREACH_CONDITIONAL) or (
+    if config.breach_update in (BREACH_SHIFT, BREACH_CONDITIONAL, BREACH_HYBRID) or (
         config.keep_width and config.breach_update == BREACH_BROWNIAN
     ):
         return "both sides of it"

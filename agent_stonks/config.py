@@ -608,6 +608,13 @@ APPLE_TRADER_ZONE_WIDTH = 3.0
 #               bars in a row, each trading at least APPLE_TRADER_BREACH_HOLD_K
 #               ADRs past the level it broke. A breach the tape takes back
 #               sooner leaves the range at the extreme (2026-10-26)
+#   "hybrid"    "brownian", held to the session's own high and low: the whole
+#               range moves towards the Brownian target only as far as it can
+#               and still hold the day's other extreme, so the extension past
+#               the extreme is at most the unit's width less the session's
+#               range so far. Once the session is as wide as the unit there is
+#               nothing left to extend by, and a breach moves to the extreme
+#               so far, as under "shift" (2026-12-10)
 #
 # The forecast already refuses to sit under the opening window's high (each
 # model clips its own at 9:35); the moving policies carry that same
@@ -618,22 +625,32 @@ BREACH_SHIFT = "shift"
 BREACH_EXTREME = "extreme"
 BREACH_BROWNIAN = "brownian"
 BREACH_CONDITIONAL = "conditional"
+BREACH_HYBRID = "hybrid"
 # Every policy a config may carry -- including one a stored record carries
 # that is no longer offered.
 BREACH_POLICIES = (
     BREACH_OFF, BREACH_SHIFT, BREACH_EXTREME, BREACH_BROWNIAN, BREACH_CONDITIONAL,
+    BREACH_HYBRID,
 )
 # What a form or a new sweep offers.
-BREACH_OFFERED = (BREACH_OFF, BREACH_SHIFT, BREACH_BROWNIAN, BREACH_CONDITIONAL)
+BREACH_OFFERED = (
+    BREACH_OFF, BREACH_SHIFT, BREACH_BROWNIAN, BREACH_CONDITIONAL, BREACH_HYBRID,
+)
 # The policies a breach moves both sides under when APPLE_TRADER_KEEP_WIDTH is
-# on -- the ones `apple_trader.breach_width` hands a width to.
-BREACH_KEEPS_WIDTH = (BREACH_SHIFT, BREACH_BROWNIAN, BREACH_CONDITIONAL)
+# on -- the ones `apple_trader.breach_width` hands a width to. ("hybrid"
+# moves both sides without it too, at the width the range has.)
+BREACH_KEEPS_WIDTH = (BREACH_SHIFT, BREACH_BROWNIAN, BREACH_CONDITIONAL, BREACH_HYBRID)
+# The policies that can carry a breached side past the extreme by a share of
+# the Brownian reach -- the ones `breach_reach_k` and `breach_decay` mean
+# anything under.
+BREACH_EXTENDS = (BREACH_BROWNIAN, BREACH_CONDITIONAL, BREACH_HYBRID)
 BREACH_LABELS = {
     BREACH_OFF: "Hold the 9:35 forecast",
     BREACH_SHIFT: "Move to the extreme so far",
     BREACH_EXTREME: "Move only the breached side to the extreme (earlier rule)",
     BREACH_BROWNIAN: "Brownian extension, volatility implied by ADR",
     BREACH_CONDITIONAL: "Conditional Brownian extension, if the breach holds",
+    BREACH_HYBRID: "Hybrid Brownian extension, held to the day's high and low",
 }
 # The default moves to the extreme because that is the weaker claim: "the
 # day's high is at least what has already traded" is arithmetic, not a
@@ -675,8 +692,8 @@ APPLE_TRADER_BREACH_UPDATE_BY_TICKER: "dict[str, str]" = {}
 APPLE_TRADER_BREACH_HOLD_BARS = 2
 APPLE_TRADER_BREACH_HOLD_K = 0.05
 
-# How much of the Brownian reach ADR x sqrt(session left)/2 the "brownian" and
-# "conditional" extensions add past the extreme (2026-12-03, the user's
+# How much of the Brownian reach ADR x sqrt(session left)/2 the "brownian",
+# "conditional" and "hybrid" extensions add past the extreme (2026-12-03, the user's
 # request: "current brown movements are too strong"). 1 is the reach as
 # derived -- the expected further run of a driftless walk -- and 0 is no
 # extension at all, the extreme so far: "shift" under `keep_width`. Measured

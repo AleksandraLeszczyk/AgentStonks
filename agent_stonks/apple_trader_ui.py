@@ -52,8 +52,8 @@ from .config import (
     APPLE_TRADER_MIN_WIN_K,
     APPLE_TRADER_NO_BUY_SPY_FALL_K,
     APPLE_TRADER_SELL_ON_SPY_DROP_K,
-    BREACH_BROWNIAN,
     BREACH_CONDITIONAL,
+    BREACH_EXTENDS,
     BREACH_LABELS,
     BREACH_OFF,
     BREACH_OFFERED,
@@ -1141,10 +1141,10 @@ def extension_params(
     defaults: AppleTraderConfig, breach_update: str, copy: FormCopy
 ) -> dict:
     """How far the Brownian extension goes past the extreme and whether it
-    shrinks with the time left (2026-12-03). Only under the two policies that
+    shrinks with the time left (2026-12-03). Only under the policies that
     extend -- otherwise nothing, and the config keeps the values it had. Not
     keyed by ticker, like the hold rule above: a rule about the tape."""
-    if breach_update not in (BREACH_BROWNIAN, BREACH_CONDITIONAL):
+    if breach_update not in BREACH_EXTENDS:
         return {}
     col_a, col_b = st.columns(2)
     reach_k = col_a.number_input(

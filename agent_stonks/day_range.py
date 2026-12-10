@@ -28,7 +28,9 @@ from . import market_hours
 from .config import (  # noqa: F401  -- BREACH_POLICIES is re-exported
     BREACH_BROWNIAN,
     BREACH_CONDITIONAL,
+    BREACH_EXTENDS,
     BREACH_EXTREME,
+    BREACH_HYBRID,
     BREACH_KEEPS_WIDTH,
     BREACH_OFF,
     BREACH_POLICIES,
@@ -162,6 +164,31 @@ def minutes_left_at(ts) -> float:
     return max(0.0, (close - et).total_seconds() / 60.0)
 
 
+def hybrid_room(
+    width: "float | None",
+    *,
+    session_high: "float | None",
+    session_low: "float | None",
+) -> float:
+    """How far past the extreme a "hybrid" breach may go, in dollars: the
+    unit's `width` less the session's range so far, never below 0.
+
+    A range `width` wide that has to hold both of the day's extremes can sit
+    no higher than `session_low + width` and no lower than `session_high -
+    width`, so a breached side can hang past its extreme by at most this. It
+    is the same on both sides, and 0 once the session has spanned the width:
+    the range is then the session's own and can only move to the extreme so
+    far. Unbounded where there is no width or an extreme is unknown -- then
+    nothing holds the range back.
+    """
+    if not width or width <= 0 or session_high is None or session_low is None:
+        return math.inf
+    spanned = float(session_high) - float(session_low)
+    if not math.isfinite(spanned):
+        return math.inf
+    return max(0.0, float(width) - spanned)
+
+
 def updated_range(
     forecast: dict,
     *,
@@ -218,8 +245,23 @@ def updated_range(
     It never pulls a side back in. Without `width` only that side moves, as
     under `brownian`.
 
-    `reach_k` scales the Brownian reach under both: 1 is the walk's expected
-    further run, 0 no extension at all (2026-12-03, `breach_reach_k`).
+    `hybrid` is `brownian` with the session's own high and low as a handle
+    (2026-12-10, the user's design): the whole range moves towards where
+    `brownian` would put it, but only as far as it can while still holding
+    both of the day's extremes. Moving up, the low follows the high at
+    `width`, and a low above the session's low is not allowed -- so the high
+    goes no further than `session_low + width`. The extension past the
+    extreme is therefore the reach, capped at `width` less the session's
+    range so far: the whole reach while the day is narrow, part of it as the
+    day widens, and none once the day is as wide as the unit -- from there a
+    further breach moves to the extreme so far, as `shift` does, and the
+    range is the session's own. Without `width` it keeps the width the range
+    has, as `shift` does then: a hybrid always moves the whole range. A bar
+    through both sides points nowhere, so it moves each to its extreme and
+    extends neither.
+
+    `reach_k` scales the Brownian reach under all three: 1 is the walk's
+    expected further run, 0 no extension at all (2026-12-03, `breach_reach_k`).
 
     An unknown policy reads as `off`. Callers get their policy from a stored
     record or a form, and a typo that silently traded a different strategy would
@@ -236,9 +278,11 @@ def updated_range(
     low = float(forecast["pred_low"])
     reach = (
         float(reach_k) * brownian_reach(float(forecast.get("adr14_abs") or 0.0), minutes_left)
-        if policy in (BREACH_BROWNIAN, BREACH_CONDITIONAL)
+        if policy in BREACH_EXTENDS
         else 0.0
     )
+    if policy == BREACH_HYBRID and not (width and width > 0):
+        width = high - low
     # Under "conditional" the reach is only a held breach's, and a held side
     # is extended from the extreme even on a bar that printed no new one.
     held_up = policy == BREACH_CONDITIONAL and extend[0] and session_high is not None
@@ -248,6 +292,13 @@ def updated_range(
         down = session_low is not None and float(session_low) < low
         reach_up = reach if policy == BREACH_BROWNIAN or held_up else 0.0
         reach_down = reach if policy == BREACH_BROWNIAN or held_down else 0.0
+        if policy == BREACH_HYBRID and up != down:
+            # The day's other extreme is the handle: the range moves on past
+            # the breached one only as far as it still holds it, which leaves
+            # the unit's width less what the session has already spanned.
+            room = hybrid_room(width, session_high=session_high, session_low=session_low)
+            reach_up = min(reach, room) if up else 0.0
+            reach_down = min(reach, room) if down else 0.0
         # The breached side goes where the policy puts it and the other follows
         # at `width`. A bar through both sides leaves no side to follow: both go
         # to their extremes, which is already wider than the width.

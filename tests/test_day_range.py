@@ -7,6 +7,7 @@ Arithmetic only -- what a trader then does with the moved numbers is pinned in
 tests when that model was removed (2026-10-25); the functions did too.
 """
 
+import math
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -267,6 +268,104 @@ class TestConditionalExtension:
         assert self._update(policy, 112.5, 107.0, extend=(True, True)) == self._update(
             policy, 112.5, 107.0
         )
+
+
+class TestHybridExtension:
+    """"hybrid" (2026-12-10): the Brownian extension, with the session's own
+    high and low as a handle -- the whole range moves towards the Brownian
+    target only as far as it still holds both. A $10 range at noon, where the
+    reach is $3.92: the session's other extreme decides how much of it fits."""
+
+    FORECAST = {"pred_high": 110.0, "pred_low": 100.0, "adr14_abs": 10.0}
+    NOON = 240.0
+
+    def _update(self, policy, high, low, width=10.0, forecast=None, reach_k=1.0):
+        return D.updated_range(
+            forecast or self.FORECAST,
+            session_high=high, session_low=low,
+            minutes_left=self.NOON, policy=policy, width=width, reach_k=reach_k,
+        )
+
+    @property
+    def reach(self) -> float:
+        return D.brownian_reach(10.0, self.NOON)
+
+    def test_on_a_narrow_day_it_is_the_whole_brownian_extension(self):
+        """$107 to $110.50 spans $3.50, leaving $6.50 -- more than the reach."""
+        assert self.reach == pytest.approx(3.92, abs=0.01)
+        assert self._update(D.BREACH_HYBRID, 110.5, 107.0) == pytest.approx(
+            self._update(D.BREACH_BROWNIAN, 110.5, 107.0)
+        )
+        assert self._update(D.BREACH_HYBRID, 103.0, 99.5) == pytest.approx(
+            self._update(D.BREACH_BROWNIAN, 103.0, 99.5)
+        )
+
+    def test_the_other_extreme_holds_the_range_back(self):
+        """$104 to $110.50 spans $6.50: the range moves up $3.50 past the
+        extreme and no further, or its low would be over the $104 printed."""
+        high, low = self._update(D.BREACH_HYBRID, 110.5, 104.0)
+        assert (high, low) == pytest.approx((114.0, 104.0))
+        assert high < self._update(D.BREACH_BROWNIAN, 110.5, 104.0)[0]
+
+    def test_and_the_same_going_down(self):
+        high, low = self._update(D.BREACH_HYBRID, 106.0, 99.5)
+        assert (high, low) == pytest.approx((106.0, 96.0))
+
+    def test_a_session_as_wide_as_the_range_moves_it_to_the_extreme_so_far(self):
+        """$100.50 to $110.50 spans the whole $10: nothing left to extend by."""
+        assert self._update(D.BREACH_HYBRID, 110.5, 100.5) == pytest.approx(
+            self._update(D.BREACH_SHIFT, 110.5, 100.5)
+        )
+        assert self._update(D.BREACH_HYBRID, 112.0, 100.5) == pytest.approx((112.0, 100.5))
+
+    def test_a_further_breach_once_held_back_is_shift(self):
+        """Held at $114 by the $104 low, the tape goes on to $114.50: the
+        session now spans more than the width, so the high goes to the
+        extreme and the range is the session's own."""
+        moved = {**self.FORECAST, "pred_high": 114.0, "pred_low": 104.0}
+        assert self._update(D.BREACH_HYBRID, 114.5, 104.0, forecast=moved) == pytest.approx(
+            (114.5, 104.0)
+        )
+        assert self._update(D.BREACH_HYBRID, 114.5, 104.0, forecast=moved) == pytest.approx(
+            self._update(D.BREACH_SHIFT, 114.5, 104.0, forecast=moved)
+        )
+
+    def test_it_always_holds_the_session_and_never_passes_brownian(self):
+        for s_high in (110.2, 110.5, 111.0, 112.0, 115.0):
+            for s_low in (100.0, 101.0, 103.0, 106.0, 109.0):
+                high, low = self._update(D.BREACH_HYBRID, s_high, s_low)
+                assert low <= s_low + 1e-9 and high >= s_high - 1e-9
+                assert high <= self._update(D.BREACH_BROWNIAN, s_high, s_low)[0] + 1e-9
+                assert high >= self._update(D.BREACH_SHIFT, s_high, s_low)[0] - 1e-9
+
+    def test_without_a_width_it_keeps_the_width_the_range_has(self):
+        for s_high, s_low in ((110.5, 107.0), (110.5, 104.0), (106.0, 99.5)):
+            assert self._update(D.BREACH_HYBRID, s_high, s_low, width=None) == pytest.approx(
+                self._update(D.BREACH_HYBRID, s_high, s_low)
+            )
+
+    def test_a_bar_through_both_sides_goes_to_the_extremes_unextended(self):
+        assert self._update(D.BREACH_HYBRID, 111.0, 99.0) == pytest.approx((111.0, 99.0))
+
+    def test_an_unbreached_range_is_untouched(self):
+        assert self._update(D.BREACH_HYBRID, 109.0, 101.0) == (110.0, 100.0)
+
+    def test_the_reach_is_scaled_before_it_is_held_back(self):
+        half = self._update(D.BREACH_HYBRID, 110.5, 107.0, reach_k=0.5)
+        assert half[0] == pytest.approx(110.5 + 0.5 * self.reach)
+        # Half the reach, $1.96, fits under the $3.50 the $104 low leaves.
+        assert self._update(D.BREACH_HYBRID, 110.5, 104.0, reach_k=0.5)[0] == pytest.approx(
+            110.5 + 0.5 * self.reach
+        )
+        assert self._update(D.BREACH_HYBRID, 110.5, 107.0, reach_k=0) == pytest.approx(
+            self._update(D.BREACH_SHIFT, 110.5, 107.0)
+        )
+
+    def test_hybrid_room(self):
+        assert D.hybrid_room(10.0, session_high=110.5, session_low=104.0) == pytest.approx(3.5)
+        assert D.hybrid_room(10.0, session_high=112.0, session_low=100.0) == 0.0
+        assert D.hybrid_room(None, session_high=112.0, session_low=100.0) == math.inf
+        assert D.hybrid_room(10.0, session_high=112.0, session_low=None) == math.inf
 
 
 class TestMinutesLeft:

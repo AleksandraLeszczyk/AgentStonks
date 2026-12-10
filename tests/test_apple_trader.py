@@ -2887,6 +2887,103 @@ class TestConditionalBrownian:
             AppleTraderConfig(model_key="highlow", breach_update="conditional", **bad)
 
 
+class TestHybridBreach:
+    """"Hybrid Brownian extension" (2026-12-10): the Brownian extension, held
+    back so the whole range still holds the session's high and low, and the
+    extreme so far once the session is as wide as the range. FORECAST's window
+    is read as $101-$103, so a breach up has the $101 low as its handle and a
+    breach down the $103 high."""
+
+    def _walk(self, state, monkeypatch, bars, side="high", **kwargs):
+        """One cycle per bar; `bars` are the bars' highs (or lows), each
+        closing $0.20 inside its extreme. The plan after each bar."""
+        tape = Tape(monkeypatch)
+        tracker = DecisionTracker(starting_cash=10_000.0, broker=FakeBroker(108.0))
+        trader = at.DayRangeTrader(
+            dayrange_config(**{"breach_update": "hybrid", "keep_width": True, **kwargs})
+        )
+        plans = []
+        for price in bars:
+            if side == "high":
+                tape.append(price - 0.2, high=price, low=price - 0.2)
+            else:
+                tape.append(price + 0.2, high=price + 0.2, low=price)
+            trader.run_cycle(DAYRANGE_BUNDLE, state, tracker)
+            plans.append(dict(trader.plan))
+        return tape, trader, plans
+
+    @staticmethod
+    def _lines(state) -> "list[str]":
+        return [e["text"] for e in state.agent_log if "forecast updated" in e["text"]]
+
+    def test_the_session_low_holds_the_range_back(self, state, market_open, monkeypatch):
+        """Under the $10 ADR unit, $101 to $110.50 leaves $0.50 of the reach:
+        the high goes to $111, the low stays on the $101 printed."""
+        tape, trader, plans = self._walk(state, monkeypatch, [110.5])
+
+        assert (plans[0]["pred_high"], plans[0]["pred_low"]) == pytest.approx((111.0, 101.0))
+        assert trader.plan["buy_level"] == pytest.approx(111.0 - 7.5)
+        line = self._lines(state)[-1]
+        assert f"extended by $0.50 of the ${_brownian_reach(tape.index[-1]):,.2f} " in line
+        assert "as far as the range can move and still hold the session's $101.00 low" in line
+        assert "and the other side at that low" in line
+
+    def test_a_narrow_day_gets_the_whole_reach(self, state, market_open, monkeypatch):
+        """Under the $15 predicted-range unit, $101 to $111 leaves $5 -- more
+        than the reach, so it is the Brownian extension."""
+        tape, _, plans = self._walk(state, monkeypatch, [111.0], level_unit=UNIT_PRED_RANGE)
+
+        reach = _brownian_reach(tape.index[-1])
+        assert reach < 5.0
+        assert plans[0]["pred_high"] == pytest.approx(111.0 + reach)
+        assert plans[0]["pred_low"] == pytest.approx(111.0 + reach - 15.0)
+        line = self._lines(state)[-1]
+        assert "the range still holds the session's $101.00 low" in line
+        assert "and the other side $15.00 from it" in line
+
+    def test_once_the_session_spans_the_width_it_moves_to_the_extreme(
+        self, state, market_open, monkeypatch
+    ):
+        """$101 to $116.50 is wider than the $15 unit: nothing left to extend
+        by, so the further breach is "shift" and the range is the session's."""
+        _, _, plans = self._walk(
+            state, monkeypatch, [111.0, 116.5], level_unit=UNIT_PRED_RANGE
+        )
+
+        assert (plans[1]["pred_high"], plans[1]["pred_low"]) == pytest.approx((116.5, 101.0))
+        assert "with no Brownian extension" in self._lines(state)[-1]
+
+    def test_a_breach_down_is_held_by_the_session_high(self, state, market_open, monkeypatch):
+        """$94.50 up to the window's $103 spans $8.50 of the $10 unit: the low
+        goes $1.50 past the extreme, the high stays on $103."""
+        _, _, plans = self._walk(state, monkeypatch, [94.5], side="low")
+
+        assert (plans[0]["pred_low"], plans[0]["pred_high"]) == pytest.approx((93.0, 103.0))
+
+    def test_the_extension_shrinks_under_decay(self, state, market_open, monkeypatch):
+        tape, _, plans = self._walk(
+            state, monkeypatch, [111.0] + [110.0] * 30,
+            level_unit=UNIT_PRED_RANGE, breach_decay=True,
+        )
+
+        assert plans[-1]["pred_high"] == pytest.approx(111.0 + _brownian_reach(tape.index[-1]))
+        assert plans[-1]["pred_high"] < plans[0]["pred_high"]
+        assert plans[-1]["pred_high"] - plans[-1]["pred_low"] == pytest.approx(15.0)
+
+    def test_signature_and_settings(self):
+        config = AppleTraderConfig(model_key="highlow", breach_update="hybrid")
+        signed = config_signature(config)
+        assert ",breach=hybrid," in signed and ",keep_width" in signed
+        assert "held=" not in signed
+        assert ",reach=0.5" in config_signature(replace(config, breach_reach_k=0.5))
+        rows = {(s, k): v for s, k, v in at.config_settings(config)}
+        assert rows[("Forecast breach", "If the session trades outside the forecast")] == (
+            "Hybrid Brownian extension, held to the day's high and low"
+        )
+        assert ("Forecast breach", "Extension past the extreme") in rows
+        assert config.extends_breaches
+
+
 def _brownian_reach(ts) -> float:
     """The whole Brownian reach FORECAST's $10 ADR has left at bar `ts`."""
     return at.day_range.brownian_reach(10.0, at.day_range.minutes_left_at(ts))
