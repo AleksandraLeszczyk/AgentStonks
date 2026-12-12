@@ -54,6 +54,10 @@ ALL = "all"
 # Calendar days back from the latest session replayed, that session included.
 WINDOW_DAYS = {WEEK: 7, MONTH: 30, ALL: None}
 
+# The model filter's two choices that are not a model's key (`pick_series`).
+ALL_MODELS = "all_models"
+BEST_MODEL = "best_model"
+
 # What the calendar calls its categories, in `event_days`' names where it has
 # one; the rest -- FOMC days, product events -- are kept under their own, since
 # a day's impact is worth seeing whether or not a trader can sit it out.
@@ -534,6 +538,24 @@ def best_per_instrument(rows: "list[dict]") -> "list[dict]":
             "lead": round(best["per_session"] - second["per_session"], 2) if second else None,
         })
     return sorted(out, key=lambda r: r["per_session"], reverse=True)
+
+
+def pick_series(
+    series: "list[BaseSeries]", span: "tuple[str, str]", tickers=(), model: str = ALL_MODELS
+) -> "list[BaseSeries]":
+    """The pairs the summary's filters leave, in `series`' order: those of
+    `tickers` (every instrument while none is picked) on `model` -- one model's
+    key, every model (`ALL_MODELS`), or each instrument's best over `span`
+    (`BEST_MODEL`, `best_per_instrument`), where an instrument with no session
+    in it has none."""
+    found = [s for s in series if not tickers or s.ticker in tickers]
+    if model == ALL_MODELS:
+        return found
+    if model != BEST_MODEL:
+        return [s for s in found if s.model_key == model]
+    rows = [r for r in (pair_metrics(s, span) for s in found) if r]
+    best = {(b["model_key"], b["ticker"]) for b in best_per_instrument(rows)}
+    return [s for s in found if (s.model_key, s.ticker) in best]
 
 
 def weekly(series: "list[BaseSeries]", span: "tuple[str, str]") -> "list[dict]":

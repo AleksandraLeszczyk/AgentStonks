@@ -286,6 +286,156 @@ class TestTradesPerSession:
         assert ms.pair_metrics(s, ms.window([s], ms.ALL))["trades_per_session"] is None
 
 
+class TestPickSeries:
+    """The pairs the instrument and model filters leave (2026-12-12)."""
+
+    def series(self) -> list:
+        return ms.base_series([
+            job("a", WEEK2, ticker="AMD"),  # 200 over the week
+            job("b", {d: 2 * p for d, p in WEEK2.items()}, ticker="AMD", model="goodmoments"),
+            job("c", WEEK2, ticker="MU"),
+            job("d", {**WEEK1, "2026-10-12": -10.0}, ticker="MU", model="goodmoments"),
+            job("e", WEEK1, ticker="TMO"),
+        ], bases={})
+
+    def pairs(self, *args, span=("2026-10-08", "2026-10-14"), **kwargs) -> list:
+        return [
+            (s.ticker, s.model_key) for s in ms.pick_series(self.series(), span, *args, **kwargs)
+        ]
+
+    def test_nothing_picked_is_every_pair(self):
+        assert self.pairs() == [(s.ticker, s.model_key) for s in self.series()]
+
+    def test_any_number_of_instruments_on_every_model(self):
+        assert self.pairs(["TMO"]) == [("TMO", "highlow")]
+        assert self.pairs(["TMO", "MU"]) == [
+            ("MU", "goodmoments"), ("MU", "highlow"), ("TMO", "highlow"),
+        ]
+
+    def test_one_model_on_the_instruments_picked(self):
+        assert self.pairs(model="goodmoments") == [("AMD", "goodmoments"), ("MU", "goodmoments")]
+        assert self.pairs(["AMD"], "goodmoments") == [("AMD", "goodmoments")]
+        assert self.pairs(["TMO"], "goodmoments") == []
+
+    def test_the_best_of_each_instrument_in_the_window(self):
+        """TMO was not replayed in it, so nothing is its best there."""
+        assert self.pairs(model=ms.BEST_MODEL) == [("AMD", "goodmoments"), ("MU", "highlow")]
+        assert self.pairs(["MU"], ms.BEST_MODEL) == [("MU", "highlow")]
+
+    def test_another_window_can_have_another_best(self):
+        assert self.pairs(["MU", "TMO"], ms.BEST_MODEL, span=("2026-10-05", "2026-10-09")) == [
+            ("MU", "goodmoments"), ("TMO", "highlow"),
+        ]
+
+
+def _summary_tab() -> None:
+    from simlab import app as sim_app
+
+    sim_app.render_ml_summary_tab()
+
+
+class TestSummaryFilters:
+    """The two filters under the window's, on the whole tab (simlab/app.py)."""
+
+    @pytest.fixture
+    def app(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        from simlab import app as sim_app
+
+        jobs = [
+            job("a", WEEK2, ticker="AMD"),
+            job("b", {d: 2 * p for d, p in WEEK2.items()}, ticker="AMD", model="goodmoments"),
+            job("c", WEEK2, ticker="MU"),
+        ]
+        self.dated = []
+
+        def events(tickers, days, **_):
+            self.dated.append((tuple(tickers), len(set(days))))
+            return {(t, "2026-10-14"): [ms.DayEvent(event_days.CPI, "CPI")] for t in tickers}
+
+        monkeypatch.setattr(sim_app.sim_tuning, "list_jobs", lambda: jobs)
+        monkeypatch.setattr(sim_app.sim_data, "list_datasets", lambda: [])
+        monkeypatch.setattr(ms, "stored_bases", lambda: {})
+        monkeypatch.setattr(ms, "events_by_day", events)
+        app = AppTest.from_function(_summary_tab, default_timeout=60)
+        return self.run(app)
+
+    @staticmethod
+    def run(app):
+        app.run()
+        assert not app.exception, app.exception
+        return app
+
+    @staticmethod
+    def table(app, column: str):
+        """The table with `column`, as a frame."""
+        return next(d.value for d in app.dataframe if column in d.value.columns)
+
+    def shown(self, app) -> set:
+        frame = self.table(app, "return_pct")
+        return set(zip(frame["ticker"], frame["model"]))
+
+    AMD_HL, AMD_GM = ("AMD", "HighLow model"), ("AMD", "GoodMoments model")
+    MU_HL = ("MU", "HighLow model")
+
+    def test_it_opens_on_every_pair(self, app):
+        [picker] = app.multiselect
+        _, model = app.segmented_control
+        assert (picker.options, picker.value) == (["AMD", "MU"], [])
+        assert model.options == ["All models", "Best per instrument", "HighLow", "GoodMoments"]
+        assert model.value == ms.ALL_MODELS
+        assert self.shown(app) == {self.AMD_HL, self.AMD_GM, self.MU_HL}
+
+    def test_instruments_narrow_every_table(self, app):
+        app.multiselect[0].set_value(["MU"])
+        self.run(app)
+        assert self.shown(app) == {self.MU_HL}
+        assert list(self.table(app, "runner_up")["ticker"]) == ["MU"]
+        assert set(self.table(app, "status")["ticker"]) == {"MU"}
+        assert any("Showing 1 of 3 pairs." in c.value for c in app.caption)
+        app.multiselect[0].set_value(["MU", "AMD"])
+        self.run(app)
+        assert len(self.shown(app)) == 3
+
+    def test_best_per_instrument_shows_each_on_its_best_model(self, app):
+        app.segmented_control[1].set_value(ms.BEST_MODEL)
+        self.run(app)
+        assert self.shown(app) == {self.AMD_GM, self.MU_HL}
+
+    def test_one_model_still_names_the_best_of_every_model(self, app):
+        app.segmented_control[1].set_value("highlow")
+        self.run(app)
+        assert self.shown(app) == {self.AMD_HL, self.MU_HL}
+        best = self.table(app, "runner_up").set_index("ticker")
+        assert best.loc["AMD", "model"] == "GoodMoments" and best.loc["AMD", "models"] == 2
+
+    def test_event_days_are_dated_by_every_pair_whatever_is_shown(self, app):
+        app.multiselect[0].set_value(["MU"])
+        self.run(app)
+        assert self.dated[0] == self.dated[-1] == (("AMD", "MU"), 3)
+        assert set(self.table(app, "sigma")["ticker"]) == {"MU"}
+
+    def test_a_choice_no_pair_answers_says_so(self, app):
+        app.multiselect[0].set_value(["MU"])
+        app.segmented_control[1].set_value("goodmoments")
+        self.run(app)
+        assert app.info[0].value == (
+            "No tuning job has replayed GoodMoments's base configuration on MU in this window."
+        )
+
+    def test_set_orchestra_warns_of_the_pairs_the_filter_hides(self, app):
+        from agent_stonks import orchestra_defaults
+
+        orchestra_defaults.set_pairs(["AMD:goodmoments", "MU:highlow"])
+        self.run(app)
+        dropped = "would also drop AMD · GoodMoments"
+        assert not any(dropped in c.value for c in app.caption)
+        app.multiselect[0].set_value(["MU"])
+        self.run(app)
+        assert any(dropped in c.value for c in app.caption)
+
+
 def _open_job() -> None:
     import streamlit as st
 
