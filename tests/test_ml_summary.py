@@ -212,23 +212,15 @@ class TestWindows:
         assert (second["session_std"], second["sharpe"]) == (200.0, 1.0)
         assert (second["best"], second["worst"]) == ("AMD", "MU")
 
-    def test_each_instrument_names_its_best_model_and_the_runner_up(self):
-        def row(model, ticker, per_session):
-            return {"model_key": model, "ticker": ticker, "per_session": per_session,
-                    "session_std": abs(per_session) * 2, "sharpe": per_session / 10,
-                    "profit": per_session * 5, "sessions": 5, "days_up": 3, "days_down": 2}
-
-        found = ms.best_per_instrument([
-            row("highlow", "AAPL", 40.0), row("goodmoments", "AAPL", 90.0),
-            row("highlow2", "AAPL", -10.0), row("highlow", "MU", 120.0),
-        ])
-        assert [(b["ticker"], b["model_key"]) for b in found] == [
-            ("MU", "highlow"), ("AAPL", "goodmoments")
+    def test_each_instruments_best_is_the_model_with_the_most_a_session(self):
+        rows = [
+            {"model_key": model, "ticker": ticker, "per_session": per_session}
+            for model, ticker, per_session in (
+                ("highlow", "AAPL", 40.0), ("goodmoments", "AAPL", 90.0),
+                ("highlow2", "AAPL", -10.0), ("highlow", "MU", 120.0),
+            )
         ]
-        aapl = found[1]
-        assert (aapl["runner_up"], aapl["lead"], aapl["models"]) == ("highlow", 50.0, 3)
-        assert (aapl["session_std"], aapl["sharpe"]) == (180.0, 9.0)  # GoodMoments', the best's
-        assert found[0]["runner_up"] is None and found[0]["lead"] is None
+        assert ms.best_per_instrument(rows) == [rows[3], rows[1]]
 
     def test_weeks_start_on_monday(self):
         [series] = ms.base_series([job("a", {**WEEK1, **WEEK2})], bases={})
@@ -437,7 +429,6 @@ class TestSummaryFilters:
         app.multiselect[0].set_value(["MU"])
         self.run(app)
         assert self.shown(app) == {self.MU_HL}
-        assert list(self.table(app, "runner_up")["ticker"]) == ["MU"]
         assert set(self.table(app, "status")["ticker"]) == {"MU"}
         assert any("Showing 1 of the 3 pairs replayed." in c.value for c in app.caption)
         app.multiselect[0].set_value(["MU", "AMD"])
@@ -449,12 +440,10 @@ class TestSummaryFilters:
         self.run(app)
         assert self.shown(app) == {self.AMD_GM, self.MU_HL}
 
-    def test_one_model_still_names_the_best_of_every_model(self, app):
+    def test_one_model_on_every_instrument(self, app):
         app.segmented_control[1].set_value("highlow")
         self.run(app)
         assert self.shown(app) == {self.AMD_HL, self.MU_HL}
-        best = self.table(app, "runner_up").set_index("ticker")
-        assert best.loc["AMD", "model"] == "GoodMoments" and best.loc["AMD", "models"] == 2
 
     def untuned(self, app) -> "list[tuple[str, str]]":
         frame = self.table(app, "status")
@@ -470,8 +459,6 @@ class TestSummaryFilters:
         app.segmented_control[2].set_value(ms.TUNED)
         self.run(app)
         assert self.shown(app) == {self.AMD_HL}
-        best = self.table(app, "runner_up")
-        assert list(best["model"]) == ["HighLow"] and list(best["models"]) == [1]
         assert not any("status" in d.value.columns for d in app.dataframe)
         assert not any("Not tuned yet" in m.value for m in app.markdown)
 
@@ -552,30 +539,31 @@ class TestOpenTuningJob:
         assert "ml_pairs_opened" not in app.session_state
 
 
-def _best_table() -> None:
+def _pairs_table() -> None:
     import streamlit as st
 
     from simlab import app as sim_app
 
-    sim_app._render_ml_best(st.session_state["best"], "month")
+    sim_app._render_ml_pairs(st.session_state["rows"], "month")
 
 
 class TestSetOrchestra:
-    """The best-model table's boxes and its Set Orchestra button
-    (simlab/app.py, `orchestra_defaults`)."""
+    """The pairs table's boxes and the Set Orchestra button under it
+    (simlab/app.py, `orchestra_defaults`) -- on a table of each instrument's
+    best model until 2026-12-12."""
 
     @staticmethod
-    def best(ticker: str, model: str) -> dict:
-        return {"ticker": ticker, "model_key": model, "per_session": 10.0,
-                "session_std": 40.0, "sharpe": 3.97, "profit": 50.0,
-                "sessions": 5, "days_up": 3, "days_down": 2, "models": 1,
-                "runner_up": None, "runner_up_per_session": None, "lead": None}
+    def pair(ticker: str, model: str, per_session: float = 10.0) -> dict:
+        return {"ticker": ticker, "model_key": model, "per_session": per_session,
+                "return_pct": 0.01, "session_std": 40.0, "sharpe": 3.97,
+                "sessions": 5, "days_up": 3, "trades_per_session": 1.0,
+                "best_day": 60.0, "worst_day": -40.0, "skip_events": (), "job_ids": ["j"]}
 
     def run(self, rows):
         from streamlit.testing.v1 import AppTest
 
-        app = AppTest.from_function(_best_table, default_timeout=60)
-        app.session_state["best"] = rows
+        app = AppTest.from_function(_pairs_table, default_timeout=60)
+        app.session_state["rows"] = rows
         app.run()
         assert not app.exception, app.exception
         return app
@@ -584,7 +572,7 @@ class TestSetOrchestra:
         from agent_stonks import orchestra as ar
         from agent_stonks import orchestra_defaults
 
-        rows = [self.best("AAPL", "highlow"), self.best("AMD", "goodmoments")]
+        rows = [self.pair("AAPL", "highlow"), self.pair("AMD", "goodmoments")]
         assert "AAPL:highlow" in ar.default_pairs() and "AMD:goodmoments" not in ar.default_pairs()
         app = self.run(rows)
         app.button(key="ml_set_orchestra").click().run()
@@ -592,17 +580,27 @@ class TestSetOrchestra:
         assert ar.default_pairs() == ["AAPL:highlow"]
         assert "now opens on AAPL · HighLow" in app.success[0].value
 
+    def test_the_ticks_follow_the_tables_order(self):
+        """Rows are drawn by profit, not in the order they come in."""
+        from agent_stonks import orchestra_defaults
+
+        orchestra_defaults.set_pairs(["MU:highlow"])
+        app = self.run([self.pair("AMD", "goodmoments", 5.0), self.pair("MU", "highlow", 1.0),
+                        self.pair("AAPL", "highlow", 9.0)])
+        app.button(key="ml_set_orchestra").click().run()
+        assert orchestra_defaults.pairs() == ["MU:highlow"]
+
     def test_restore_brings_the_tuned_pairs_back(self):
         from agent_stonks import orchestra_defaults
 
         orchestra_defaults.set_pairs(["AMD:goodmoments"])
-        app = self.run([self.best("AMD", "goodmoments")])
+        app = self.run([self.pair("AMD", "goodmoments")])
         app.button(key="ml_restore_orchestra").click().run()
         assert orchestra_defaults.pairs() is None
         assert "tuned pairs again" in app.success[0].value
 
     def test_nothing_ticked_sets_nothing(self):
-        app = self.run([self.best("AMD", "goodmoments")])
+        app = self.run([self.pair("AMD", "goodmoments")])
         assert app.button(key="ml_set_orchestra").disabled
 
 

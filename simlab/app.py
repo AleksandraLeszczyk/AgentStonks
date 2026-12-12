@@ -7503,8 +7503,7 @@ def _ml_filters(
         help="**Best per instrument** shows each instrument on the one model whose base "
         "configuration made the most a session there over the window, so another window can "
         "show another model. It is picked on the same sessions it is shown over, which "
-        "flatters it. The *Best model per instrument* table below compares every model, "
-        "whatever is picked here.",
+        "flatters it.",
     ) or ml_summary.ALL_MODELS
     tuned = st.segmented_control(
         "Tuning", list(_ML_TUNING), format_func=_ML_TUNING.get,
@@ -7573,13 +7572,7 @@ def render_ml_summary_tab() -> None:
         if (not tickers or p["ticker"] in tickers) and (not one_model or p["model_key"] == model)
     ]
     if rows:
-        # An instrument's best is the best of every model, whichever are shown.
-        compared = [r for r in (ml_summary.pair_metrics(s, span) for s in pool) if r]
-        _render_ml_models(
-            rows, ml_summary.weekly(shown, span), name,
-            best=ml_summary.best_per_instrument(compared),
-            hidden={s.ticker for s in series} - {s.ticker for s in pool},
-        )
+        _render_ml_models(rows, ml_summary.weekly(shown, span), name)
     elif tuned != ml_summary.UNTUNED:
         # Untuned pairs mostly have no replay: those are what is listed below.
         st.info(
@@ -7657,13 +7650,7 @@ def _render_ml_untuned(pairs: "list[dict]", filtered: bool = False) -> None:
     })
 
 
-def _render_ml_models(
-    rows: "list[dict]", weekly: "list[dict]", window: str,
-    best: "list[dict]", hidden: "set[str]",
-) -> None:
-    """The pairs shown (`rows`, `weekly`), and between them the best model of
-    each instrument (`best`), which compares every model whatever the model
-    filter; `hidden` is the instruments the filters leave no pair of."""
+def _render_ml_models(rows: "list[dict]", weekly: "list[dict]", window: str) -> None:
     models = ml_summary.model_metrics(rows)
     st.markdown("##### :material/leaderboard: Models in their base configuration")
     best_pair = max(rows, key=lambda r: r["per_session"])
@@ -7718,8 +7705,6 @@ def _render_ml_models(
         "worst": "Worst instrument",
     })
 
-    _render_ml_best(best, window, hidden)
-
     ordered = sorted(rows, key=lambda r: r["per_session"])
     fig = go.Figure()
     for m in models:
@@ -7742,12 +7727,44 @@ def _render_ml_models(
     )
     st.plotly_chart(_chart_layout(fig, height=max(280, 32 * len(rows) + 120)))
 
+    _render_ml_pairs(rows, window)
+
+    weeks = sorted({w["week"] for w in weekly})
+    if len(weeks) > 1:
+        pairs = [_ml_pair(r["model_key"], r["ticker"]) for r in ordered]
+        cells = {(_ml_pair(w["model_key"], w["ticker"]), w["week"]): w for w in weekly}
+        z = [[(cells.get((p, w)) or {}).get("per_session") for w in weeks] for p in pairs]
+        # A window rarely starts on a Monday, so its first week can be a day or two.
+        sessions = [[(cells.get((p, w)) or {}).get("sessions") or 0 for w in weeks] for p in pairs]
+        fig = go.Figure(go.Heatmap(
+            z=z, x=[f"w/c {_ml_day(w)}" for w in weeks], y=pairs, customdata=sessions,
+            text=[[_ml_usd(v) if v is not None else "" for v in row] for row in z],
+            texttemplate="%{text}", colorscale="RdYlGn", zmid=0, hoverongaps=False,
+            colorbar=dict(title="$ a session"),
+            hovertemplate="%{y}, %{x}: %{z:+,.2f} $ a session over %{customdata} "
+            "sessions<extra></extra>",
+        ))
+        fig.update_layout(title="Week by week: profit a session ($)")
+        st.plotly_chart(_chart_layout(fig, height=max(280, 32 * len(pairs) + 120)))
+
+
+def _render_ml_pairs(rows: "list[dict]", window: str) -> None:
+    """Every pair shown, the most profitable first: a click on its job opens
+    the job in the Tuning tab, and its box is what Set Orchestra takes
+    (`_render_ml_orchestra`)."""
+    money = st.column_config.NumberColumn
     by_profit = sorted(rows, key=lambda r: r["per_session"], reverse=True)
     table_jobs = [r["job_ids"] for r in by_profit]
-    # Keyed on a count each opened job raises, so the table comes back with
-    # nothing selected and the same job can be clicked again.
-    table_key = f"ml_pairs_{st.session_state.get(_ML_PAIRS_OPENED, 0)}"
-    st.dataframe(pd.DataFrame([
+    keys = [f"{r['ticker']}:{r['model_key']}" for r in by_profit]
+    current = default_orchestra_pairs()
+    # The boxes open ticked on the pairs Orchestra opens on now. Keyed on the
+    # pairs and that default, so other filters or a new default tick them
+    # afresh rather than keeping ticks made against other rows; and on a count
+    # each opened job raises, so the table comes back with no cell selected and
+    # the same job can be clicked again.
+    digest = hashlib.sha1(json.dumps([keys, current]).encode("utf-8")).hexdigest()[:8]
+    table_key = f"ml_pairs_{st.session_state.get(_ML_PAIRS_OPENED, 0)}_{digest}"
+    picked = st.dataframe(pd.DataFrame([
         {
             "ticker": r["ticker"],
             "model": _apple_model_label(r["model_key"]),
@@ -7764,7 +7781,9 @@ def _render_ml_models(
             "jobs": ", ".join(r["job_ids"]),
         }
         for r in by_profit
-    ]), hide_index=True, placeholder="—", key=table_key, selection_mode="single-cell",
+    ]), hide_index=True, placeholder="—", key=table_key,
+        selection_mode=["multi-row", "single-cell"],
+        selection_default={"selection": {"rows": [i for i, k in enumerate(keys) if k in current]}},
         on_select=lambda: _ml_open_job(table_key, table_jobs),
         column_config={
         "ticker": "Instrument",
@@ -7808,26 +7827,9 @@ def _render_ml_models(
     })
     st.caption(
         ":material/ads_click: Click a job under **Tuning jobs** to open its results in the "
-        "Tuning tab."
+        "Tuning tab. Tick the pairs Orchestra should open on and press **Set Orchestra**."
     )
-
-    weeks = sorted({w["week"] for w in weekly})
-    if len(weeks) > 1:
-        pairs = [_ml_pair(r["model_key"], r["ticker"]) for r in ordered]
-        cells = {(_ml_pair(w["model_key"], w["ticker"]), w["week"]): w for w in weekly}
-        z = [[(cells.get((p, w)) or {}).get("per_session") for w in weeks] for p in pairs]
-        # A window rarely starts on a Monday, so its first week can be a day or two.
-        sessions = [[(cells.get((p, w)) or {}).get("sessions") or 0 for w in weeks] for p in pairs]
-        fig = go.Figure(go.Heatmap(
-            z=z, x=[f"w/c {_ml_day(w)}" for w in weeks], y=pairs, customdata=sessions,
-            text=[[_ml_usd(v) if v is not None else "" for v in row] for row in z],
-            texttemplate="%{text}", colorscale="RdYlGn", zmid=0, hoverongaps=False,
-            colorbar=dict(title="$ a session"),
-            hovertemplate="%{y}, %{x}: %{z:+,.2f} $ a session over %{customdata} "
-            "sessions<extra></extra>",
-        ))
-        fig.update_layout(title="Week by week: profit a session ($)")
-        st.plotly_chart(_chart_layout(fig, height=max(280, 32 * len(pairs) + 120)))
+    _render_ml_orchestra(keys, picked.selection.rows, window)
 
 
 # How many jobs the pairs table has opened, which keys the table afresh.
@@ -7864,62 +7866,14 @@ def _ml_restore_orchestra() -> None:
     st.session_state[_ML_ORCHESTRA_DONE] = "restored"
 
 
-def _render_ml_best(best: "list[dict]", window: str, hidden: "set[str]" = frozenset()) -> None:
-    """Best model per instrument, a box to tick on each row, and under it the
-    button that makes the ticked pairs Orchestra's default pairs
-    (`orchestra_defaults`): what its pair picker opens on, live and here.
-
-    The boxes open ticked on the pairs Orchestra opens on now. The table's key
-    carries its pairs and that default, so another window or a new default
-    ticks them afresh rather than keeping ticks made against other rows.
-
-    `hidden` is the instruments the filters leave no pair of: the button
-    replaces the default whole, so a pair of it on one of them is named as
-    about to go."""
-    money = st.column_config.NumberColumn
-    st.markdown("**Best model per instrument**")
-    keys = [f"{b['ticker']}:{b['model_key']}" for b in best]
+def _render_ml_orchestra(keys: "list[str]", ticked: "list[int]", window: str) -> None:
+    """Under the pairs table, the button that makes its ticked pairs
+    Orchestra's default pairs (`orchestra_defaults`): what its pair picker
+    opens on, live and here. `keys` are the table's rows as racer keys. The
+    button replaces the default whole, so a pair of it the table does not show
+    is named as about to go."""
     current = default_orchestra_pairs()
-    digest = hashlib.sha1(json.dumps([keys, current]).encode("utf-8")).hexdigest()[:8]
-    picked = st.dataframe(pd.DataFrame([
-        {
-            "ticker": b["ticker"],
-            "model": _ml_model(b["model_key"]),
-            "per_session": b["per_session"],
-            "session_std": b["session_std"],
-            "sharpe": b["sharpe"],
-            "days": f"{b['days_up']} up · {b['days_down']} down of {b['sessions']}",
-            "runner_up": _ml_model(b["runner_up"]) if b["runner_up"] else None,
-            "runner_up_per_session": b["runner_up_per_session"],
-            "lead": b["lead"],
-            "models": b["models"],
-        }
-        for b in best
-    ]), hide_index=True, placeholder="—", column_config={
-        "ticker": "Instrument",
-        "model": "Best model",
-        "per_session": money("Profit a session ($)", format="%+.2f"),
-        "session_std": money(
-            "Std a session ($)", format="%.2f",
-            help="The standard deviation of the best model's profit from session to "
-            "session over the window.",
-        ),
-        "sharpe": _ml_sharpe_column("The best model's "),
-        "days": "Days",
-        "runner_up": "Runner-up",
-        "runner_up_per_session": money("Runner-up a session ($)", format="%+.2f"),
-        "lead": money(
-            "Lead a session ($)", format="%+.2f",
-            help="How much more the best model made a session than the runner-up.",
-        ),
-        "models": st.column_config.NumberColumn(
-            "Models compared",
-            help="How many models have a replay of their base on this instrument in the window.",
-        ),
-    }, key=f"ml_best_{digest}", on_select="rerun", selection_mode="multi-row",
-        selection_default={"selection": {"rows": [i for i, k in enumerate(keys) if k in current]}},
-    )
-    chosen = [keys[i] for i in picked.selection.rows]
+    chosen = [keys[i] for i in ticked if i < len(keys)]
     offered = set(orchestra_all_pairs())
     racers = [k for k in chosen if k in offered]
     with st.container(horizontal=True, vertical_alignment="center"):
@@ -7938,12 +7892,12 @@ def _render_ml_best(best: "list[dict]", window: str, hidden: "set[str]" = frozen
                 help="Orchestra opens on every pair SimLab's tuning has picked levels for, "
                 "as it did before a default was set here.",
             )
-    dropped = [k for k in current if k.partition(":")[0] in hidden]
+    dropped = [k for k in current if k not in keys]
     if dropped and racers:
         st.caption(
             f":material/warning: Set Orchestra would also drop "
-            f"{', '.join(racer_label(k) for k in dropped)}: the filters above hide "
-            f"{'it' if len(dropped) == 1 else 'them'}, and only the ticked pairs are kept."
+            f"{', '.join(racer_label(k) for k in dropped)}: not in the table above, and only "
+            "the ticked pairs are kept."
         )
     left_out = [k for k in chosen if k not in offered]
     if left_out:
