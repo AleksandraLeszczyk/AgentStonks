@@ -7429,8 +7429,11 @@ _ML_WINDOWS = {
     ml_summary.ALL: "All tuning data",
 }
 # One colour per model on the bar chart, by its place in the registry, so a
-# model keeps its colour whatever the window or the ranking.
-_ML_MODEL_COLORS = ["#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#f472b6", "#facc15", "#818cf8"]
+# model keeps its colour whatever the window or the ranking. A model added to
+# the registry needs one added here, or it shares the first model's.
+_ML_MODEL_COLORS = [
+    "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#f472b6", "#facc15", "#818cf8", "#b45309",
+]
 
 
 def _ml_model_color(model_key: str) -> str:

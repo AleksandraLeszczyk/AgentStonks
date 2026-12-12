@@ -547,6 +547,15 @@ def _pairs_table() -> None:
     sim_app._render_ml_pairs(st.session_state["rows"], "month")
 
 
+def test_every_model_has_a_colour_of_its_own():
+    """HighLow + GoodMoments, the eighth, was drawn in HighLow's until 2026-12-12."""
+    from agent_stonks import apple_models
+    from simlab import app as sim_app
+
+    colors = [sim_app._ml_model_color(key) for key in apple_models.MODELS]
+    assert len(set(colors)) == len(colors)
+
+
 class TestSetOrchestra:
     """The pairs table's boxes and the Set Orchestra button under it
     (simlab/app.py, `orchestra_defaults`) -- on a table of each instrument's
