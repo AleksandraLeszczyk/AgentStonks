@@ -57,6 +57,11 @@ WINDOW_DAYS = {WEEK: 7, MONTH: 30, ALL: None}
 # The model filter's two choices that are not a model's key (`pick_series`).
 ALL_MODELS = "all_models"
 BEST_MODEL = "best_model"
+# The tuning filter's choices: the pairs with a base configuration set from
+# tuning (`BaseSeries.tuned`), every pair, and those without (`untuned_pairs`).
+TUNED = "tuned"
+ANY_TUNING = "any"
+UNTUNED = "untuned"
 
 # What the calendar calls its categories, in `event_days`' names where it has
 # one; the rest -- FOMC days, product events -- are kept under their own, since
@@ -90,7 +95,7 @@ class BaseSeries:
     job_ids: "list[str]" = field(default_factory=list)
     created_at: str = ""
     # When the stored base was set; with `FROM_JOB`, set only when the pair has
-    # a base no job has replayed, so the fallback can say so.
+    # a base no job has replayed.
     base_set_at: str = ""
     daily: "dict[str, float]" = field(default_factory=dict)
     sat_out: "set[str]" = field(default_factory=set)
@@ -102,6 +107,12 @@ class BaseSeries:
     # Buy fills a session, as the replay read for it counted them
     # (`_session_buys`); a session missing has no count.
     buys: "dict[str, float]" = field(default_factory=dict)
+
+    @property
+    def tuned(self) -> bool:
+        """Whether the pair has a base configuration set from tuning, replayed
+        by a job or not."""
+        return self.source == FROM_BASE or bool(self.base_set_at)
 
     @property
     def last_day(self) -> str:
@@ -384,9 +395,7 @@ def untuned_pairs(
     replayed has a base, and is not listed."""
     pairs = registry_pairs() if pairs is None else pairs
     replayed = {(s.model_key, s.ticker): s for s in series}
-    tuned = {
-        key for key, s in replayed.items() if s.source == FROM_BASE or s.base_set_at
-    }
+    tuned = {key for key, s in replayed.items() if s.tuned}
     by_pair: "dict[tuple[str, str], list[dict]]" = {}
     for job in sorted(jobs, key=lambda j: str(j.get("created_at") or ""), reverse=True):
         if tuning.is_derived(job):
@@ -541,14 +550,20 @@ def best_per_instrument(rows: "list[dict]") -> "list[dict]":
 
 
 def pick_series(
-    series: "list[BaseSeries]", span: "tuple[str, str]", tickers=(), model: str = ALL_MODELS
+    series: "list[BaseSeries]", span: "tuple[str, str]", tickers=(), model: str = ALL_MODELS,
+    tuning: str = ANY_TUNING,
 ) -> "list[BaseSeries]":
     """The pairs the summary's filters leave, in `series`' order: those of
-    `tickers` (every instrument while none is picked) on `model` -- one model's
-    key, every model (`ALL_MODELS`), or each instrument's best over `span`
-    (`BEST_MODEL`, `best_per_instrument`), where an instrument with no session
-    in it has none."""
-    found = [s for s in series if not tickers or s.ticker in tickers]
+    `tickers` (every instrument while none is picked), tuned or not as
+    `tuning` says, on `model` -- one model's key, every model (`ALL_MODELS`),
+    or each instrument's best of them over `span` (`BEST_MODEL`,
+    `best_per_instrument`), where an instrument with no session in it has
+    none."""
+    found = [
+        s for s in series
+        if (not tickers or s.ticker in tickers)
+        and (tuning == ANY_TUNING or s.tuned == (tuning == TUNED))
+    ]
     if model == ALL_MODELS:
         return found
     if model != BEST_MODEL:

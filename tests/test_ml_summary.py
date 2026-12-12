@@ -322,6 +322,29 @@ class TestPickSeries:
         assert self.pairs(model=ms.BEST_MODEL) == [("AMD", "goodmoments"), ("MU", "highlow")]
         assert self.pairs(["MU"], ms.BEST_MODEL) == [("MU", "highlow")]
 
+    def test_tuned_pairs_are_the_ones_with_a_base_set_replayed_or_not(self):
+        jobs = [job("a", WEEK2, grid={0.5: WEEK2}), job("b", WEEK2, ticker="MU"),
+                job("c", WEEK2, ticker="TMO")]
+        bases = {**stored(0.5), **stored(0.4, ticker="MU")}  # MU's no job replayed
+        series = ms.base_series(jobs, bases)
+        span = ms.window(series, ms.ALL)
+
+        def left(tuning, *args):
+            return [s.ticker for s in ms.pick_series(series, span, *args, tuning=tuning)]
+
+        assert left(ms.TUNED) == ["AMD", "MU"] and left(ms.UNTUNED) == ["TMO"]
+        assert left(ms.ANY_TUNING) == ["AMD", "MU", "TMO"]
+        assert left(ms.TUNED, ["MU", "TMO"]) == ["MU"]
+
+    def test_the_best_is_among_the_tuned_ones_when_only_they_are_shown(self):
+        jobs = [job("a", WEEK2),
+                job("b", {d: 2 * p for d, p in WEEK2.items()}, model="goodmoments")]
+        series = ms.base_series(jobs, stored(0.4))
+        span = ms.window(series, ms.ALL)
+        for tuning, best in ((ms.ANY_TUNING, "goodmoments"), (ms.TUNED, "highlow")):
+            [found] = ms.pick_series(series, span, model=ms.BEST_MODEL, tuning=tuning)
+            assert found.model_key == best
+
     def test_another_window_can_have_another_best(self):
         assert self.pairs(["MU", "TMO"], ms.BEST_MODEL, span=("2026-10-05", "2026-10-09")) == [
             ("MU", "goodmoments"), ("TMO", "highlow"),
@@ -335,10 +358,20 @@ def _summary_tab() -> None:
 
 
 class TestSummaryFilters:
-    """The two filters under the window's, on the whole tab (simlab/app.py)."""
+    """The filters under the window's, on the whole tab (simlab/app.py): AMD on
+    HighLow is tuned, with a base no job replayed; AMD on GoodMoments and MU
+    are replayed with no base set; TMO has no job."""
+
+    PAIRS = [("highlow", "AMD"), ("highlow", "MU"), ("highlow", "TMO"), ("goodmoments", "AMD")]
 
     @pytest.fixture
-    def app(self, monkeypatch):
+    def app(self, opened):
+        """The tab on every pair, tuned or not."""
+        opened.segmented_control[2].set_value(ms.ANY_TUNING)
+        return self.run(opened)
+
+    @pytest.fixture
+    def opened(self, monkeypatch):
         from streamlit.testing.v1 import AppTest
 
         from simlab import app as sim_app
@@ -356,7 +389,8 @@ class TestSummaryFilters:
 
         monkeypatch.setattr(sim_app.sim_tuning, "list_jobs", lambda: jobs)
         monkeypatch.setattr(sim_app.sim_data, "list_datasets", lambda: [])
-        monkeypatch.setattr(ms, "stored_bases", lambda: {})
+        monkeypatch.setattr(ms, "stored_bases", lambda: stored(0.4))
+        monkeypatch.setattr(ms, "registry_pairs", lambda: self.PAIRS)
         monkeypatch.setattr(ms, "events_by_day", events)
         app = AppTest.from_function(_summary_tab, default_timeout=60)
         return self.run(app)
@@ -379,13 +413,25 @@ class TestSummaryFilters:
     AMD_HL, AMD_GM = ("AMD", "HighLow model"), ("AMD", "GoodMoments model")
     MU_HL = ("MU", "HighLow model")
 
-    def test_it_opens_on_every_pair(self, app):
-        [picker] = app.multiselect
-        _, model = app.segmented_control
-        assert (picker.options, picker.value) == (["AMD", "MU"], [])
+    def test_it_opens_on_the_tuned_pairs_of_every_instrument_and_model(self, opened):
+        [picker] = opened.multiselect
+        _, model, tuning = opened.segmented_control
+        assert (picker.options, picker.value) == (["AMD", "MU", "TMO"], [])
         assert model.options == ["All models", "Best per instrument", "HighLow", "GoodMoments"]
-        assert model.value == ms.ALL_MODELS
+        assert tuning.options == ["Only tuned models", "All models", "Untuned models"]
+        assert (model.value, tuning.value) == (ms.ALL_MODELS, ms.TUNED)
+        assert self.shown(opened) == {self.AMD_HL}
+
+    def test_all_models_are_every_pair(self, app):
         assert self.shown(app) == {self.AMD_HL, self.AMD_GM, self.MU_HL}
+
+    def test_with_nothing_tuned_to_show_it_says_what_the_filter_hides(self, opened):
+        opened.multiselect[0].set_value(["MU"])
+        self.run(opened)
+        assert opened.info[0].value == (
+            "No tuning job has replayed a base configuration on MU in this window. "
+            "The Tuning filter hides 1 untuned pair."
+        )
 
     def test_instruments_narrow_every_table(self, app):
         app.multiselect[0].set_value(["MU"])
@@ -393,7 +439,7 @@ class TestSummaryFilters:
         assert self.shown(app) == {self.MU_HL}
         assert list(self.table(app, "runner_up")["ticker"]) == ["MU"]
         assert set(self.table(app, "status")["ticker"]) == {"MU"}
-        assert any("Showing 1 of 3 pairs." in c.value for c in app.caption)
+        assert any("Showing 1 of the 3 pairs replayed." in c.value for c in app.caption)
         app.multiselect[0].set_value(["MU", "AMD"])
         self.run(app)
         assert len(self.shown(app)) == 3
@@ -409,6 +455,39 @@ class TestSummaryFilters:
         assert self.shown(app) == {self.AMD_HL, self.MU_HL}
         best = self.table(app, "runner_up").set_index("ticker")
         assert best.loc["AMD", "model"] == "GoodMoments" and best.loc["AMD", "models"] == 2
+
+    def untuned(self, app) -> "list[tuple[str, str]]":
+        frame = self.table(app, "status")
+        return list(zip(frame["ticker"], frame["model"]))
+
+    def test_a_base_no_job_replayed_brings_no_warning(self, app):
+        """One for nearly every pair once a new rule is switched on in every
+        base: too many to read (2026-12-12, the user's)."""
+        assert not any("has not been replayed" in c.value for c in app.caption)
+        assert not app.warning
+
+    def test_only_tuned_models_leaves_out_the_untuned_and_their_table(self, app):
+        app.segmented_control[2].set_value(ms.TUNED)
+        self.run(app)
+        assert self.shown(app) == {self.AMD_HL}
+        best = self.table(app, "runner_up")
+        assert list(best["model"]) == ["HighLow"] and list(best["models"]) == [1]
+        assert not any("status" in d.value.columns for d in app.dataframe)
+        assert not any("Not tuned yet" in m.value for m in app.markdown)
+
+    def test_untuned_models_are_the_table_and_the_numbers_of_those_replayed(self, app):
+        assert self.untuned(app) == [self.AMD_GM, self.MU_HL, ("TMO", "HighLow model")]
+        app.segmented_control[2].set_value(ms.UNTUNED)
+        self.run(app)
+        assert self.shown(app) == {self.AMD_GM, self.MU_HL}
+        assert self.untuned(app) == [self.AMD_GM, self.MU_HL, ("TMO", "HighLow model")]
+
+    def test_an_untuned_pair_with_no_replay_is_listed_alone(self, app):
+        app.multiselect[0].set_value(["TMO"])
+        app.segmented_control[2].set_value(ms.UNTUNED)
+        self.run(app)
+        assert self.untuned(app) == [("TMO", "HighLow model")]
+        assert len(app.dataframe) == 1 and not app.info
 
     def test_event_days_are_dated_by_every_pair_whatever_is_shown(self, app):
         app.multiselect[0].set_value(["MU"])

@@ -7468,15 +7468,25 @@ def _ml_usd(value: float) -> str:
     return f"{'+' if value >= 0 else '-'}${abs(value):,.0f}"
 
 
-def _ml_filters(series: "list[ml_summary.BaseSeries]") -> "tuple[list[str], str]":
-    """The instruments picked (none: every one) and the model filter's choice
-    (`ml_summary.pick_series`), off two switches under the window's
-    (2026-12-12, the user's). Both offer only what a tuning job has replayed."""
-    tickers = sorted({s.ticker for s in series})
-    replayed = {s.model_key for s in series}
+_ML_TUNING = {
+    ml_summary.TUNED: "Only tuned models",
+    ml_summary.ANY_TUNING: "All models",
+    ml_summary.UNTUNED: "Untuned models",
+}
+
+
+def _ml_filters(
+    series: "list[ml_summary.BaseSeries]", untuned: "list[dict]"
+) -> "tuple[list[str], str, str]":
+    """The instruments picked (none: every one) and what the model and the
+    tuning filters are on (`ml_summary.pick_series`), off three switches under
+    the window's (2026-12-12, the user's). The first two offer what the tab
+    has something on: a pair a tuning job has replayed, or an untuned one."""
+    tickers = sorted({s.ticker for s in series} | {p["ticker"] for p in untuned})
+    listed = {s.model_key for s in series} | {p["model_key"] for p in untuned}
     models = [
         ml_summary.ALL_MODELS, ml_summary.BEST_MODEL,
-        *(key for key in apple_models.MODELS if key in replayed),
+        *(key for key in apple_models.MODELS if key in listed),
     ]
     labels = {ml_summary.ALL_MODELS: "All models", ml_summary.BEST_MODEL: "Best per instrument"}
     # A pick whose last job has since been deleted is no longer offered.
@@ -7496,7 +7506,14 @@ def _ml_filters(series: "list[ml_summary.BaseSeries]") -> "tuple[list[str], str]
         "flatters it. The *Best model per instrument* table below compares every model, "
         "whatever is picked here.",
     ) or ml_summary.ALL_MODELS
-    return picked, model
+    tuned = st.segmented_control(
+        "Tuning", list(_ML_TUNING), format_func=_ML_TUNING.get,
+        default=ml_summary.TUNED, required=True, key="ml_summary_tuning",
+        help="A tuned model has a base configuration set from the Tuning tab on that "
+        "instrument. An untuned one has none and is listed under *Not tuned yet*; it has "
+        "numbers too only if a tuning job has replayed it.",
+    ) or ml_summary.TUNED
+    return picked, model, tuned
 
 
 def render_ml_summary_tab() -> None:
@@ -7509,8 +7526,9 @@ def render_ml_summary_tab() -> None:
         "base or any square of its grid — so setting another base updates everything "
         "below. A replay that differs from the base only by trading special days the base "
         "leaves out counts too: those days are flat sessions in the profits and returns, "
-        "and show what they made in the event table. A pair with no base stored is read "
-        "from the base of its job reaching the latest session."
+        "and show what they made in the event table. A pair with no base stored, or whose "
+        "base no job has replayed exactly, is read from the base of its job reaching the "
+        "latest session."
     )
     jobs = sim_tuning.list_jobs()
     series = ml_summary.base_series(jobs)
@@ -7528,14 +7546,15 @@ def render_ml_summary_tab() -> None:
     ) or ml_summary.MONTH
     # The window is counted over every pair, so the filters never move it.
     span = ml_summary.window(series, name)
-    tickers, model = _ml_filters(series)
+    tickers, model, tuned = _ml_filters(series, untuned)
     one_model = model not in (ml_summary.ALL_MODELS, ml_summary.BEST_MODEL)
-    on_tickers = ml_summary.pick_series(series, span, tickers)
-    shown = ml_summary.pick_series(series, span, tickers, model)
+    # Every model of the instruments picked, and of those the ones shown.
+    pool = ml_summary.pick_series(series, span, tickers, tuning=tuned)
+    shown = ml_summary.pick_series(pool, span, model=model)
     rows = [r for r in (ml_summary.pair_metrics(s, span) for s in shown) if r]
     # What the best of each instrument was not compared with is worth naming too.
     missing = [
-        _ml_pair(s.model_key, s.ticker) for s in (shown if one_model else on_tickers)
+        _ml_pair(s.model_key, s.ticker) for s in (shown if one_model else pool)
         if s.last_day < span[0]
     ]
     first = min(d for s in series for d in s.daily if d >= span[0])
@@ -7544,37 +7563,39 @@ def render_ml_summary_tab() -> None:
         "the latest session any tuning job has replayed. Every session counts, traded or "
         "not, and each pair is its own account at the job's starting cash."
         + (f" Not replayed in this window: {', '.join(missing)}." if missing else "")
-        + (f" Showing {len(shown)} of {len(series)} pairs." if len(shown) < len(series) else "")
+        + (
+            f" Showing {len(shown)} of the {len(series)} pairs replayed."
+            if len(shown) < len(series) else ""
+        )
     )
-    for s in shown:
-        if s.source == ml_summary.FROM_JOB and s.base_set_at:
-            st.caption(
-                f":material/warning: {_ml_pair(s.model_key, s.ticker)}'s base configuration, "
-                f"set {s.base_set_at[:10]}, has not been replayed by any tuning job, so it is "
-                f"read from job `{s.job_ids[0]}`'s base. Start a tuning job from it to see it here."
-            )
+    untuned = [
+        p for p in untuned
+        if (not tickers or p["ticker"] in tickers) and (not one_model or p["model_key"] == model)
+    ]
     if rows:
         # An instrument's best is the best of every model, whichever are shown.
-        compared = [r for r in (ml_summary.pair_metrics(s, span) for s in on_tickers) if r]
+        compared = [r for r in (ml_summary.pair_metrics(s, span) for s in pool) if r]
         _render_ml_models(
             rows, ml_summary.weekly(shown, span), name,
-            best=ml_summary.best_per_instrument(compared), tickers=tickers,
+            best=ml_summary.best_per_instrument(compared),
+            hidden={s.ticker for s in series} - {s.ticker for s in pool},
         )
-    else:
+    elif tuned != ml_summary.UNTUNED:
+        # Untuned pairs mostly have no replay: those are what is listed below.
         st.info(
             "No tuning job has replayed "
             + (f"{_ml_model(model)}'s base configuration" if one_model else "a base configuration")
-            + (f" on {', '.join(tickers)}" if tickers else "") + " in this window.",
+            + (f" on {', '.join(tickers)}" if tickers else "") + " in this window."
+            # The filter opens on the tuned ones, so what it hides is said here.
+            + (
+                f" The Tuning filter hides {len(untuned)} untuned "
+                f"pair{'s' if len(untuned) != 1 else ''}."
+                if tuned == ml_summary.TUNED and untuned else ""
+            ),
             icon=":material/filter_alt_off:",
         )
-    _render_ml_untuned(
-        [
-            p for p in untuned
-            if (not tickers or p["ticker"] in tickers)
-            and (not one_model or p["model_key"] == model)
-        ],
-        filtered=bool(tickers) or one_model,
-    )
+    if tuned != ml_summary.TUNED:
+        _render_ml_untuned(untuned, filtered=bool(tickers) or one_model)
     if rows:
         st.divider()
         _render_ml_events(shown, span, dated_by=series)
@@ -7638,11 +7659,11 @@ def _render_ml_untuned(pairs: "list[dict]", filtered: bool = False) -> None:
 
 def _render_ml_models(
     rows: "list[dict]", weekly: "list[dict]", window: str,
-    best: "list[dict]", tickers: "list[str]",
+    best: "list[dict]", hidden: "set[str]",
 ) -> None:
     """The pairs shown (`rows`, `weekly`), and between them the best model of
     each instrument (`best`), which compares every model whatever the model
-    filter; `tickers` is the instrument filter (`_ml_filters`)."""
+    filter; `hidden` is the instruments the filters leave no pair of."""
     models = ml_summary.model_metrics(rows)
     st.markdown("##### :material/leaderboard: Models in their base configuration")
     best_pair = max(rows, key=lambda r: r["per_session"])
@@ -7697,7 +7718,7 @@ def _render_ml_models(
         "worst": "Worst instrument",
     })
 
-    _render_ml_best(best, window, tickers)
+    _render_ml_best(best, window, hidden)
 
     ordered = sorted(rows, key=lambda r: r["per_session"])
     fig = go.Figure()
@@ -7843,7 +7864,7 @@ def _ml_restore_orchestra() -> None:
     st.session_state[_ML_ORCHESTRA_DONE] = "restored"
 
 
-def _render_ml_best(best: "list[dict]", window: str, tickers: "list[str]" = ()) -> None:
+def _render_ml_best(best: "list[dict]", window: str, hidden: "set[str]" = frozenset()) -> None:
     """Best model per instrument, a box to tick on each row, and under it the
     button that makes the ticked pairs Orchestra's default pairs
     (`orchestra_defaults`): what its pair picker opens on, live and here.
@@ -7852,8 +7873,9 @@ def _render_ml_best(best: "list[dict]", window: str, tickers: "list[str]" = ()) 
     carries its pairs and that default, so another window or a new default
     ticks them afresh rather than keeping ticks made against other rows.
 
-    `tickers` is the instrument filter: the button replaces the default whole,
-    so a pair of it on an instrument filtered out is named as about to go."""
+    `hidden` is the instruments the filters leave no pair of: the button
+    replaces the default whole, so a pair of it on one of them is named as
+    about to go."""
     money = st.column_config.NumberColumn
     st.markdown("**Best model per instrument**")
     keys = [f"{b['ticker']}:{b['model_key']}" for b in best]
@@ -7916,12 +7938,12 @@ def _render_ml_best(best: "list[dict]", window: str, tickers: "list[str]" = ()) 
                 help="Orchestra opens on every pair SimLab's tuning has picked levels for, "
                 "as it did before a default was set here.",
             )
-    hidden = [k for k in current if tickers and k.partition(":")[0] not in tickers]
-    if hidden and racers:
+    dropped = [k for k in current if k.partition(":")[0] in hidden]
+    if dropped and racers:
         st.caption(
             f":material/warning: Set Orchestra would also drop "
-            f"{', '.join(racer_label(k) for k in hidden)}: the instrument filter hides "
-            f"{'it' if len(hidden) == 1 else 'them'}, and only the ticked pairs are kept."
+            f"{', '.join(racer_label(k) for k in dropped)}: the filters above hide "
+            f"{'it' if len(dropped) == 1 else 'them'}, and only the ticked pairs are kept."
         )
     left_out = [k for k in chosen if k not in offered]
     if left_out:
