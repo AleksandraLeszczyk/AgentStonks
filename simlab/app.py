@@ -5080,7 +5080,10 @@ def _render_tuning_prior(
         "combinations over the datasets picked"
     )
     marks = _tuning_current_marks(spec, axes)
-    view = _tuning_view_picker(axes, marks, key="tune_prior_view")
+    view = _tuning_view_picker(
+        axes, marks, key="tune_prior_view",
+        current=(_tuning_current_place(spec, axes) or {}).get("overrides"),
+    )
     _render_tuning_charts([
         (
             f"tune_prior_heat_{index}",
@@ -5178,12 +5181,28 @@ def _tuning_shown_cell(job: dict, name: str, chosen: "dict | None") -> "dict | N
     return sim_tuning.cell_at(job, name, chosen)
 
 
-# The two ways a grid's heatmap collapses a parameter past its second, as
-# the switch beside its values names them.
+# The bests a grid's heatmap collapses a parameter past its second to.
+_SLICE_BEST_LABELS = {
+    sim_tuning.SLICE_SHARPE: "Best Sharpe",
+    sim_tuning.SLICE_PROFIT: "Best profit",
+    sim_tuning.SLICE_WIN_RATE: "Best win rate",
+}
+# The switch entry that holds a parameter at the current configuration's value
+# (`_tuning_view_picker`), which hands it on as that value.
+_SLICE_CURRENT = "current"
+# What the switch offers beside the parameter's values, as it names them.
 _SLICE_LABELS = {
-    sim_tuning.SLICE_BEST: "Best of all",
+    **_SLICE_BEST_LABELS,
+    _SLICE_CURRENT: "Current pick",
     sim_tuning.SLICE_MEAN: "Average",
 }
+
+
+def _slice_best_phrase(view: str) -> str:
+    """A best view inside a sentence: "best Sharpe"."""
+    label = _SLICE_BEST_LABELS[view]
+    return label[0].lower() + label[1:]
+
 
 # The clicked configuration's mark: a hue the heatmaps' red-yellow-green scale
 # never uses, so it shows on any square.
@@ -5234,13 +5253,19 @@ def _tuning_axes_picker(axes: list[dict], key: str) -> list[dict]:
     return shown
 
 
-def _tuning_view_picker(axes: list[dict], marks: dict, key: str) -> list:
+def _tuning_view_picker(
+    axes: list[dict], marks: dict, key: str, current: "dict | None" = None
+) -> list:
     """Which view of each parameter past the first two the heatmaps show, one
     switch each; empty with fewer axes. The first two are the heatmap's, in
     whatever order they were put (`_tuning_axes_picker`).
 
-    An index into an axis's values draws the grid at that value; `SLICE_BEST`
-    and `SLICE_MEAN` collapse the axis (`tuning.slice_cells`). Each starts on
+    An index into an axis's values draws the grid at that value; `SLICE_BESTS`
+    and `SLICE_MEAN` collapse the axis (`tuning.slice_cells`). "Current pick"
+    (2026-12-12, the user's) comes back as the index of the value the pair's
+    current configuration has, and follows it when another is set; `current`
+    is that configuration's values of the swept parameters, and a switch whose
+    parameter was not swept at its own does not offer it. Each starts on
     the slice the first of `marks` sits on -- the current configuration, else
     the best profit, on a job's results -- so the heatmap opens on an outline.
 
@@ -5255,25 +5280,49 @@ def _tuning_view_picker(axes: list[dict], marks: dict, key: str) -> list:
         default = next(
             (values.index(o[name]) for o in marks.values() if o and o.get(name) in values), 0
         )
+        options = [*range(len(values)), *_SLICE_LABELS]
+        own = (current or {}).get(name)
+        if own in values:
+            current_help = (
+                f"**Current pick** holds {param} at the pair's current configuration's value, "
+                f"{sim_tuning.axis_tick(name, own)}."
+            )
+        else:
+            options.remove(_SLICE_CURRENT)
+            current_help = (
+                "There is no **Current pick** here: the pair's current configuration has "
+                f"{param} {sim_tuning.axis_tick(name, own)}, which was not swept."
+                if own is not None else ""
+            )
+        widget = f"{key}_{name}_{len(values)}"
+        if st.session_state.get(widget, default) not in options:
+            # On Current pick when a configuration off this axis became current.
+            del st.session_state[widget]
         view = st.segmented_control(
-            param, [*range(len(values)), *_SLICE_LABELS], default=default, required=True,
+            param, options, default=default, required=True,
             format_func=lambda o, name=name, values=values: (
                 _SLICE_LABELS.get(o) or sim_tuning.axis_tick(name, values[o])
             ),
-            key=f"{key}_{name}_{len(values)}",
-            help=f"The heatmaps show {on_heatmap}. A value of {param} draws "
-            f"the grid at that value. **Best of all** draws each square at whichever "
-            f"{param} made the most there — the hover names it. **Average** draws each "
-            f"square's profit a session and its std averaged over every {param} the "
+            key=widget,
+            help=f"The heatmaps show {on_heatmap}, each square its profit a session. A value "
+            f"of {param} draws the grid at that value. **Best Sharpe**, **Best profit** and "
+            f"**Best win rate** draw each square at whichever {param} has the highest Sharpe "
+            "ratio, profit or win rate in that square, so two squares can be at different "
+            "values — the hover names each one's. A square with no Sharpe ratio or win rate "
+            f"at any value (no trades, say) goes by profit. {current_help} **Average** draws "
+            f"each square's profit a session and its std averaged over every {param} the "
             "configuration accepts."
             + (
-                " With switches on both Best of all and Average, the average comes first: "
-                "each square is at the Best of all values whose average over the Average "
-                "parameters is highest."
+                " With one switch on a best and another on Average, the average comes first: "
+                "each square is at the value whose average over the Average parameters is "
+                "best. Switches on different bests are settled from the last to the first: "
+                "the last one's best at each value of the one before it, then the best of "
+                "those."
                 if len(axes) > 3 else ""
             ),
         )
-        views.append(default if view is None else view)
+        view = default if view is None else view
+        views.append(values.index(own) if view == _SLICE_CURRENT else view)
     return views
 
 
@@ -5293,7 +5342,7 @@ def _tuning_view_heatmap(
     0.30)": its square's number is the slice's, not its own.
 
     `clickable` lets a click name the square's configuration: the values the
-    axes are held at, and on Best of all the values it won at. A square with an
+    axes are held at, and on a best view the values it won at. A square with an
     axis on Average is several configurations, so it names none.
     """
     cells = sim_tuning.with_session_stats(cells)
@@ -5305,8 +5354,8 @@ def _tuning_view_heatmap(
     titles = [title]
     for axis, v in zip(axes[2:], views):
         name, param = axis["name"], _tuning_param_label(axis["name"])
-        if v == sim_tuning.SLICE_BEST:
-            titles.append(f"best {param}")
+        if v in sim_tuning.SLICE_BESTS:
+            titles.append(f"{param} at {_slice_best_phrase(v)}")
         elif v == sim_tuning.SLICE_MEAN:
             titles.append(f"average over {param}")
         else:
@@ -5348,8 +5397,8 @@ def _tuning_hover_data(cell: "dict | None", metric: str = "per_session") -> list
     datasets, a line on the parameters past the second] for one cell's hover.
 
     The third line is empty except on a collapsed view (`tuning.slice_cells`):
-    which values of the collapsed parameters a square's best is at, and what
-    its average is over.
+    which values of the collapsed parameters a square's best is at and what
+    it is the best by, and what its average is over.
 
     Formatted here rather than in the hovertemplate: plotly ignores a format
     spec on a heatmap's nested `customdata`.
@@ -5365,13 +5414,20 @@ def _tuning_hover_data(cell: "dict | None", metric: str = "per_session") -> list
         note += f" · in profit on {cell['datasets_up']}/{cell['datasets']} datasets"
     further = []
     if best_of:
-        won = best_of["values"]
-        further.append(
-            "Best at "
-            + ", ".join(
+        won, at = best_of["values"], {}
+        for name, value in won.items():
+            at.setdefault(best_of["by"][name], []).append(
                 f"{_tuning_param_label(name)} {sim_tuning.axis_tick(name, value)}"
-                for name, value in won.items()
             )
+        line = " · ".join(
+            _slice_best_phrase(view)
+            # The one number a square and its hover do not show otherwise.
+            + (f" ({sim_tuning.win_rate(cell):.0f}%)" if view == sim_tuning.SLICE_WIN_RATE else "")
+            + f" at {', '.join(params)}"
+            for view, params in at.items()
+        )
+        further.append(
+            line[0].upper() + line[1:]
             + f" (of {best_of['count']} {'values' if len(won) == 1 else 'combinations'})"
         )
     if mean_of:
@@ -7219,7 +7275,10 @@ def _render_tuning_results(jobs: list[dict]) -> None:
     # The two parameters the heatmap is drawn over, any two of the grid's;
     # `shown` is the axes in that order, the heatmap's two first.
     shown = _tuning_axes_picker(axes, key=f"tune_axes_{job_id}")
-    view = _tuning_view_picker(shown, marks, key=f"tune_view_{job_id}")
+    place = _tuning_current_place(job["spec"], axes)
+    view = _tuning_view_picker(
+        shown, marks, key=f"tune_view_{job_id}", current=(place or {}).get("overrides")
+    )
     # An Average square is several configurations at once, so it cannot be one.
     clickable = sim_tuning.SLICE_MEAN not in view
     # Only the sum (since 2026-10-28, the user's: a heatmap per dataset was too
@@ -7269,9 +7328,9 @@ def _render_tuning_results(jobs: list[dict]) -> None:
             f"show of {further}. Every outline sits where its combination is on those "
             "two, whatever its own values there; held at one value, an outline at another "
             "names it in the legend, and the square's number is the view's, not its own — "
-            "the table above has its own. With switches on both Best of all and Average, "
-            "the average comes first: each square is at the Best of all values whose "
-            "average over the Average parameters is highest. A collapsed square fills in once "
+            "the table above has its own. With one switch on a best and another on "
+            "Average, the average comes first: each square is at the value whose average "
+            "over the Average parameters is best. A collapsed square fills in once "
             "every combination it needs has been replayed there, and refused combinations "
             "are left out of its average."
         )
@@ -7282,14 +7341,15 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         + (f"summed over all {len(names)} datasets" if len(names) > 1 else "of the grid")
         + (f", each among combinations trading on at least {share:.0%} of days" if share else "")
         + "; a win rate tie goes to the bigger profit."
-        + _tuning_current_note(_tuning_current_place(job["spec"], axes))
+        + _tuning_current_note(place)
     )
     st.caption(
         f":material/ads_click: Click a {'bar' if len(axes) == 1 else 'square'} to select "
         "that configuration for the table above and the session-by-session chart below; "
         "it is marked in magenta"
         + (
-            f" — on Best of all, at the {further if len(axes) == 3 else 'values'} it won at. "
+            " — on Best Sharpe, Best profit or Best win rate, at the "
+            f"{further if len(axes) == 3 else 'values'} it won at. "
             "An Average square is several configurations, so it cannot be clicked."
             if len(axes) > 2 else "."
         )

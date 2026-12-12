@@ -778,23 +778,24 @@ class TestThirdAxis:
         assert "invalid" in self.by_square(0)[(0.5, 0.2)]
 
     def test_best_takes_each_squares_best_value_and_names_it(self):
-        found = self.by_square(tu.SLICE_BEST)
+        found = self.by_square(tu.SLICE_PROFIT)
         assert {k: c["profit"] for k, c in found.items()} == {
             (0.3, 0.1): 400, (0.3, 0.2): -30, (0.5, 0.1): 50, (0.5, 0.2): 70,
         }
         assert found[(0.3, 0.1)]["best_of"] == {
-            "values": {"take_fraction": 0.75}, "count": 3,
+            "values": {"take_fraction": 0.75}, "by": {"take_fraction": tu.SLICE_PROFIT},
+            "count": 3,
         }
         # The winning cell as it is, not a re-scored one.
         assert found[(0.3, 0.1)]["days_traded"] == 400 % 5
 
     def test_best_ties_go_to_the_earlier_value(self):
-        assert self.by_square(tu.SLICE_BEST)[(0.5, 0.1)]["best_of"]["values"] == {
+        assert self.by_square(tu.SLICE_PROFIT)[(0.5, 0.1)]["best_of"]["values"] == {
             "take_fraction": 0.5,
         }
 
     def test_best_skips_a_refused_value(self):
-        assert self.by_square(tu.SLICE_BEST)[(0.5, 0.2)]["best_of"]["count"] == 2
+        assert self.by_square(tu.SLICE_PROFIT)[(0.5, 0.2)]["best_of"]["count"] == 2
 
     def test_the_average_is_over_every_value_the_configuration_accepts(self):
         found = self.by_square(tu.SLICE_MEAN)
@@ -813,7 +814,7 @@ class TestThirdAxis:
         finished square."""
         cells = [c for c in cells3(self.PROFITS)
                  if c["overrides"] != {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0}]
-        for view in (tu.SLICE_BEST, tu.SLICE_MEAN):
+        for view in (tu.SLICE_PROFIT, tu.SLICE_MEAN):
             found = self.by_square(view, cells)
             assert (0.3, 0.1) not in found and len(found) == 3
         # A slice that does not need the missing cell is unaffected.
@@ -821,7 +822,7 @@ class TestThirdAxis:
 
     def test_a_square_with_every_value_refused_is_refused(self):
         profits = {**self.PROFITS, (0.5, 0.2, 0.75): None, (0.5, 0.2, 1.0): None}
-        for view in (tu.SLICE_BEST, tu.SLICE_MEAN):
+        for view in (tu.SLICE_PROFIT, tu.SLICE_MEAN):
             found = self.by_square(view, cells3(profits))
             assert found[(0.5, 0.2)] == {"overrides": {"buy_k": 0.5, "sell_k": 0.2},
                                          "invalid": "refused"}
@@ -836,10 +837,10 @@ class TestThirdAxis:
 
     def test_a_grid_of_two_axes_is_returned_as_it_is(self):
         cells = cells_from(TestPick.PROFITS)
-        assert tu.slice_cells(cells, AXES, tu.SLICE_BEST) == cells
+        assert tu.slice_cells(cells, AXES, tu.SLICE_PROFIT) == cells
 
     def test_the_sum_slices_like_any_grid(self):
-        """Best of all on the sum is each square's best *total*, which need not
+        """Best profit on the sum is each square's best *total*, which need not
         be either dataset's own best."""
         w1 = cells3(self.PROFITS)
         w2 = [
@@ -850,7 +851,7 @@ class TestThirdAxis:
         record = job_record({"w1": w1, "w2": w2}, axes=AXES3)
         found = {
             (c["overrides"]["buy_k"], c["overrides"]["sell_k"]): c
-            for c in tu.slice_cells(tu.summed_cells(record), AXES3, tu.SLICE_BEST)
+            for c in tu.slice_cells(tu.summed_cells(record), AXES3, tu.SLICE_PROFIT)
         }
         assert found[(0.3, 0.1)]["best_of"]["values"] == {"take_fraction": 1.0}
         assert found[(0.3, 0.1)]["profit"] == 500.0
@@ -865,6 +866,205 @@ class TestThirdAxis:
         assert best["overrides"] == {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 0.5}
         assert best["pick_score"] == pytest.approx((100 - 60 + 50 + 400 - 30 + 50 + 70) / 7)
         assert tu.pick_best(cells3(self.PROFITS), AXES3)["profit"] == 400
+
+
+def rated(overrides: dict, *profits: float, wins: "int | None" = None, trips: int = 10) -> dict:
+    """A cell with one session a profit and, unless `wins` is None, that many
+    winning round trips of `trips`."""
+    cell = with_daily(scored(overrides, sum(profits)), *profits)
+    return cell if wins is None else {**cell, "round_trips": trips, "wins": wins}
+
+
+class TestNamedBests:
+    """Each square at its best Sharpe ratio, profit or win rate over the
+    collapsed parameter (2026-12-12), one switch entry each."""
+
+    AXES = [{"name": "buy_k", "values": [0.3]}, {"name": "sell_k", "values": [0.1]}, AXES3[2]]
+    # Two takes by two stops in the one square.
+    TWO_BY_TWO = [*AXES[:2], {"name": "take_fraction", "values": [0.5, 1.0]},
+                  {"name": "stop_gain_fraction", "values": [0.0, 0.2]}]
+
+    def at(self, take: float, stop: "float | None" = None) -> dict:
+        found = {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": take}
+        return found if stop is None else {**found, "stop_gain_fraction": stop}
+
+    def cells(self) -> "list[dict]":
+        """The most profit at take 0.5, the steadiest at 0.75, the most
+        winning round trips at 1.0."""
+        return tu.with_session_stats([
+            rated(self.at(0.5), 300.0, -100.0, wins=5),
+            rated(self.at(0.75), 50.0, 40.0, wins=6),
+            rated(self.at(1.0), 30.0, -10.0, wins=9),
+        ])
+
+    def square(self, view, cells=None, axes=None) -> dict:
+        [cell] = tu.slice_cells(cells or self.cells(), axes or self.AXES, view, "per_session")
+        return cell
+
+    def test_each_best_is_the_cell_best_at_it_as_it_is(self):
+        for view, take, total in ((tu.SLICE_PROFIT, 0.5, 200.0), (tu.SLICE_SHARPE, 0.75, 90.0),
+                                  (tu.SLICE_WIN_RATE, 1.0, 20.0)):
+            square = self.square(view)
+            assert square["best_of"] == {
+                "values": {"take_fraction": take}, "by": {"take_fraction": view}, "count": 3,
+            }
+            assert square["profit"] == total
+
+    def test_a_square_of_the_whole_grids_best_is_at_that_bests_value(self):
+        """The outlined best Sharpe ratio sits on its own square's number."""
+        for view, rule in ((tu.SLICE_PROFIT, tu.PICK_MAX), (tu.SLICE_SHARPE, tu.PICK_SHARPE),
+                           (tu.SLICE_WIN_RATE, tu.PICK_WIN_RATE)):
+            best = tu.pick_best(self.cells(), self.AXES, rule=rule)
+            assert self.square(view)["best_of"]["values"] == {
+                "take_fraction": best["overrides"]["take_fraction"],
+            }
+
+    def test_a_win_rate_tie_goes_to_the_bigger_profit(self):
+        cells = tu.with_session_stats([
+            rated(self.at(0.5), 10.0, 5.0, wins=9), rated(self.at(0.75), 50.0, 40.0, wins=9),
+            rated(self.at(1.0), 30.0, -10.0, wins=9),
+        ])
+        assert self.square(tu.SLICE_WIN_RATE, cells)["best_of"]["values"] == {
+            "take_fraction": 0.75,
+        }
+
+    def test_a_value_without_the_number_loses_to_any_with_one(self):
+        """Take 0.5 never traded: no Sharpe ratio, no win rate, and more
+        profit than the two that lost."""
+        cells = tu.with_session_stats([
+            rated(self.at(0.5), 0.0, 0.0, wins=0, trips=0),
+            rated(self.at(0.75), -50.0, 10.0, wins=2), rated(self.at(1.0), -90.0, 10.0, wins=1),
+        ])
+        for view in (tu.SLICE_SHARPE, tu.SLICE_WIN_RATE):
+            assert self.square(view, cells)["best_of"]["values"] == {"take_fraction": 0.75}
+        assert self.square(tu.SLICE_PROFIT, cells)["best_of"]["values"] == {"take_fraction": 0.5}
+
+    def test_a_square_without_the_number_at_any_value_goes_by_profit_and_says_so(self):
+        cells = tu.with_session_stats(
+            [rated(self.at(take), 0.0, 0.0, wins=0, trips=0) for take in (0.5, 0.75, 1.0)]
+        )
+        for view in (tu.SLICE_SHARPE, tu.SLICE_WIN_RATE):
+            assert self.square(view, cells)["best_of"]["by"] == {"take_fraction": tu.SLICE_PROFIT}
+
+    def test_two_different_bests_are_settled_from_the_last(self):
+        """Best Sharpe over the takes, best profit over the stops: the stop
+        with the most profit at each take (0.0 at 0.5, 0.2 at 1.0), then the
+        steadier of those two -- not the steadiest of the four, 0.5 at 0.2."""
+        axes = self.TWO_BY_TWO
+        cells = tu.with_session_stats([
+            rated(self.at(0.5, 0.0), 300.0, -100.0), rated(self.at(0.5, 0.2), 50.0, 49.0),
+            rated(self.at(1.0, 0.0), 10.0, -10.0), rated(self.at(1.0, 0.2), 60.0, 20.0),
+        ])
+        square = self.square([tu.SLICE_SHARPE, tu.SLICE_PROFIT], cells, axes)
+        assert square["best_of"] == {
+            "values": {"take_fraction": 1.0, "stop_gain_fraction": 0.2},
+            "by": {"take_fraction": tu.SLICE_SHARPE, "stop_gain_fraction": tu.SLICE_PROFIT},
+            "count": 4,
+        }
+        # On the same best, it is the best of all four.
+        square = self.square([tu.SLICE_SHARPE, tu.SLICE_SHARPE], cells, axes)
+        assert square["best_of"]["values"] == {"take_fraction": 0.5, "stop_gain_fraction": 0.2}
+
+    def test_a_best_among_averages_goes_by_the_averages_own_number(self):
+        axes = self.TWO_BY_TWO
+        cells = tu.with_session_stats([
+            # 2 of 2 and 1 of 8: 3 of 10 together, not the 56% their rates average.
+            rated(self.at(0.5, 0.0), 300.0, -100.0, wins=2, trips=2),
+            rated(self.at(0.5, 0.2), 300.0, -100.0, wins=1, trips=8),
+            rated(self.at(1.0, 0.0), 30.0, 20.0, wins=4), rated(self.at(1.0, 0.2), 30.0, 20.0, wins=4),
+        ])
+        won = self.square([tu.SLICE_WIN_RATE, tu.SLICE_MEAN], cells, axes)
+        assert won["best_of"]["values"] == {"take_fraction": 1.0}
+        assert tu.win_rate(won) == 40.0
+        steady = self.square([tu.SLICE_SHARPE, tu.SLICE_MEAN], cells, axes)
+        assert steady["best_of"]["values"] == {"take_fraction": 1.0}
+        most = self.square([tu.SLICE_PROFIT, tu.SLICE_MEAN], cells, axes)
+        assert most["best_of"]["values"] == {"take_fraction": 0.5}
+
+    def test_the_title_and_the_hover_name_the_best(self):
+        from simlab import app as sim_app
+
+        take = sim_app._tuning_param_label("take_fraction")
+        for view, title, line in (
+            (tu.SLICE_SHARPE, "best Sharpe", f"Best Sharpe at {take} 0.75 (of 3 values)"),
+            (tu.SLICE_PROFIT, "best profit", f"Best profit at {take} 0.50 (of 3 values)"),
+            (tu.SLICE_WIN_RATE, "best win rate", f"Best win rate (90%) at {take} 1.00 (of 3 values)"),
+        ):
+            fig = sim_app._tuning_view_heatmap(self.cells(), self.AXES, {}, "t", view)
+            assert fig.layout.title.text == f"t · {take} at {title}"
+            [heatmap] = [t for t in fig.data if t.type == "heatmap"]
+            assert heatmap.customdata[0][0][2] == line
+
+    def test_the_hover_names_two_different_bests_apart(self):
+        from simlab import app as sim_app
+
+        take, stop = map(sim_app._tuning_param_label, ("take_fraction", "stop_gain_fraction"))
+        cell = {**self.cells()[0], "best_of": {
+            "values": {"take_fraction": 1.0, "stop_gain_fraction": 0.2}, "count": 4,
+            "by": {"take_fraction": tu.SLICE_SHARPE, "stop_gain_fraction": tu.SLICE_PROFIT},
+        }}
+        assert sim_app._tuning_hover_data(cell)[2] == (
+            f"Best Sharpe at {take} 1.00 · best profit at {stop} 0.20 (of 4 combinations)"
+        )
+
+
+def _view_app(axes) -> None:
+    import streamlit as st
+
+    from simlab import app as sim_app
+
+    st.session_state["view"] = sim_app._tuning_view_picker(
+        axes, {}, key="v", current=st.session_state.get("current")
+    )
+
+
+class TestViewSwitch:
+    """What the switch of a parameter past the second offers."""
+
+    BESTS = ["Best Sharpe", "Best profit", "Best win rate"]
+
+    def app(self, current: "dict | None"):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_function(_view_app, args=(AXES3,), default_timeout=30)
+        app.session_state["current"] = current
+        app.run()
+        assert not app.exception, app.exception
+        return app
+
+    def offered(self, app) -> "list[str]":
+        [switch] = app.segmented_control
+        return list(switch.options)
+
+    def test_it_offers_the_values_the_bests_the_current_pick_and_the_average(self):
+        app = self.app({"take_fraction": 0.75})
+        ticks = [tu.axis_tick("take_fraction", v) for v in (0.5, 0.75, 1.0)]
+        assert self.offered(app) == [*ticks, *self.BESTS, "Current pick", "Average"]
+
+    def test_the_current_pick_is_the_current_configurations_value_and_follows_it(self):
+        app = self.app({"take_fraction": 0.75})
+        app.segmented_control[0].set_value("current").run()
+        assert app.session_state["view"] == [1]
+        app.session_state["current"] = {"take_fraction": 1.0}
+        app.run()
+        assert app.session_state["view"] == [2]
+
+    def test_a_best_is_handed_on_as_it_is(self):
+        app = self.app({"take_fraction": 0.75})
+        app.segmented_control[0].set_value(tu.SLICE_SHARPE).run()
+        assert app.session_state["view"] == [tu.SLICE_SHARPE]
+
+    def test_a_value_that_was_not_swept_is_no_current_pick(self):
+        for current in (None, {"take_fraction": 0.6}):
+            assert self.offered(self.app(current))[3:] == [*self.BESTS, "Average"]
+
+    def test_a_current_configuration_moving_off_the_axis_puts_the_switch_back(self):
+        app = self.app({"take_fraction": 0.75})
+        app.segmented_control[0].set_value("current").run()
+        app.session_state["current"] = {"take_fraction": 0.6}
+        app.run()
+        assert not app.exception, app.exception
+        assert app.session_state["view"] == [0] and app.segmented_control[0].value == 0
 
 
 # --- a fourth axis ----------------------------------------------------------
@@ -909,7 +1109,7 @@ class TestFourthAxis:
 
     def test_a_view_per_axis_past_the_second(self):
         assert tu.slice_views(1, AXES3) == [1]
-        assert tu.slice_views([0, tu.SLICE_BEST], AXES4) == [0, tu.SLICE_BEST]
+        assert tu.slice_views([0, tu.SLICE_PROFIT], AXES4) == [0, tu.SLICE_PROFIT]
         with pytest.raises(ValueError):
             tu.slice_views(1, AXES4)
 
@@ -918,10 +1118,12 @@ class TestFourthAxis:
         assert "invalid" in self.by_buy([0, 1])[0.5]
 
     def test_both_best_is_the_best_of_every_combination(self):
-        found = self.by_buy([tu.SLICE_BEST, tu.SLICE_BEST])
+        found = self.by_buy([tu.SLICE_PROFIT, tu.SLICE_PROFIT])
         assert found[0.3]["profit"] == 300
         assert found[0.3]["best_of"] == {
-            "values": {"take_fraction": 1.0, "stop_gain_fraction": 0.0}, "count": 4,
+            "values": {"take_fraction": 1.0, "stop_gain_fraction": 0.0},
+            "by": {"take_fraction": tu.SLICE_PROFIT, "stop_gain_fraction": tu.SLICE_PROFIT},
+            "count": 4,
         }
         assert found[0.5]["best_of"]["count"] == 3  # the refused one left out
 
@@ -938,19 +1140,21 @@ class TestFourthAxis:
         """The take whose average over the stops is highest (0.5: 80) -- not
         the average of each stop's best take (300 and 60: 180), which is no
         one setting."""
-        found = self.by_buy([tu.SLICE_BEST, tu.SLICE_MEAN])
+        found = self.by_buy([tu.SLICE_PROFIT, tu.SLICE_MEAN])
         assert found[0.3]["profit"] == pytest.approx(80.0)
-        assert found[0.3]["best_of"] == {"values": {"take_fraction": 0.5}, "count": 2}
+        assert found[0.3]["best_of"] == {
+            "values": {"take_fraction": 0.5}, "by": {"take_fraction": tu.SLICE_PROFIT}, "count": 2,
+        }
         assert found[0.3]["mean_of"]["names"] == ["stop_gain_fraction"]
         # The other way round: the stop whose average over the takes is highest.
-        found = self.by_buy([tu.SLICE_MEAN, tu.SLICE_BEST])
+        found = self.by_buy([tu.SLICE_MEAN, tu.SLICE_PROFIT])
         assert found[0.3]["profit"] == pytest.approx(200.0)
         assert found[0.3]["best_of"]["values"] == {"stop_gain_fraction": 0.0}
         # A refused part is left out of its own average only.
         assert found[0.5]["profit"] == pytest.approx(20.0)
 
     def test_one_held_and_one_collapsed(self):
-        found = self.by_buy([0, tu.SLICE_BEST])
+        found = self.by_buy([0, tu.SLICE_PROFIT])
         assert found[0.3]["profit"] == 100
         assert found[0.3]["best_of"]["values"] == {"stop_gain_fraction": 0.0}
         assert self.by_buy([1, tu.SLICE_MEAN])[0.3]["profit"] == pytest.approx(50.0)
@@ -959,11 +1163,11 @@ class TestFourthAxis:
         cells = [c for c in cells4(self.PROFITS)
                  if c["overrides"] != {"buy_k": 0.3, "sell_k": 0.1,
                                        "take_fraction": 1.0, "stop_gain_fraction": 0.2}]
-        for views in ([tu.SLICE_BEST, tu.SLICE_BEST], [tu.SLICE_MEAN, tu.SLICE_BEST],
+        for views in ([tu.SLICE_PROFIT, tu.SLICE_PROFIT], [tu.SLICE_MEAN, tu.SLICE_PROFIT],
                       [1, tu.SLICE_MEAN]):
             assert set(self.by_buy(views, cells)) == {0.5}
         # Views that never need the missing cell are unaffected.
-        assert set(self.by_buy([0, tu.SLICE_BEST], cells)) == {0.3, 0.5}
+        assert set(self.by_buy([0, tu.SLICE_PROFIT], cells)) == {0.3, 0.5}
 
     def test_the_pick_reads_a_plateau_along_all_four_axes(self):
         """Every cell of a 2x1x2x2 neighbours every other, so every plateau is
@@ -984,14 +1188,14 @@ class TestFourthAxis:
             )
             return clicked_configs(fig)[(tu.axis_tick("sell_k", 0.1), tu.axis_tick("buy_k", 0.3))]
 
-        assert clicked([1, tu.SLICE_BEST]) == {
+        assert clicked([1, tu.SLICE_PROFIT]) == {
             "buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0, "stop_gain_fraction": 0.0,
         }
-        assert clicked([tu.SLICE_BEST, tu.SLICE_BEST]) == {
+        assert clicked([tu.SLICE_PROFIT, tu.SLICE_PROFIT]) == {
             "buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0, "stop_gain_fraction": 0.0,
         }
         fig = sim_app._tuning_view_heatmap(
-            cells4(self.PROFITS), AXES4, {}, "t", [tu.SLICE_BEST, tu.SLICE_MEAN], clickable=True
+            cells4(self.PROFITS), AXES4, {}, "t", [tu.SLICE_PROFIT, tu.SLICE_MEAN], clickable=True
         )
         assert [t.type for t in fig.data] == ["heatmap"]
 
@@ -1016,20 +1220,20 @@ class TestFourthAxis:
             return [t.name for t in fig.data if t.type == "scatter" and t.mode == "lines"]
 
         assert outlined([1, 1]) == outlined([1, tu.SLICE_MEAN]) == ["Best Sharpe"]
-        assert outlined([tu.SLICE_BEST, tu.SLICE_MEAN]) == ["Best Sharpe"]
+        assert outlined([tu.SLICE_PROFIT, tu.SLICE_MEAN]) == ["Best Sharpe"]
         assert outlined([1, 0]) == [f"Best Sharpe ({stop} 0.20)"]
-        assert outlined([0, tu.SLICE_BEST]) == [f"Best Sharpe ({take} 1.00)"]
+        assert outlined([0, tu.SLICE_PROFIT]) == [f"Best Sharpe ({take} 1.00)"]
         assert outlined([0, 0]) == [f"Best Sharpe ({take} 1.00, {stop} 0.20)"]
 
     def test_the_hover_says_what_was_done_with_both(self):
         from simlab import app as sim_app
 
         fig = sim_app._tuning_view_heatmap(
-            cells4(self.PROFITS), AXES4, {}, "t", [tu.SLICE_BEST, tu.SLICE_MEAN]
+            cells4(self.PROFITS), AXES4, {}, "t", [tu.SLICE_PROFIT, tu.SLICE_MEAN]
         )
         [heatmap] = [t for t in fig.data if t.type == "heatmap"]
         best_line, mean_line = heatmap.customdata[0][0][2].split("<br>")
-        assert best_line.startswith("Best at ") and best_line.endswith("(of 2 values)")
+        assert best_line.startswith("Best profit at ") and best_line.endswith("(of 2 values)")
         assert mean_line.startswith("Average of 2 ")
         assert heatmap.colorbar.title.text == "Average profit a session"
         assert fig.layout.title.text.count(" · ") == 2
@@ -1088,10 +1292,10 @@ class TestFifthAxis:
         assert len(tu.grid(AXES5)) == 16
 
     def test_a_view_per_axis_past_the_second(self):
-        views = [0, tu.SLICE_BEST, tu.SLICE_MEAN]
+        views = [0, tu.SLICE_PROFIT, tu.SLICE_MEAN]
         assert tu.slice_views(views, AXES5) == views
         with pytest.raises(ValueError):
-            tu.slice_views([0, tu.SLICE_BEST], AXES5)
+            tu.slice_views([0, tu.SLICE_PROFIT], AXES5)
 
     def test_all_held_is_the_grid_at_those_values(self):
         assert {b: c["profit"] for b, c in self.by_buy([0, 0, 0]).items()} == {0.3: 100, 0.5: 10}
@@ -1099,10 +1303,13 @@ class TestFifthAxis:
         assert "invalid" in self.by_buy([0, 0, 1])[0.5]
 
     def test_all_best_is_the_best_of_every_combination(self):
-        found = self.by_buy([tu.SLICE_BEST] * 3)
+        found = self.by_buy([tu.SLICE_PROFIT] * 3)
         assert found[0.3]["profit"] == 400
         assert found[0.3]["best_of"] == {
             "values": {"take_fraction": 1.0, "stop_gain_fraction": 0.0, "max_fall_k": 0.2},
+            "by": dict.fromkeys(
+                ("take_fraction", "stop_gain_fraction", "max_fall_k"), tu.SLICE_PROFIT
+            ),
             "count": 8,
         }
         assert found[0.5]["profit"] == 35
@@ -1120,26 +1327,30 @@ class TestFifthAxis:
     def test_two_best_and_one_averaged_averages_first(self):
         """The (take, stop) whose average over the falls is highest -- 0.5/0.0
         at 90 -- not the spike, whose average over the falls is 50."""
-        found = self.by_buy([tu.SLICE_BEST, tu.SLICE_BEST, tu.SLICE_MEAN])
+        found = self.by_buy([tu.SLICE_PROFIT, tu.SLICE_PROFIT, tu.SLICE_MEAN])
         assert found[0.3]["profit"] == pytest.approx(90.0)
         assert found[0.3]["best_of"] == {
-            "values": {"take_fraction": 0.5, "stop_gain_fraction": 0.0}, "count": 4,
+            "values": {"take_fraction": 0.5, "stop_gain_fraction": 0.0},
+            "by": {"take_fraction": tu.SLICE_PROFIT, "stop_gain_fraction": tu.SLICE_PROFIT},
+            "count": 4,
         }
         assert found[0.3]["mean_of"]["names"] == ["max_fall_k"]
         # The averaged axis need not be the last one.
-        found = self.by_buy([tu.SLICE_MEAN, tu.SLICE_BEST, tu.SLICE_BEST])
+        found = self.by_buy([tu.SLICE_MEAN, tu.SLICE_PROFIT, tu.SLICE_PROFIT])
         assert found[0.3]["profit"] == pytest.approx(250.0)
         assert found[0.3]["best_of"]["values"] == {"stop_gain_fraction": 0.0, "max_fall_k": 0.2}
         assert found[0.3]["mean_of"]["names"] == ["take_fraction"]
 
     def test_one_best_and_two_averaged(self):
-        found = self.by_buy([tu.SLICE_BEST, tu.SLICE_MEAN, tu.SLICE_MEAN])
+        found = self.by_buy([tu.SLICE_PROFIT, tu.SLICE_MEAN, tu.SLICE_MEAN])
         assert found[0.3]["profit"] == pytest.approx(70.0)
-        assert found[0.3]["best_of"] == {"values": {"take_fraction": 0.5}, "count": 2}
+        assert found[0.3]["best_of"] == {
+            "values": {"take_fraction": 0.5}, "by": {"take_fraction": tu.SLICE_PROFIT}, "count": 2,
+        }
         assert found[0.3]["mean_of"]["names"] == ["stop_gain_fraction", "max_fall_k"]
 
     def test_one_held_one_best_one_averaged(self):
-        found = self.by_buy([1, tu.SLICE_BEST, tu.SLICE_MEAN])
+        found = self.by_buy([1, tu.SLICE_PROFIT, tu.SLICE_MEAN])
         assert found[0.3]["profit"] == pytest.approx(50.0)
         assert found[0.3]["best_of"]["values"] == {"stop_gain_fraction": 0.0}
 
@@ -1147,11 +1358,11 @@ class TestFifthAxis:
         missing = {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0,
                    "stop_gain_fraction": 0.2, "max_fall_k": 0.4}
         cells = [c for c in cells5(self.PROFITS) if c["overrides"] != missing]
-        for views in ([tu.SLICE_BEST] * 3, [tu.SLICE_MEAN] * 3,
-                      [1, tu.SLICE_BEST, tu.SLICE_MEAN]):
+        for views in ([tu.SLICE_PROFIT] * 3, [tu.SLICE_MEAN] * 3,
+                      [1, tu.SLICE_PROFIT, tu.SLICE_MEAN]):
             assert set(self.by_buy(views, cells)) == {0.5}
         # Views that never need the missing cell are unaffected.
-        assert set(self.by_buy([0, tu.SLICE_BEST, tu.SLICE_MEAN], cells)) == {0.3, 0.5}
+        assert set(self.by_buy([0, tu.SLICE_PROFIT, tu.SLICE_MEAN], cells)) == {0.3, 0.5}
 
     def test_the_pick_reads_a_plateau_along_all_five_axes(self):
         """Every cell of a 2x1x2x2x2 grid neighbours every other, so every
@@ -1170,7 +1381,7 @@ class TestFifthAxis:
         from simlab import app as sim_app
 
         fig = sim_app._tuning_view_heatmap(
-            cells5(self.PROFITS), AXES5, {}, "t", [1, tu.SLICE_BEST, tu.SLICE_BEST],
+            cells5(self.PROFITS), AXES5, {}, "t", [1, tu.SLICE_PROFIT, tu.SLICE_PROFIT],
             clickable=True,
         )
         assert clicked_configs(fig)[square(0.3, 0.1)] == {
@@ -1178,7 +1389,7 @@ class TestFifthAxis:
             "stop_gain_fraction": 0.0, "max_fall_k": 0.2,
         }
         fig = sim_app._tuning_view_heatmap(
-            cells5(self.PROFITS), AXES5, {}, "t", [1, tu.SLICE_BEST, tu.SLICE_MEAN],
+            cells5(self.PROFITS), AXES5, {}, "t", [1, tu.SLICE_PROFIT, tu.SLICE_MEAN],
             clickable=True,
         )
         assert [t.type for t in fig.data] == ["heatmap"]
@@ -1192,7 +1403,7 @@ class TestFifthAxis:
             f"{sim_app._tuning_param_label(field)} {tu.axis_tick(field, best[field])}"
         )
         fig = sim_app._tuning_view_heatmap(
-            cells5(self.PROFITS), AXES5, {"Best Sharpe": best}, "t", [0, tu.SLICE_BEST, 0]
+            cells5(self.PROFITS), AXES5, {"Best Sharpe": best}, "t", [0, tu.SLICE_PROFIT, 0]
         )
         legend = [t.name for t in fig.data if t.type == "scatter" and t.mode == "lines"]
         assert legend == [f"Best Sharpe ({name('take_fraction')}, {name('max_fall_k')})"]
@@ -1201,11 +1412,11 @@ class TestFifthAxis:
         from simlab import app as sim_app
 
         fig = sim_app._tuning_view_heatmap(
-            cells5(self.PROFITS), AXES5, {}, "t", [tu.SLICE_BEST, tu.SLICE_BEST, tu.SLICE_MEAN]
+            cells5(self.PROFITS), AXES5, {}, "t", [tu.SLICE_PROFIT, tu.SLICE_PROFIT, tu.SLICE_MEAN]
         )
         [heatmap] = [t for t in fig.data if t.type == "heatmap"]
         best_line, mean_line = heatmap.customdata[0][0][2].split("<br>")
-        assert best_line.startswith("Best at ") and best_line.endswith("(of 4 combinations)")
+        assert best_line.startswith("Best profit at ") and best_line.endswith("(of 4 combinations)")
         assert mean_line.startswith("Average of 2 ")
         assert fig.layout.title.text.count(" · ") == 3
 
@@ -1252,7 +1463,7 @@ class TestHeatmapAxes:
         } == {(0.5, 0.2): 100, (0.5, 0.4): 80, (1.0, 0.2): 400, (1.0, 0.4): -300}
         assert all(set(c["overrides"]) == {"take_fraction", "max_fall_k"} for c in out)
         # Buy distance collapsed instead: its best at each (take, fall).
-        out = tu.slice_cells(cells5(self.PROFITS), axes, [tu.SLICE_BEST, 0, 0])
+        out = tu.slice_cells(cells5(self.PROFITS), axes, [tu.SLICE_PROFIT, 0, 0])
         at = {(c["overrides"]["take_fraction"], c["overrides"]["max_fall_k"]): c for c in out}
         assert at[(1.0, 0.4)]["profit"] == 15
         assert at[(1.0, 0.4)]["best_of"]["values"] == {"buy_k": 0.5}
@@ -1411,7 +1622,7 @@ class TestClickedSquare:
             return clicked_configs(fig)[square(0.3, 0.1)]
 
         assert clicked(2) == {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0}
-        assert clicked(tu.SLICE_BEST) == {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 0.75}
+        assert clicked(tu.SLICE_PROFIT) == {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 0.75}
 
     def test_an_average_square_is_several_configurations_so_names_none(self):
         from simlab import app as sim_app
@@ -3213,16 +3424,18 @@ class TestMergedJobs:
             out = tu.slice_cells(cells, job["axes"], view, members=members)
             return {c["overrides"]["buy_k"]: c for c in out}
 
-        best = by_buy(tu.SLICE_BEST)
+        best = by_buy(tu.SLICE_PROFIT)
         assert {k: c["profit"] for k, c in best.items()} == {0.3: 30, 0.5: 50}
-        assert best[0.5]["best_of"] == {"values": {stop: 0.6}, "count": 2}
+        assert best[0.5]["best_of"] == {
+            "values": {stop: 0.6}, "by": {stop: tu.SLICE_PROFIT}, "count": 2,
+        }
         mean = by_buy(tu.SLICE_MEAN)
         assert {k: c["profit"] for k, c in mean.items()} == {0.3: 20.0, 0.5: 35.0}
         assert mean[0.3]["mean_of"]["of"] == 2
         # Held at a stop only one range swept, the other's square is blank.
         assert list(by_buy(0)) == [0.3]
         # Read as a whole product, every square waits for stops it never swept.
-        assert by_buy(tu.SLICE_BEST, members=None) == {}
+        assert by_buy(tu.SLICE_PROFIT, members=None) == {}
 
     def test_a_worker_merges_its_job_as_it_finishes(self, store, stub_model, tuning_dir):
         first = tu.submit(TestJob().job_spec(), launch=False)

@@ -1605,8 +1605,13 @@ def overlapping_days(first: "list[str]", second: "list[str]") -> "list[str]":
 # values, or collapsed square by square -- to its best value there, or to the
 # average over all of its values.
 
-#: Each square at whichever value of the parameter scores best there.
-SLICE_BEST = "best"
+#: Each square at whichever value of the parameter has the best Sharpe ratio,
+#: the best profit or the best win rate there (2026-12-12, the user's; one
+#: "best of all" before, which was the best profit and did not say so).
+SLICE_SHARPE = "best_sharpe"
+SLICE_PROFIT = "best_profit"
+SLICE_WIN_RATE = "best_win_rate"
+SLICE_BESTS = (SLICE_SHARPE, SLICE_PROFIT, SLICE_WIN_RATE)
 #: Each square averaged over every value of the parameter.
 SLICE_MEAN = "mean"
 
@@ -1661,6 +1666,7 @@ def _averaged(parts: "list[dict]", names: "list[str]", metric: str) -> dict:
     mean = lambda field: sum(float(p.get(field) or 0) for p in scored) / len(scored)  # noqa: E731
     found = [float(p[metric]) for p in scored]
     stds = [p.get("session_std") for p in scored]
+    counted = all(p.get("round_trips") is not None for p in scored)
     return {
         "return_pct": round(mean("return_pct"), 4),
         "profit": round(mean("profit"), 2),
@@ -1670,12 +1676,58 @@ def _averaged(parts: "list[dict]", names: "list[str]", metric: str) -> dict:
         # Cells drawn by `with_session_stats`: the average of their spreads.
         **({"session_std": round(statistics.fmean(stds), 2)}
            if all(s is not None for s in stds) else {}),
+        # Their ratio is the win rate of every part's round trips together,
+        # what a best win rate among averages is chosen by.
+        "round_trips": mean("round_trips") if counted else None,
+        "wins": mean("wins") if counted else None,
         "error": None,
         "mean_of": {
             "names": list(names), "count": len(scored), "of": len(parts),
             "low": min(found), "high": max(found),
         },
     }
+
+
+def _slice_rank(cell: dict, view: str, metric: str) -> "tuple[bool, float, float]":
+    """What a scored cell is ranked by under one of `SLICE_BESTS`, as
+    `pick_best` ranks the same three: a tie on the win rate goes to the higher
+    `metric`. The first entry is False for a cell with no Sharpe ratio or win
+    rate, which ranks below every cell with one, by its `metric`."""
+    value = float(cell[metric])
+    if view == SLICE_PROFIT:
+        return True, value, 0.0
+    score = sharpe(cell) if view == SLICE_SHARPE else win_rate(cell)
+    if score is None:
+        return False, value, 0.0
+    return True, score, value if view == SLICE_WIN_RATE else 0.0
+
+
+def _best_group(
+    groups: "list[tuple[dict, dict]]", best: "list[tuple[str, str]]", metric: str
+) -> "tuple[dict, dict, dict]":
+    """The winner among `groups`, (values of the best axes, scored cell) in
+    grid order, with what each axis was won on: (values, cell, {axis: view}).
+
+    `best` is the best axes as (name, view). The last is settled first: at
+    each value of the axes before it, its own best by its own view; the one
+    before it then has its best among those. Axes on the same view come out at
+    the best of all their combinations either way. An axis whose every
+    candidate has no Sharpe ratio or win rate is settled by `metric`, and says
+    so by coming back as `SLICE_PROFIT`.
+    """
+    if not best:
+        [(chosen, cell)] = groups
+        return chosen, cell, {}
+    (name, view), *rest = best
+    by_value: dict = {}
+    for chosen, cell in groups:
+        by_value.setdefault(chosen[name], []).append((chosen, cell))
+    chosen, cell, by = max(
+        (_best_group(found, rest, metric) for found in by_value.values()),
+        key=lambda won: _slice_rank(won[1], view, metric),  # the first of equal keys
+    )
+    ranked = _slice_rank(cell, view, metric)[0]
+    return chosen, cell, {name: view if ranked else SLICE_PROFIT, **by}
 
 
 def slice_cells(
@@ -1686,24 +1738,26 @@ def slice_cells(
 
     `view` says what to show of each axis past the second (`slice_views`):
     an index into the axis's values holds it at that value, and
-    `SLICE_BEST` / `SLICE_MEAN` collapse it:
+    `SLICE_BESTS` / `SLICE_MEAN` collapse it:
 
     * mean: `metric`, the profit, the return, the days traded and -- when
       every part has one -- the session spread (`session_std`) averaged over
       the combinations of the averaged axes the configuration accepts, with
       `mean_of` naming those axes and saying how many combinations that was
       out of how many, and the lowest and highest `metric` among them.
-    * best: each square's cell with the highest `metric` over the
-      combinations of the best axes, as it is, with `best_of` naming the
-      values it won at. Ties go to the earlier combination in grid order. No
-      minimum share of days traded applies: this is a picture of the surface,
-      not the pick.
+    * best: each square's cell with the highest Sharpe ratio, `metric` or win
+      rate over the combinations of the best axes, as it is, with `best_of`
+      naming the values it won at and what each was won on. Ties go to the
+      earlier combination in grid order. Axes on different bests are settled
+      from the last to the first (`_best_group`). No minimum share of days
+      traded applies: this is a picture of the surface, not the pick.
 
     With axes on both, the average comes first and the best is chosen
     among the averages: a square is at the values of the best axes whose
     average over the averaged ones is highest -- one setting that holds up
     whatever the others are, and so one that can be named, which an average
-    of each value's own best could not.
+    of each value's own best could not. An average's Sharpe ratio is its
+    profit over its spread, and its win rate that of all its round trips.
 
     A square collapses only once every combination it needs has an answer,
     for the reason `combine` waits for every dataset: the best or the average
@@ -1725,10 +1779,11 @@ def slice_cells(
     further = list(zip(axes[2:], slice_views(view, axes)))
     held = {
         axis["name"]: axis["values"][int(v)]
-        for axis, v in further if v not in (SLICE_BEST, SLICE_MEAN)
+        for axis, v in further if v not in (*SLICE_BESTS, SLICE_MEAN)
     }
     averaged = [axis for axis, v in further if v == SLICE_MEAN]
-    best = [axis for axis, v in further if v == SLICE_BEST]
+    best = [axis for axis, v in further if v in SLICE_BESTS]
+    best_views = [(axis["name"], v) for axis, v in further if v in SLICE_BESTS]
     by_key = {overrides_key(c["overrides"]): c for c in cells}
     out: "list[dict]" = []
     for overrides in grid(axes[:2]):
@@ -1759,10 +1814,10 @@ def slice_cells(
         if not scored:
             out.append({"overrides": dict(overrides), **_unscored([c for _, c in groups])})
             continue
-        chosen, winner = max(scored, key=lambda g: float(g[1][metric]))
+        chosen, winner, by = _best_group(scored, best_views, metric)
         out.append({
             **winner, "overrides": dict(overrides),
-            "best_of": {"values": dict(chosen), "count": len(scored)},
+            "best_of": {"values": dict(chosen), "by": by, "count": len(scored)},
         })
     return out
 
