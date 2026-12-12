@@ -4156,13 +4156,43 @@ def _derived_discriminators(jobs: list[dict]) -> dict[str, str]:
     return text
 
 
+def _tuning_headline_parts(job: dict, markdown: bool) -> list[str]:
+    """The numbers in a job's name: what the options table under it opens on
+    (`tuning.headline`) -- the special sessions its switches leave out sat out,
+    the same best-profit and best-Sharpe combinations, which need not be one.
+    It follows those switches, as it does every dataset swept. Not the
+    breach-day ones: no configuration can trade only those sessions, so a
+    profit over them is a way to read the job and not what it made."""
+    read = sim_tuning.headline(job, _tuning_days_out(job))
+    cell = read["profit"]
+    if cell is None:
+        return []
+    rate = sim_tuning.win_rate(cell)
+    daily = sim_tuning.daily_profit(cell)
+    ratio = sim_tuning.sharpe(read["sharpe"])
+    # Escaped in markdown, where a bare "$" opens a formula.
+    dollar = "\\$" if markdown else "$"
+    parts = [
+        f"win {rate:.0f}%" if rate is not None else "win —",
+        f"{'−' if daily < 0 else '+'}{dollar}{abs(daily):,.2f}/day",
+        "best Sharpe " + (
+            "—" if ratio is None else f"{'−' if ratio < 0 else ''}{abs(ratio):.2f}"
+        ),
+    ]
+    # A grid no job swept says how much of it is filled after its ranges.
+    if read["swept"] < read["combos"] and not sim_tuning.is_derived(job):
+        parts.append(f"only {read['swept']:,} of {read['combos']:,} combinations swept")
+    return parts
+
+
 def _tuning_job_label(
     job: dict, markdown: bool = True, detail: str = "", best: bool = True
 ) -> str:
-    """One job as a line: the instrument, then the win rate and the profit per
-    session of the combination that made the most a session (`best`,
-    `tuning.best_daily_cell`), then what it sweeps and when it started. Sorted
-    on without `best`, so jobs of one grid stay in the order they started."""
+    """One job as a line: the instrument, then with `best` the win rate and the
+    profit a session of its best-profit combination and the best Sharpe ratio
+    any combination has (`_tuning_headline_parts`), then what it sweeps and
+    when it started. Sorted on without `best`, so jobs of one grid stay in the
+    order they started."""
     spec = job["spec"]
     params = " × ".join(_tuning_param_label(a["name"]) for a in spec["axes"])
     ticker = spec["base"]["ticker"]
@@ -4172,14 +4202,8 @@ def _tuning_job_label(
     model = _apple_model_label(spec["base"].get("model_key", ""))
     parts = [f"**{ticker}**" if markdown else ticker]
     # Ahead of everything else, which a long line in the picker cuts off first.
-    cell = sim_tuning.best_daily_cell(job) if best else None
-    if cell is not None:
-        rate = sim_tuning.win_rate(cell)
-        parts.append(f"win {rate:.0f}%" if rate is not None else "win —")
-        daily = sim_tuning.daily_profit(cell)
-        # Escaped in markdown, where a bare "$" opens a formula.
-        dollar = "\\$" if markdown else "$"
-        parts.append(f"{'−' if daily < 0 else '+'}{dollar}{abs(daily):,.2f}/day")
+    if best:
+        parts += _tuning_headline_parts(job, markdown)
     head = " · ".join([*parts, model, params])
     started = (job.get("created_at") or "")[:16].replace("T", " ")
     # No dataset names: a job's datasets change as they are added and dropped,
@@ -6346,19 +6370,67 @@ def _tuning_special_key(job_id: str, kind: str) -> str:
     return f"tune_special_{job_id}_{kind}"
 
 
+def _tuning_special_spec(spec: dict) -> str:
+    """What a job's special sessions depend on, as the two caches' key."""
+    return json.dumps(
+        {"base": {"ticker": spec["base"]["ticker"]}, "datasets": spec["datasets"]},
+        sort_keys=True,
+    )
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _tuning_special_sessions(spec_json: str) -> "list[dict]":
+    """`special_days.special_days` for one job. Cached ten minutes: a calendar
+    row or a briefing verdict added meanwhile shows by then."""
+    return sim_special.special_days(json.loads(spec_json))
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def _tuning_special_rows(spec_json: str) -> "tuple[list[dict], dict]":
-    """(`special_days.special_days`, each earnings row's result) for one job.
+    """(`_tuning_special_sessions`, each earnings row's result) for one job:
+    the results may be fetched, so only the job shown asks for them.
 
-    Cached ten minutes: a calendar row or a briefing verdict added meanwhile
-    shows by then. The CPI and jobs-report lookups are not in here -- they are
-    read on every run, so a lookup shows the moment it is kept.
+    The CPI and jobs-report lookups are not in here -- they are read on every
+    run, so a lookup shows the moment it is kept.
     """
     spec = json.loads(spec_json)
-    rows = sim_special.special_days(spec)
+    rows = _tuning_special_sessions(spec_json)
     reports = [r["report"] for r in rows if r.get("report")]
     earnings = sim_special.earnings_results(spec["base"]["ticker"], reports) if reports else {}
     return rows, earnings
+
+
+def _tuning_current_skips(spec: dict) -> "set[str]":
+    """The kinds of special session the pair's current configuration sits out."""
+    try:
+        own = sim_tuning.make_config(spec["base"], {})
+        return set(default_config(own.ticker, own.model_key).skip_events or ())
+    except (TypeError, ValueError):
+        return set()
+
+
+def _tuning_left_out(job: dict, rows: "list[dict]") -> "list[str]":
+    """The kinds of special session (of `rows`) a job is read without: those
+    switched off, or while its switches have not been drawn -- every job but
+    the one shown -- the ones its current configuration sits out, which is how
+    they start. A kind the job itself sat out has no replay to leave out."""
+    sat_out = set(job["spec"]["base"].get("skip_events") or ())
+    current_skips = _tuning_current_skips(job["spec"])
+    found = {r["category"] for r in rows}
+    return [
+        k for k in event_days.CATEGORIES
+        if k in found and k not in sat_out
+        and not st.session_state.get(
+            _tuning_special_key(job["job_id"], k), k not in current_skips
+        )
+    ]
+
+
+def _tuning_days_out(job: dict) -> "set[str]":
+    """The sessions `_render_tuning_special_days` reads a job without."""
+    rows = _tuning_special_sessions(_tuning_special_spec(job["spec"]))
+    left_out = _tuning_left_out(job, rows)
+    return {r["day"] for r in rows if r["category"] in left_out}
 
 
 def _render_tuning_special_days(job: dict) -> dict:
@@ -6383,10 +6455,7 @@ def _render_tuning_special_days(job: dict) -> dict:
     configuration "Set as current configuration" keeps.
     """
     spec = job["spec"]
-    rows, earnings = _tuning_special_rows(json.dumps(
-        {"base": {"ticker": spec["base"]["ticker"]}, "datasets": spec["datasets"]},
-        sort_keys=True,
-    ))
+    rows, earnings = _tuning_special_rows(_tuning_special_spec(spec))
     job_id = job["job_id"]
     kinds = [k for k in event_days.CATEGORIES if any(r["category"] == k for r in rows)]
     sat_out = set(spec["base"].get("skip_events") or ())
@@ -6396,17 +6465,13 @@ def _render_tuning_special_days(job: dict) -> dict:
     # current configuration trades -- off for a kind it sits out (since
     # 2026-10-28, the user's: a square made current with a kind switched off
     # came back ticked, so the current configuration was not on the grid).
-    try:
-        own = sim_tuning.make_config(spec["base"], {})
-        current_skips = set(default_config(own.ticker, own.model_key).skip_events or ())
-    except (TypeError, ValueError):
-        current_skips = set()
+    current_skips = _tuning_current_skips(spec)
     unmet = [k for k in event_days.CATEGORIES if k in current_skips and k not in kinds]
     if not rows:
         return sim_tuning.without_days(job, (), unmet)
     for kind in measured:
         st.session_state.setdefault(_tuning_special_key(job_id, kind), kind not in current_skips)
-    left_out = [k for k in measured if not st.session_state[_tuning_special_key(job_id, k)]]
+    left_out = _tuning_left_out(job, rows)
     days_out = {r["day"] for r in rows if r["category"] in left_out}
     read = sim_tuning.without_days(job, days_out, [*left_out, *unmet])
     # A column per option rather than the selected one's alone (since
@@ -7012,6 +7077,10 @@ def _render_tuning_dataset_controls(job: dict) -> None:
         )
 
 
+def _tuning_on_job(key: str) -> None:
+    st.session_state["tune_selected_job"] = st.session_state[key]
+
+
 def _render_tuning_results(jobs: list[dict]) -> None:
     st.markdown("##### :material/grid_on: Tuning results")
     wanted = st.session_state.get("tune_selected_job")
@@ -7030,13 +7099,24 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         for j in jobs
     }
     ids = sorted(labels, key=order.get)
+    position = ids.index(wanted) if wanted in ids else 0
+    # The browser sends a pick back as the job's name, and a name changes as
+    # its job is swept: one picked from names since redrawn would be nobody's.
+    # The callback reads it against the names it was picked from, and a fresh
+    # box -- a key of the names and the job shown -- opens on it.
+    key = "tune_job_" + hashlib.sha1(
+        json.dumps([ids[position], labels], sort_keys=True).encode()
+    ).hexdigest()[:10]
     job_id = st.selectbox(
-        "Tuning job", ids, index=ids.index(wanted) if wanted in ids else 0,
-        format_func=labels.get,
+        "Tuning job", ids, index=position, format_func=labels.get, key=key,
+        on_change=_tuning_on_job, args=(key,),
+        help="The win rate and the profit a session are the best-profit combination's; "
+        "the Sharpe ratio is the best any combination has. Both are read over every "
+        "dataset swept, without the special days switched off below — the numbers the "
+        "job's own table opens on.",
     )
-    # The job shown, whoever picked it: the box has no key, so it moves to a
-    # job named elsewhere (a new run, the ML summary's links) only when that
-    # changes `wanted` -- and one picked here would otherwise stay on screen.
+    # The job shown, whoever picked it: here, or a new run or the ML summary's
+    # links, which name it in `wanted`.
     st.session_state["tune_selected_job"] = job_id
     job = next(j for j in jobs if j["job_id"] == job_id)
     spec = job["spec"]

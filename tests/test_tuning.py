@@ -601,55 +601,6 @@ class TestSum:
         assert tu.pick_cell(record, "w2")["profit"] == 350.0
         assert tu.summed_baseline(record)["profit"] == 2.0
 
-    def test_the_best_day_rate_is_the_best_total_over_every_session(self):
-        """Read off the whole grid: 0.5's $750 over the two weeks' 10 sessions."""
-        record = job_record({
-            "w1": [scored({"buy_k": 0.3}, 900.0), scored({"buy_k": 0.5}, 400.0)],
-            "w2": [scored({"buy_k": 0.3}, -700.0), scored({"buy_k": 0.5}, 350.0)],
-        })
-        assert tu.best_daily_profit(record) == pytest.approx(75.0)
-
-    def test_the_best_day_rate_is_not_the_pick(self):
-        """A pick that must have traded on most sessions passes over 0.3, which
-        still made the most a session."""
-        record = job_record(
-            {"w1": [scored({"buy_k": 0.3}, 900.0, traded=1), scored({"buy_k": 0.5}, 100.0)]},
-            min_traded_share=0.5,
-        )
-        tu.refresh_pick(record)
-        assert record["best"]["overrides"] == {"buy_k": 0.5}
-        assert tu.best_daily_profit(record) == pytest.approx(900.0 / 5)
-
-    def test_the_best_day_rate_skips_holes_refusals_and_errors(self):
-        broken = {**scored({"buy_k": 0.5}, 5000.0), "error": "boom"}
-        record = job_record({"w1": [scored({"buy_k": 0.3}, -50.0), broken]})
-        assert tu.best_daily_profit(record) == pytest.approx(-10.0)
-        refused = {"overrides": {"buy_k": 0.3}, "invalid": "no"}
-        assert tu.best_daily_profit(job_record({"w1": [refused, broken]})) is None
-        unswept = job_record({"w1": [scored({"buy_k": 0.3}, 50.0)], "w2": []})
-        assert tu.best_daily_profit(unswept) is None
-        assert tu.best_daily_cell(unswept) is None
-
-    def test_the_best_day_cell_carries_its_own_win_rate(self):
-        """The job label's win rate is the best-a-session combination's, summed
-        over the datasets -- not the pick's."""
-        trips = lambda cell, n, won: {**cell, "round_trips": n, "wins": won}  # noqa: E731
-        record = job_record(
-            {
-                "w1": [trips(scored({"buy_k": 0.3}, 900.0, traded=1), 2, 1),
-                       trips(scored({"buy_k": 0.5}, 100.0), 4, 4)],
-                "w2": [trips(scored({"buy_k": 0.3}, 100.0, traded=1), 2, 2),
-                       trips(scored({"buy_k": 0.5}, 100.0), 4, 4)],
-            },
-            min_traded_share=0.5,
-        )
-        tu.refresh_pick(record)
-        assert record["best"]["overrides"] == {"buy_k": 0.5}
-        cell = tu.best_daily_cell(record)
-        assert cell["overrides"] == {"buy_k": 0.3}
-        assert tu.win_rate(cell) == 75.0
-        assert tu.daily_profit(cell) == pytest.approx(100.0)
-
     def test_missing_replays_count_every_dataset(self):
         record = job_record({"w1": [scored({"buy_k": 0.3}, 1.0)], "w2": []})
         record["baseline"]["w2"] = None
@@ -660,6 +611,67 @@ def with_daily(cell: dict, *profits: float) -> dict:
     """`cell` with one session a profit, from the first of its week."""
     days = [(TUNE_DAY + timedelta(days=i)).isoformat() for i in range(len(profits))]
     return {**cell, "days": len(profits), "daily": dict(zip(days, profits))}
+
+
+class TestHeadline:
+    """The numbers in a job's name (2026-12-12): what the results under it
+    open on, over every dataset swept so far."""
+
+    def job(self) -> dict:
+        """0.3 makes the most, all on one session; 0.5 is the steady one."""
+        return job_record({
+            "w1": [with_daily(scored({"buy_k": 0.3}, 900.0), 900.0, 0.0),
+                   with_daily(scored({"buy_k": 0.5}, 210.0), 100.0, 110.0)],
+        })
+
+    def test_the_best_profit_and_the_best_sharpe_need_not_be_one(self):
+        read = tu.headline(self.job())
+        assert read["profit"]["overrides"] == {"buy_k": 0.3}
+        assert tu.daily_profit(read["profit"]) == pytest.approx(450.0)
+        assert read["sharpe"]["overrides"] == {"buy_k": 0.5}
+        assert (read["swept"], read["combos"]) == (2, 2)
+
+    def test_it_is_what_the_options_table_lists(self):
+        """Its best rows (`bests`), on the job as it is read: some sessions sat
+        out, the minimum share of days traded kept."""
+        record = self.job()
+        out = {TUNE_DAY.isoformat()}
+        for days in (set(), out):
+            found = tu.bests(tu.without_days(record, days))
+            read = tu.headline(record, days)
+            assert read["profit"] == found["profit"] and read["sharpe"] == found["sharpe"]
+        # 0.3 made its money on the session left out.
+        assert tu.headline(record, out)["profit"]["overrides"] == {"buy_k": 0.5}
+        assert tu.daily_profit(tu.headline(record, out)["profit"]) == pytest.approx(55.0)
+        rare = job_record(
+            {"w1": [scored({"buy_k": 0.3}, 900.0, traded=1), scored({"buy_k": 0.5}, 100.0)]},
+            min_traded_share=0.5,
+        )
+        assert tu.headline(rare)["profit"]["overrides"] == {"buy_k": 0.5}
+
+    def test_a_dataset_added_moves_it_as_it_is_swept(self):
+        record = self.job()
+        record["spec"]["datasets"].append({**record["spec"]["datasets"][0], "name": "w2"})
+        record["cells"]["w2"] = []
+        assert tu.headline(record) == {"profit": None, "sharpe": None, "swept": 0, "combos": 2}
+        # One combination in: the only one with a sum, so the best of one.
+        record["cells"]["w2"] = [with_daily(scored({"buy_k": 0.5}, 10.0), 0.0, 10.0)]
+        read = tu.headline(record)
+        assert read["profit"]["overrides"] == {"buy_k": 0.5} and read["swept"] == 1
+        assert tu.daily_profit(read["profit"]) == pytest.approx(55.0)
+        record["cells"]["w2"].insert(
+            0, with_daily(scored({"buy_k": 0.3}, -1000.0), -1000.0, 0.0)
+        )
+        read = tu.headline(record)
+        assert read["profit"]["overrides"] == {"buy_k": 0.5} and read["swept"] == 2
+
+    def test_holes_refusals_and_errors_are_not_a_best(self):
+        broken = {**scored({"buy_k": 0.5}, 5000.0), "error": "boom"}
+        read = tu.headline(job_record({"w1": [scored({"buy_k": 0.3}, -50.0), broken]}))
+        assert tu.daily_profit(read["profit"]) == pytest.approx(-10.0)
+        refused = {"overrides": {"buy_k": 0.3}, "invalid": "no"}
+        read = tu.headline(job_record({"w1": [refused, broken]}))
+        assert read["profit"] is None and read["sharpe"] is None
 
 
 class TestSessionStats:
@@ -2479,11 +2491,21 @@ class TestKeptRecords:
         job = self.listed()
         summed, best = tu.summed_cells(job), tu.bests(job)
         assert tu.summed_cells(job) is summed and tu.bests(job) is best
-        assert tu.best_daily_cell(job) is tu.best_daily_cell(job)
+        assert tu.headline(job) is tu.headline(job)
         self.write(profit=-1234.5)
         job = self.listed()
         assert tu.summed_cells(job) is not summed
-        assert tu.best_daily_cell(job)["overrides"] == {"buy_k": 0.5}
+        assert tu.headline(job)["profit"]["overrides"] == {"buy_k": 0.5}
+
+    def test_a_headline_keeps_no_view(self):
+        """Every job's name is drawn at once: the views kept are for the jobs
+        being read, so a name's sessions left out must not take their place."""
+        self.write()
+        job = self.listed()
+        day = TUNE_DAY.isoformat()
+        first = tu.headline(job, {day})
+        assert tu.headline(job, {day}) is first and not tu._views
+        assert tu.headline(job) is not first  # other sessions, another reading
 
     def test_a_record_not_kept_is_worked_out_afresh(self):
         """`get_job` parses afresh for the write paths, and a derived job or a

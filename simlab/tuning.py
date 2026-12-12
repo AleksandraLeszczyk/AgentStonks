@@ -1527,21 +1527,19 @@ def pick_best(
     eligible = [
         c for c in scored if c["days_traded"] >= min_traded_share * max(c["days"], 1)
     ]
-    if rule == PICK_SHARPE:
-        eligible = [c for c in eligible if sharpe(c) is not None]
-    elif rule == PICK_WIN_RATE:
-        eligible = [c for c in eligible if win_rate(c) is not None]
-    if not eligible:
-        return None
     rank = (
         plateau if rule == PICK_PLATEAU
         else sharpe if rule == PICK_SHARPE
         else win_rate if rule == PICK_WIN_RATE
         else (lambda c: float(c[metric]))
     )
+    # Each cell ranked once: a Sharpe ratio is the dear part of naming a job.
+    ranked = [(score, c) for c in eligible if (score := rank(c)) is not None]
+    if not ranked:
+        return None
     tie = (lambda c: float(c[metric])) if rule == PICK_WIN_RATE else (lambda c: 0.0)
-    best = max(eligible, key=lambda c: (rank(c), tie(c)))  # max() keeps the first of equal keys
-    return {**best, "pick_score": round(rank(best), 4)}
+    score, best = max(ranked, key=lambda r: (r[0], tie(r[1])))  # the first of equal keys
+    return {**best, "pick_score": round(score, 4)}
 
 
 # What the heatmaps outline the best combination by, beside the pick, and the
@@ -1555,16 +1553,43 @@ def bests(record: dict) -> "dict[str, dict | None]":
     by -- each under its minimum share of days traded, as the pick is, so the
     first two are what the pick would be under `PICK_MAX` and `PICK_SHARPE`.
     None for one with no eligible combination yet."""
-    def work() -> "dict[str, dict | None]":
-        spec = record["spec"]
-        cells = summed_cells(record)
-        share = float(spec.get("min_traded_share") or 0.0)
+    return kept_memo(
+        record, "bests", lambda: _bests(record["spec"], summed_cells(record), BESTS)
+    )
+
+
+def _bests(spec: dict, summed: "list[dict]", names) -> "dict[str, dict | None]":
+    share = float(spec.get("min_traded_share") or 0.0)
+    return {
+        name: pick_best(summed, spec["axes"], PICK_METRIC, BESTS[name], share)
+        for name in names
+    }
+
+
+def headline(record: dict, days=()) -> dict:
+    """What a job's name says of it: the combinations with the best total
+    profit (`profit`) and the best Sharpe ratio (`sharpe`), as `bests` finds
+    them, read over every dataset of the job with `days` sat out
+    (`without_days`) -- so a name says what the results under it open on --
+    and how many of the grid's `combos` every dataset has answered (`swept`).
+    While a dataset is being swept those are the only ones with a sum, so the
+    bests are the best of them.
+
+    Worked out again whenever the job's file does: every finished or added
+    dataset moves it. Only the two cells are kept beside the record, not the
+    view they are read off: names are drawn for every job at once, which would
+    push every view in use out of the few that are kept (`_KEPT_VIEWS`).
+    """
+    days = frozenset(days)
+
+    def work() -> dict:
+        summed = _without_days(record, days)["_summed"] if days else summed_cells(record)
         return {
-            name: pick_best(cells, spec["axes"], PICK_METRIC, rule, share)
-            for name, rule in BESTS.items()
+            **_bests(record["spec"], summed, ("profit", "sharpe")),
+            "swept": len(summed), "combos": len(combos(record["spec"])),
         }
 
-    return kept_memo(record, "bests", work)
+    return kept_memo(record, "headline", work, depends=days)
 
 
 def overlapping_days(first: "list[str]", second: "list[str]") -> "list[str]":
@@ -1927,38 +1952,39 @@ def without_days(record: dict, days, skip_events=(), drop: bool = False) -> dict
     days = set(days)
     if not days and not skip_events:
         return record
-
-    def build() -> dict:
-        cash = float(record["spec"].get("starting_cash") or 0.0)
-        base = dict(record["spec"]["base"])
-        if not drop:
-            base["skip_events"] = list(
-                event_days.normalise([*(base.get("skip_events") or ()), *skip_events])
-            )
-        out = {
-            **record,
-            "spec": {**record["spec"], "base": base},
-            "cells": {
-                name: [exclude_days(c, days, cash, drop=drop) for c in found]
-                for name, found in record["cells"].items()
-            },
-            "baseline": {
-                name: exclude_days(cell, days, cash, drop=drop)
-                for name, cell in record["baseline"].items()
-            },
-        }
-        if drop:
-            out["dropped_days"] = sorted({*(record.get("dropped_days") or ()), *days})
-        else:
-            out["excluded_days"] = sorted(days)
-        # The pick is re-read off the new sum, which `_kept_view` keeps.
-        summed = _summed_cells(out)
-        _pick_into(out, summed)
-        out["_summed"] = summed
-        return out
-
     key = ("without_days", frozenset(days), tuple(sorted(set(skip_events))), drop)
-    return _kept_view(record, key, build)
+    return _kept_view(record, key, lambda: _without_days(record, days, skip_events, drop))
+
+
+def _without_days(record: dict, days, skip_events=(), drop: bool = False) -> dict:
+    """`without_days` worked out afresh, with its summed grid as `_summed`."""
+    cash = float(record["spec"].get("starting_cash") or 0.0)
+    base = dict(record["spec"]["base"])
+    if not drop:
+        base["skip_events"] = list(
+            event_days.normalise([*(base.get("skip_events") or ()), *skip_events])
+        )
+    out = {
+        **record,
+        "spec": {**record["spec"], "base": base},
+        "cells": {
+            name: [exclude_days(c, days, cash, drop=drop) for c in found]
+            for name, found in record["cells"].items()
+        },
+        "baseline": {
+            name: exclude_days(cell, days, cash, drop=drop)
+            for name, cell in record["baseline"].items()
+        },
+    }
+    if drop:
+        out["dropped_days"] = sorted({*(record.get("dropped_days") or ()), *days})
+    else:
+        out["excluded_days"] = sorted(days)
+    # The pick is re-read off the new sum, which `_kept_view` keeps.
+    summed = _summed_cells(out)
+    _pick_into(out, summed)
+    out["_summed"] = summed
+    return out
 
 
 def summed_cells(record: dict) -> "list[dict]":
@@ -2066,23 +2092,6 @@ def with_session_stats(cells: "list[dict]") -> "list[dict]":
         if is_scored(c) else c
         for c in cells
     ]
-
-
-def best_daily_cell(record: dict) -> "dict | None":
-    """The combination of the grid that made the most a session, summed over
-    every dataset of the job (`daily_profit`). Read off the whole grid, not the
-    pick, whose plateau rule and minimum share of days traded can pass it over.
-    None while no combination is answered on every dataset."""
-    def work() -> "dict | None":
-        cells = [cell for cell in summed_cells(record) if daily_profit(cell) is not None]
-        return max(cells, key=daily_profit, default=None)
-
-    return kept_memo(record, "best_daily_cell", work)
-
-
-def best_daily_profit(record: dict) -> "float | None":
-    """The most any combination of the grid made a session (`best_daily_cell`)."""
-    return daily_profit(best_daily_cell(record))
 
 
 def summed_baseline(record: dict) -> "dict | None":
