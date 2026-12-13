@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import statistics
 import textwrap
 import threading
@@ -71,9 +72,11 @@ from agent_stonks.llm import DEFAULT_AGENT_MODELS, ENV_KEYS, PROVIDERS, models_f
 from agent_stonks.market_hours import MARKET_TZ, is_market_open
 
 from . import analyses as sim_analyses
+from . import base_replays
 from . import data as sim_data
 from . import drift as sim_drift
 from . import experiments as sim_experiments
+from . import job_descriptions
 from . import ml_summary
 from . import prompts as sim_prompts
 from . import results as sim_results
@@ -4185,26 +4188,51 @@ def _tuning_headline_parts(job: dict, markdown: bool) -> list[str]:
     return parts
 
 
+def _markdown_text(text: str) -> str:
+    """Text somebody else wrote, as it reads: nothing in it is markdown."""
+    return re.sub(r"([\\`*_{}\[\]()#~$:<>|])", r"\\\1", text)
+
+
+def _tuning_about(job: dict, described: "dict[str, str]") -> str:
+    """What a job is about, in its name: what it does differently from the
+    first job of its pair where the pair has several (`described`,
+    `job_descriptions.descriptions`) -- those mostly sweep the same parameters,
+    and read as one job by them -- else the parameters it sweeps."""
+    return described.get(job["job_id"]) or " × ".join(
+        _tuning_param_label(a["name"]) for a in job["spec"]["axes"]
+    )
+
+
+def _tuning_job_order(job: dict) -> tuple:
+    """Jobs by instrument and model, a pair's in the order they started -- so
+    the first is the one the others are described against."""
+    base = job["spec"]["base"]
+    return (
+        base["ticker"].casefold(), _apple_model_label(base.get("model_key", "")).casefold(),
+        sim_tuning.is_derived(job), job.get("created_at") or "",
+    )
+
+
 def _tuning_job_label(
-    job: dict, markdown: bool = True, detail: str = "", best: bool = True
+    job: dict, markdown: bool = True, detail: str = "",
+    described: "dict[str, str] | None" = None,
 ) -> str:
-    """One job as a line: the instrument, then with `best` the win rate and the
-    profit a session of its best-profit combination and the best Sharpe ratio
-    any combination has (`_tuning_headline_parts`), then what it sweeps and
-    when it started. Sorted on without `best`, so jobs of one grid stay in the
-    order they started."""
+    """One job as a line: the instrument, the win rate and the profit a session
+    of its best-profit combination and the best Sharpe ratio any combination
+    has (`_tuning_headline_parts`), the model in its colour, what the job is
+    about (`_tuning_about`) and when it started."""
     spec = job["spec"]
-    params = " × ".join(_tuning_param_label(a["name"]) for a in spec["axes"])
+    about = _tuning_about(job, described or {})
     ticker = spec["base"]["ticker"]
     # The model is part of what a grid is about -- the same levels mean
     # different prices under the day-range and the high/low forecast -- and the
     # picker otherwise shows two jobs of one ticker as the same line.
     model = _apple_model_label(spec["base"].get("model_key", ""))
-    parts = [f"**{ticker}**" if markdown else ticker]
-    # Ahead of everything else, which a long line in the picker cuts off first.
-    if best:
-        parts += _tuning_headline_parts(job, markdown)
-    head = " · ".join([*parts, model, params])
+    if markdown:
+        ticker, about = f"**{ticker}**", _markdown_text(about)
+        color = _ml_model_text_color(spec["base"].get("model_key", ""))
+        model = f':color[{model}]{{foreground="{color}"}}'
+    head = " · ".join([ticker, *_tuning_headline_parts(job, markdown), model, about])
     started = (job.get("created_at") or "")[:16].replace("T", " ")
     # No dataset names: a job's datasets change as they are added and dropped,
     # and the results below list them anyway.
@@ -4245,6 +4273,8 @@ def render_tuning_tab() -> None:
         )
     if merges:
         submitted = sim_tuning.list_jobs()
+    if job_descriptions.write_missing(submitted):
+        st.fragment(run_every=1.0)(_await_job_descriptions)()
     # Keyed by the fill, so a fill opens the form even if it was collapsed.
     with st.expander(
         "New tuning job", icon=":material/tune:",
@@ -4269,6 +4299,12 @@ def render_tuning_tab() -> None:
     if jobs:
         st.divider()
         _render_tuning_results(jobs)
+
+
+def _await_job_descriptions() -> None:
+    """Draws the tab again once the lines a job is named by are written."""
+    if not job_descriptions.writing():
+        st.rerun()
 
 
 @st.cache_data(show_spinner=False)
@@ -4312,16 +4348,15 @@ def _render_tuning_jobs_body(auto_refresh: bool) -> None:
     if not active and not sweeping:
         return
     st.markdown("##### :material/grid_on: Running")
+    described = job_descriptions.descriptions(jobs)
     if sweeping:
         _render_tuning_sweep_card(
-            queue, {j["job_id"]: _tuning_short_label(j) for j in jobs}, active,
+            queue, {j["job_id"]: _tuning_short_label(j, described) for j in jobs}, active,
         )
     current = sim_tuning.sweep_current(queue)
-    for job in sorted(
-        active, key=lambda j: _tuning_job_label(j, markdown=False, best=False).casefold()
-    ):
+    for job in sorted(active, key=_tuning_job_order):
         with st.container(border=True):
-            st.markdown(_tuning_job_label(job))
+            st.markdown(_tuning_job_label(job, described=described))
             done = int(job["progress"]["done"])
             total = max(int(job["progress"]["total"]), 1)
             reused = int(job["progress"].get("reused") or 0)
@@ -4367,14 +4402,16 @@ def _tuning_duration(seconds: float, short: bool = False) -> str:
     return text if short else f"roughly {text}"
 
 
-def _tuning_short_label(job: dict) -> str:
-    """Ticker, model and start time: a job in a table whose swept parameters
-    have a column of their own (a full label is cut off before its start time,
-    and two grids of one model then read the same)."""
+def _tuning_short_label(job: dict, described: "dict[str, str] | None" = None) -> str:
+    """Ticker, model and start time, and what sets the job apart from the
+    others of its pair where it is `described`: a job in a table (a full label
+    is cut off before its start time, and two grids of one model then read the
+    same)."""
     spec = job["spec"]
     model = _apple_model_label(spec["base"].get("model_key", ""))
     started = (job.get("created_at") or "")[:16].replace("T", " ")
-    return f"{spec['base']['ticker']} · {model} · {started}"
+    about = (described or {}).get(job["job_id"])
+    return " · ".join(p for p in (spec["base"]["ticker"], model, about, started) if p)
 
 
 def _tuning_sweep_rows(queue: dict, labels: dict[str, str]) -> list[dict]:
@@ -4513,6 +4550,7 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
         "The jobs run one at a time, each on its own workers."
     )
     queue = sim_tuning.get_sweep()
+    described = job_descriptions.descriptions(jobs)
     if sim_tuning.sweep_active(queue):
         st.info(
             "A sweep is running — its progress is under **Running** at the top of the tab.",
@@ -4521,14 +4559,10 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
         return
     if queue is not None and queue.get("items"):
         st.caption(_tuning_sweep_summary(
-            queue, {j["job_id"]: _tuning_short_label(j) for j in jobs},
+            queue, {j["job_id"]: _tuning_short_label(j, described) for j in jobs},
         ))
-    # In the results picker's order, without the best combination's numbers:
-    # summing every job's grid for them is most of a second.
-    stored = sorted(
-        (j for j in jobs if not sim_tuning.is_derived(j)),
-        key=lambda j: _tuning_job_label(j, markdown=False, best=False).casefold(),
-    )
+    # In the results picker's order.
+    stored = sorted((j for j in jobs if not sim_tuning.is_derived(j)), key=_tuning_job_order)
     by_name = {d.name: d for d in sim_data.list_datasets()}
     specs = {name: _tuning_dataset_spec(d) for name, d in by_name.items()}
     lacking = {
@@ -4570,9 +4604,7 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
                 "job_id": item["job_id"],
                 "Sweep": True,
                 "Job": _tuning_short_label(by_id[item["job_id"]]),
-                "Tunes": " × ".join(
-                    _tuning_param_label(a["name"]) for a in by_id[item["job_id"]]["spec"]["axes"]
-                ),
+                "About": _tuning_about(by_id[item["job_id"]], described),
                 "Adds": ", ".join(d["name"] for d in item["datasets"]),
                 "Replays": costs[item["job_id"]]["replays"],
                 "Time": _tuning_duration(costs[item["job_id"]]["seconds"], short=True),
@@ -4594,7 +4626,10 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
             "Job": st.column_config.TextColumn(
                 "Job", help="Ticker, model and when it started (UTC).",
             ),
-            "Tunes": st.column_config.TextColumn("Tunes"),
+            "About": st.column_config.TextColumn(
+                "About", help="The parameters it tunes; where the pair has several jobs, what "
+                "this one does differently from the first.",
+            ),
             "Adds": st.column_config.TextColumn("Adds"),
             "Replays": st.column_config.NumberColumn(
                 "Replays", format="%d",
@@ -4731,7 +4766,7 @@ def _render_tuning_form() -> None:
             pass  # refused by the button already (`_tuning_fill_refusal`)
         with st.container(horizontal=True, vertical_alignment="center"):
             st.caption(
-                f":material/edit_note: Filled from **{st.session_state[_TUNE_FORM_FROM]['label']}**"
+                f":material/edit_note: Filled from {st.session_state[_TUNE_FORM_FROM]['label']}"
                 " — its configuration, the parameters it swept and their ranges, its "
                 "datasets and run settings. Change what you want to compare and run it as "
                 "a new job."
@@ -7134,7 +7169,52 @@ def _render_tuning_dataset_controls(job: dict) -> None:
 
 
 def _tuning_on_job(key: str) -> None:
-    st.session_state["tune_selected_job"] = st.session_state[key]
+    if st.session_state[key] is not None:
+        st.session_state["tune_selected_job"] = st.session_state[key]
+
+
+def _tuning_job_picker(
+    jobs: list[dict], labels: "dict[str, str]", plain: "dict[str, str]", wanted: "str | None",
+) -> str:
+    """The job whose results are shown, picked from a list that opens under its
+    name (`labels`, with `plain` the same without markdown, to filter by). A
+    list of its own rather than a selectbox, whose options are plain text: here
+    each model's name is in its colour, and a long name wraps."""
+    ids = [j["job_id"] for j in sorted(jobs, key=_tuning_job_order)]
+    shown = wanted if wanted in ids else ids[0]
+    # The browser sends a pick back as the job's name, and a name changes as
+    # its job is swept: one picked from names since redrawn would be nobody's.
+    # The callback reads it against the names it was picked from, and a fresh
+    # list -- a key of the names and the job shown -- opens on it, closed.
+    key = "tune_job_" + hashlib.sha1(
+        json.dumps([shown, labels], sort_keys=True).encode()
+    ).hexdigest()[:10]
+    st.caption(
+        "Tuning job",
+        help="The win rate and the profit a session are the best-profit combination's; "
+        "the Sharpe ratio is the best any combination has. Both are read over every "
+        "dataset swept, without the special days switched off below — the numbers the "
+        "job's own table opens on. A job alone in its pair is named by the parameters it "
+        "tunes; where an instrument and model have several jobs, each is named by what it "
+        "does differently from the first, put into words by a language model.",
+    )
+    with st.popover(labels[shown], width="stretch", key=key):
+        typed = st.text_input(
+            "Filter the jobs", key=f"{key}_filter", label_visibility="collapsed",
+            placeholder="Filter: an instrument, a model, a word", icon=":material/search:",
+        )
+        words = typed.casefold().split()
+        listed = [i for i in ids if all(w in plain[i].casefold() for w in words)]
+        if listed:
+            chosen = f"{key}_{hashlib.sha1(' '.join(words).encode()).hexdigest()[:6]}"
+            st.radio(
+                "Tuning job", listed, index=listed.index(shown) if shown in listed else None,
+                format_func=labels.get, key=chosen, label_visibility="collapsed",
+                on_change=_tuning_on_job, args=(chosen,),
+            )
+        else:
+            st.caption("No job matches.")
+    return shown
 
 
 def _render_tuning_results(jobs: list[dict]) -> None:
@@ -7144,33 +7224,17 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         # Merged, as it finished, into the job whose ranges it continues.
         wanted = sim_tuning.merged_into(wanted, jobs) or wanted
     detail = _derived_discriminators(jobs)
-    labels = {
-        j["job_id"]: _tuning_job_label(j, markdown=False, detail=detail.get(j["job_id"], ""))
-        for j in jobs
-    }
-    order = {
-        j["job_id"]: _tuning_job_label(
-            j, markdown=False, detail=detail.get(j["job_id"], ""), best=False
-        ).casefold()
-        for j in jobs
-    }
-    ids = sorted(labels, key=order.get)
-    position = ids.index(wanted) if wanted in ids else 0
-    # The browser sends a pick back as the job's name, and a name changes as
-    # its job is swept: one picked from names since redrawn would be nobody's.
-    # The callback reads it against the names it was picked from, and a fresh
-    # box -- a key of the names and the job shown -- opens on it.
-    key = "tune_job_" + hashlib.sha1(
-        json.dumps([ids[position], labels], sort_keys=True).encode()
-    ).hexdigest()[:10]
-    job_id = st.selectbox(
-        "Tuning job", ids, index=position, format_func=labels.get, key=key,
-        on_change=_tuning_on_job, args=(key,),
-        help="The win rate and the profit a session are the best-profit combination's; "
-        "the Sharpe ratio is the best any combination has. Both are read over every "
-        "dataset swept, without the special days switched off below — the numbers the "
-        "job's own table opens on.",
+    described = job_descriptions.descriptions(jobs)
+    labels, plain = (
+        {
+            j["job_id"]: _tuning_job_label(
+                j, markdown, detail.get(j["job_id"], ""), described,
+            )
+            for j in jobs
+        }
+        for markdown in (True, False)
     )
+    job_id = _tuning_job_picker(jobs, labels, plain, wanted)
     # The job shown, whoever picked it: here, or a new run or the ML summary's
     # links, which name it in `wanted`.
     st.session_state["tune_selected_job"] = job_id
@@ -7442,6 +7506,37 @@ def _ml_model_color(model_key: str) -> str:
     return _ML_MODEL_COLORS[index % len(_ML_MODEL_COLORS)]
 
 
+def _luminance(color: str) -> float:
+    """A #rrggbb colour's relative luminance (WCAG), 0 black to 1 white."""
+    channels = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    red, green, blue = (
+        c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels
+    )
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _readable(color: str, dark: bool) -> str:
+    """`color`, for text: lightened on a dark page or darkened on a light one
+    just until it reads (4.5:1, what WCAG asks of text). A colour picked for a
+    bar can be too dark or too pale for words."""
+    page = _luminance("#262730" if dark else "#f0f2f6")  # Streamlit's shaded backgrounds
+    toward = 255 if dark else 0
+    for step in range(21):
+        mixed = "#" + "".join(
+            f"{round(c + (toward - c) * step / 20):02x}"
+            for c in (int(color[i:i + 2], 16) for i in (1, 3, 5))
+        )
+        light, deep = sorted((_luminance(mixed), page), reverse=True)
+        if (light + 0.05) / (deep + 0.05) >= 4.5:
+            return mixed
+    return mixed
+
+
+def _ml_model_text_color(model_key: str) -> str:
+    """The model's colour on the ML summary's chart, for its name in text."""
+    return _readable(_ml_model_color(model_key), st.context.theme.type != "light")
+
+
 def _ml_model(model_key: str) -> str:
     """A model's name without the trailing "model", for tight columns."""
     return _apple_model_label(model_key).replace(" model", "")
@@ -7522,19 +7617,23 @@ def render_ml_summary_tab() -> None:
     st.caption(
         "How each model has done lately in its base configuration, instrument by "
         "instrument, and how it did on event days — CPI and jobs reports, the day after "
-        "earnings, geopolitical and market shocks — against a normal day. Nothing is "
-        "replayed here: each model and instrument is read off the tuning jobs' replays of "
-        "its base configuration — the one *Set as current configuration* stored, a job's own "
-        "base or any square of its grid — so setting another base updates everything "
-        "below. A replay that differs from the base only by trading special days the base "
-        "leaves out counts too: those days are flat sessions in the profits and returns, "
-        "and show what they made in the event table. A pair with no base stored, or whose "
-        "base no job has replayed exactly, is read from the base of its job reaching the "
-        "latest session."
+        "earnings, geopolitical and market shocks — against a normal day. Each model "
+        "and instrument is read off replays of exactly its base configuration, the one *Set "
+        "as current configuration* stored: a tuning job's, or made from here where no job has "
+        "one. The Tuning tab names a job by the *best* combination of its grid over every "
+        "dataset, so the two differ where the base is another combination or the window is "
+        "shorter. Special days the base sits out are flat sessions in the profits and "
+        "returns, and show what they would have made in the event table. A pair with no base "
+        "stored is read from the base of its job reaching the latest session."
     )
     jobs = sim_tuning.list_jobs()
-    series = ml_summary.base_series(jobs)
-    untuned = ml_summary.untuned_pairs(series, jobs, sim_data.list_datasets())
+    datasets = sim_data.list_datasets()
+    bases = ml_summary.stored_bases()
+    every = ml_summary.base_series(jobs, bases)
+    untuned = ml_summary.untuned_pairs(every, jobs, datasets)
+    _render_ml_replays(base_replays.pending(every, datasets, bases))
+    # A base nothing has replayed yet has no numbers: it is named above.
+    series = [s for s in every if s.daily]
     if not series:
         st.info(
             "No tuning job has replayed a base configuration yet — start one in the Tuning tab.",
@@ -7595,6 +7694,53 @@ def render_ml_summary_tab() -> None:
     if rows:
         st.divider()
         _render_ml_events(shown, span, dated_by=series)
+
+
+def _render_ml_replays(pending: "list[dict]") -> None:
+    """The base configurations with sessions nothing has replayed
+    (`base_replays.pending`), and the button that replays them -- or how far a
+    run of them is. Nothing while every one is replayed."""
+    if base_replays.active():
+        st.fragment(run_every=2.0)(_await_base_replays)()
+        return
+    if not pending:
+        return
+    total = sum(len(p["datasets"]) for p in pending)
+    with st.container(border=True, horizontal=True, vertical_alignment="center"):
+        one = len(pending) == 1
+        st.markdown(
+            f":material/history: **{len(pending)} base configuration{'' if one else 's'}** "
+            f"{'has' if one else 'have'} sessions not replayed yet, so "
+            f"{'it is' if one else 'they are'} missing or incomplete below."
+        )
+        if st.button(
+            "Replay " + ("it" if one else "them"), icon=":material/play_arrow:", type="primary",
+            key="ml_base_replays",
+            help=", ".join(
+                _ml_pair(p["config"].model_key, p["config"].ticker) for p in pending
+            ) + f". {total} replay{'' if total == 1 else 's'}, about "
+            f"{_tuning_duration(base_replays.estimate_seconds(total))}, in the background.",
+        ):
+            base_replays.start(total)
+            st.rerun()
+    last = base_replays.status()
+    if last and last.get("error"):
+        st.caption(
+            f":material/error: The last run did not finish: {_markdown_text(last['error'][:300])}"
+        )
+
+
+def _await_base_replays() -> None:
+    """A run's progress, and the tab drawn again once it is over."""
+    run = base_replays.status() or {}
+    if run.get("status") != sim_tuning.RUNNING:
+        st.rerun()
+    done, total = int(run.get("done") or 0), max(int(run.get("total") or 0), 1)
+    st.progress(
+        min(done / total, 1.0),
+        text=f"Replaying the base configurations: {done} of {total} replays. The numbers "
+        "below fill in when it is done.",
+    )
 
 
 _ML_UNTUNED_STATUS = {
@@ -7824,7 +7970,8 @@ def _render_ml_pairs(rows: "list[dict]", window: str) -> None:
         ),
         "jobs": st.column_config.TextColumn(
             "Tuning jobs",
-            help="The jobs whose replays were read, newest first. Click one to open its "
+            help="The jobs whose replays were read, newest first — or, where no job has "
+            "replayed the base itself, the one it was picked from. Click one to open its "
             "results in the Tuning tab (the newest, where there are several).",
         ),
     })

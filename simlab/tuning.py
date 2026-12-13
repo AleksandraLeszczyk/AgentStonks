@@ -2220,6 +2220,12 @@ def log_path(job_id: str) -> Path:
     return TUNING_DIR / f"{job_id}.log"
 
 
+def description_path(job_id: str) -> Path:
+    """What sets the job apart from its pair's first one (`job_descriptions`).
+    A folder of its own: `list_jobs` reads every .json beside the records."""
+    return TUNING_DIR / "descriptions" / f"{job_id}.json"
+
+
 def _replace(path: Path, record: dict) -> None:
     """Temp file + rename, so a reader never sees a half-written record.
 
@@ -2478,7 +2484,7 @@ def _upgrade(record: dict) -> dict:
 
 
 def delete_job(job_id: str) -> None:
-    for path in (_path(job_id), log_path(job_id)):
+    for path in (_path(job_id), log_path(job_id), description_path(job_id)):
         if path.exists():
             path.unlink()
 
@@ -2852,6 +2858,7 @@ def _move_aside(job: dict) -> None:
     log = log_path(job["job_id"])
     if log.exists():
         log.replace(folder / log.name)
+    description_path(job["job_id"]).unlink(missing_ok=True)
     _path(job["job_id"]).unlink(missing_ok=True)
 
 

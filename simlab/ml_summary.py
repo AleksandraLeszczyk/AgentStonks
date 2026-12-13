@@ -5,19 +5,22 @@ Every cell of a tuning job -- its base configuration's on each dataset (the
 "Base profit" column of its results) and every square of its grid -- is a
 replay of one fixed configuration with a profit per session (`daily`), so the
 store of jobs already holds, per (model, instrument), the weeks they were swept
-on session by session. Nothing here replays anything: it reads those cells and
-lines them up.
+on session by session. What no job replayed, `base_replays` does. Nothing here
+replays anything: it reads those cells and lines them up.
 
 Which replays a pair is read from follows its base configuration -- the one
 "Set as base configuration" stored (`agent_stonks.base_configs`), which is what
 every new run of the pair starts from: every cell of every one of the pair's
 jobs that replayed exactly that configuration, a job's own base or a square of
-its grid, newest job first where two answer the same session. Set another base
-and the next render reads the pair off the new one's replays. A pair with no
-base stored, or whose base no job has replayed, falls back on the base of the
-job reaching its latest session (the most recently started on a tie); jobs'
-bases differ -- AMD's sit out different days, say -- so two are never added
-together. A pair the app can trade with no base stored is not tuned -- no job
+its grid, newest job first where two answer the same session -- and the replays
+made of it on its own (`base_replays.datasets`), over the jobs'. Set another base
+and the next render reads the pair off the new one's replays. A base nothing has
+replayed has no numbers (`NOT_REPLAYED`) until `base_replays` runs it: until
+2026-12-12 it was read off its job's starting configuration, another strategy,
+which then ranked against the others under the base's name. A pair with no base
+stored is read from the base of the job reaching its latest session (the most
+recently started on a tie); jobs' bases differ -- AMD's sit out different days,
+say -- so two are never added together. Such a pair is not tuned -- no job
 has scored a replay of it, or none of its jobs' picks was set as its base --
 and is listed apart (`untuned_pairs`) rather than left to go missing.
 
@@ -78,12 +81,14 @@ def event_label(category: str) -> str:
 # Where a pair's replays were read from (`BaseSeries.source`).
 FROM_BASE = "base"
 FROM_JOB = "job"
+NOT_REPLAYED = "not replayed"
 
 
 @dataclass
 class BaseSeries:
     """One pair's configuration, session by session: its stored base's
-    replays (`FROM_BASE`), or one job's base (`FROM_JOB`)."""
+    replays (`FROM_BASE`), with no session at all while it has none
+    (`NOT_REPLAYED`); or with no base stored, one job's base (`FROM_JOB`)."""
 
     model_key: str
     ticker: str
@@ -91,11 +96,11 @@ class BaseSeries:
     skip_events: "tuple[str, ...]"
     starting_cash: float
     source: str = FROM_JOB
-    # The jobs read, newest first.
+    # The jobs read, newest first; for a base no job has replayed, the one it
+    # was picked from (`_picked_from`).
     job_ids: "list[str]" = field(default_factory=list)
     created_at: str = ""
-    # When the stored base was set; with `FROM_JOB`, set only when the pair has
-    # a base no job has replayed.
+    # When the stored base was set; "" with `FROM_JOB`.
     base_set_at: str = ""
     daily: "dict[str, float]" = field(default_factory=dict)
     sat_out: "set[str]" = field(default_factory=set)
@@ -111,8 +116,8 @@ class BaseSeries:
     @property
     def tuned(self) -> bool:
         """Whether the pair has a base configuration set from tuning, replayed
-        by a job or not."""
-        return self.source == FROM_BASE or bool(self.base_set_at)
+        or not."""
+        return self.source != FROM_JOB
 
     @property
     def last_day(self) -> str:
@@ -136,7 +141,8 @@ class BaseSeries:
     def add(self, cell: dict, left_out: "dict[str, tuple[str, ...]] | None" = None) -> None:
         """One replay's sessions, over whatever an earlier one said of them --
         except that a session it sat out never replaces one an earlier replay
-        traded, the only answer to what that session made. `left_out`: this
+        traded, the only answer to what that session made, nor one whose
+        forecast failed one that was forecast. `left_out`: this
         replay's sessions the series' rule sits out, with the kinds why
         (`_stored_base`)."""
         sat = {str(d) for d in cell.get("sat_out_days") or ()}
@@ -144,7 +150,10 @@ class BaseSeries:
         buys = _session_buys(cell)
         for day, made in (cell.get("daily") or {}).items():
             day = str(day)
-            if day in sat and day in self.daily and day not in self.sat_out:
+            if day in self.daily and (
+                (day in sat and day not in self.sat_out)
+                or (day in unforecast and day not in self.no_forecast)
+            ):
                 continue
             self.daily[day] = float(made)
             if buys is None:
@@ -267,25 +276,52 @@ def _base_matches(job: dict, config) -> "list[tuple[dict, frozenset | None]]":
     )
 
 
-def _special_kinds(job: dict) -> "dict[str, set[str]]":
-    """{ISO day: kinds of special session} over a job's datasets, as a
-    replay's days-off check finds them (`special_days.special_days`), on the
-    earnings dates SimLab keeps -- never a fetch."""
+def _special_kinds(spec: dict) -> "dict[str, set[str]]":
+    """{ISO day: kinds of special session} over the datasets of `spec` (a
+    job's), as a replay's days-off check finds them
+    (`special_days.special_days`), on the earnings dates SimLab keeps -- never
+    a fetch."""
     from . import special_days
 
     found: "dict[str, set[str]]" = {}
-    for row in special_days.special_days(job["spec"], earnings=_kept_earnings):
+    for row in special_days.special_days(spec, earnings=_kept_earnings):
         found.setdefault(row["day"], set()).add(row["category"])
     return found
 
 
-def _stored_base(jobs: "list[dict]", config, set_at: str) -> "BaseSeries | None":
-    """Every replay of `config` in `jobs`, the newest job's on a shared session.
+def _left_out(extra: "frozenset[str]", kinds: "dict[str, set[str]]") -> "dict[str, tuple[str, ...]]":
+    """The sessions of `kinds` (`_special_kinds`) of a kind in `extra`, the
+    ones a configuration sits out and its replay traded, with those kinds."""
+    return {
+        day: tuple(k for k in event_days.CATEGORIES if k in extra & found)
+        for day, found in kinds.items() if extra & found
+    }
+
+
+def _picked_from(config, jobs: "list[dict]") -> "dict | None":
+    """The one of the pair's `jobs` its stored base was picked from -- the one
+    that was merged into, if it was -- else the newest."""
+    from agent_stonks import base_configs
+
+    entry = base_configs.entry(config.model_key, config.ticker) or {}
+    picked = (entry.get("source") or {}).get("job_id")
+    for job in jobs:
+        if picked and picked in (job["job_id"], *(m.get("job_id") for m in job.get("merged") or ())):
+            return job
+    return max(jobs, key=lambda j: str(j.get("created_at") or ""), default=None)
+
+
+def _stored_base(jobs: "list[dict]", config, set_at: str) -> BaseSeries:
+    """Every replay of `config` in `jobs`, the newest job's on a shared
+    session, and over them the ones made of it on its own
+    (`base_replays.datasets`); `NOT_REPLAYED` with neither.
 
     A replay sitting out fewer kinds of special session than `config`
     (`_trades_more_days`) is one too, its sessions of the kinds `config` adds
     marked as left out (`BaseSeries.left_out`).
     """
+    from . import base_replays
+
     out = None
     for job in sorted(jobs, key=lambda j: str(j.get("created_at") or "")):
         matched = False
@@ -294,11 +330,8 @@ def _stored_base(jobs: "list[dict]", config, set_at: str) -> "BaseSeries | None"
             left_out = None
             if extra is not None:
                 if kinds is None:
-                    kinds = _special_kinds(job)
-                left_out = {
-                    day: tuple(k for k in event_days.CATEGORIES if k in extra & found)
-                    for day, found in kinds.items() if extra & found
-                }
+                    kinds = _special_kinds(job["spec"])
+                left_out = _left_out(extra, kinds)
             if out is None:
                 out = _new_series(config, job, FROM_BASE)
                 out.job_ids = []
@@ -308,8 +341,25 @@ def _stored_base(jobs: "list[dict]", config, set_at: str) -> "BaseSeries | None"
             out.job_ids.insert(0, job["job_id"])
             out.created_at = str(job.get("created_at") or "")
             out.starting_cash = float(job["spec"].get("starting_cash") or 0.0)
-    if out is not None:
-        out.base_set_at = set_at
+    own = base_replays.datasets(config)
+    if out is None:
+        picked = _picked_from(config, jobs)
+        out = BaseSeries(
+            model_key=config.model_key, ticker=config.ticker,
+            signature=tuning.config_signature(config), skip_events=tuple(config.skip_events),
+            starting_cash=float(
+                (picked or {"spec": {}})["spec"].get("starting_cash") or base_replays.STARTING_CASH
+            ),
+            source=FROM_BASE if own else NOT_REPLAYED,
+            job_ids=[picked["job_id"]] if picked else [],
+            created_at=str((picked or {}).get("created_at") or ""),
+        )
+    if own:
+        extra = frozenset(config.skip_events)
+        kinds = _special_kinds({"base": {"ticker": config.ticker}, "datasets": own}) if extra else {}
+        for dataset in own:
+            out.add(dataset["cell"], _left_out(extra, kinds))
+    out.base_set_at = set_at
     return out
 
 
@@ -330,8 +380,9 @@ def stored_bases() -> "dict[tuple[str, str], tuple[object, str]]":
 
 
 def base_series(jobs: "list[dict]", bases: "dict | None" = None) -> "list[BaseSeries]":
-    """Every pair the tuning jobs cover, by instrument then model: its stored
-    base's replays (`bases`, `stored_bases()` by default), else the base of the
+    """Every pair with a stored base (`bases`, `stored_bases()` by default) or
+    a tuning job, by instrument then model: its stored base's replays, even
+    while there are none (`NOT_REPLAYED`); with no base stored, the base of the
     job reaching its latest session (the most recently started on a tie).
     Derived grids are not jobs anybody swept, and are skipped."""
     bases = stored_bases() if bases is None else bases
@@ -350,14 +401,10 @@ def base_series(jobs: "list[dict]", bases: "dict | None" = None) -> "list[BaseSe
             current.last_day, current.created_at
         ):
             fallback[key] = series
-    out = []
-    for key, pair_jobs in by_pair.items():
-        stored = bases.get(key)
-        series = _stored_base(pair_jobs, *stored) if stored else None
-        if series is None:
-            series = fallback[key]
-            series.base_set_at = stored[1] if stored else ""
-        out.append(series)
+    out = [
+        _stored_base(by_pair.get(key, []), *bases[key]) if key in bases else fallback[key]
+        for key in {*by_pair, *bases}
+    ]
     return sorted(out, key=lambda s: (s.ticker, s.model_key))
 
 
@@ -391,7 +438,7 @@ def untuned_pairs(
     off a job's base, and a new run starts from `apple_trader.default_config`'s
     fallback); the pair's jobs
     newest first; and how many `datasets` (`simlab.data.Dataset`) carry the
-    instrument, since a job needs one. A pair whose stored base no job has
+    instrument, since a job needs one. A pair whose stored base nothing has
     replayed has a base, and is not listed."""
     pairs = registry_pairs() if pairs is None else pairs
     replayed = {(s.model_key, s.ticker): s for s in series}

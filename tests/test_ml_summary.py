@@ -25,10 +25,13 @@ def baseline(daily: dict, sat_out=(), no_forecast=()) -> dict:
 
 
 def job(job_id: str, daily: dict, ticker="AMD", model="highlow", created="2026-10-20T10:00",
-        skip=(), grid=None, **cell) -> dict:
+        skip=(), grid=None, buy_k=None, **cell) -> dict:
     """A finished job whose base replayed `daily` on one dataset, and each
     `grid` buy_k its own `daily`."""
-    base = asdict(AppleTraderConfig(ticker=ticker, model_key=model, skip_events=tuple(skip)))
+    base = asdict(AppleTraderConfig(
+        ticker=ticker, model_key=model, skip_events=tuple(skip),
+        **({} if buy_k is None else {"buy_k": buy_k}),
+    ))
     return {
         "job_id": job_id, "status": tu.FINISHED, "created_at": created,
         "spec": {
@@ -106,11 +109,41 @@ class TestStoredBase:
         assert series.daily == {"2026-10-05": 1.0, "2026-10-06": 5.0, "2026-10-12": 9.0}
         assert series.job_ids == ["new", "old"]
 
-    def test_a_base_no_job_replayed_falls_back_and_says_so(self):
+    def test_a_base_nothing_replayed_has_no_numbers(self):
+        """Never its job's starting configuration's, another strategy's: those
+        ranked MU's HighLow + GoodMoments first at +708 a session when its
+        base made nothing (2026-12-12, the user's report)."""
         [series] = ms.base_series([job("a", WEEK1)], bases=stored(0.55))
-        assert series.source == ms.FROM_JOB and series.job_ids == ["a"]
-        assert series.base_set_at == "2026-10-25T10:00"
-        assert series.daily == WEEK1
+        assert series.source == ms.NOT_REPLAYED and series.daily == {}
+        assert series.base_set_at == "2026-10-25T10:00" and series.tuned
+        assert series.job_ids == ["a"]
+        assert ms.pair_metrics(series, ("2026-10-01", "2026-10-31")) is None
+
+    def test_a_base_whose_jobs_are_gone_is_still_a_pair(self):
+        [series] = ms.base_series([], bases=stored(0.55))
+        assert series.source == ms.NOT_REPLAYED and series.job_ids == []
+
+    def test_the_job_named_is_the_one_the_base_was_picked_from(self):
+        from agent_stonks import base_configs
+
+        # Both built at another buy level: a level left unset reads the stored base.
+        kept = job("a", WEEK1, created="2026-10-01T00:00", buy_k=0.6)
+        jobs = [job("b", WEEK1, created="2026-10-20T00:00", buy_k=0.6),
+                {**kept, "merged": [{"job_id": "gone"}]}]
+        base = AppleTraderConfig(ticker="AMD", model_key="highlow", buy_k=0.55, skip_events=())
+        base_configs.set_base(asdict(base), source={"job_id": "gone"})
+        assert ms.base_series(jobs, bases=stored(0.55))[0].job_ids == ["a"]
+        base_configs.set_base(asdict(base))
+        assert ms.base_series(jobs, bases=stored(0.55))[0].job_ids == ["b"]
+
+    def test_a_failed_forecast_never_hides_a_session_that_had_one(self):
+        jobs = [
+            job("old", WEEK1, created="2026-10-01T00:00", buy_k=0.5),
+            job("new", {**WEEK1, "2026-10-05": 0.0}, created="2026-10-20T00:00", buy_k=0.5,
+                no_forecast=["2026-10-05"]),
+        ]
+        [series] = ms.base_series(jobs, bases=stored(0.5))
+        assert series.daily == WEEK1 and series.no_forecast == set()
 
 
 def dataset(*symbols: str) -> Dataset:
@@ -329,7 +362,7 @@ class TestPickSeries:
         assert left(ms.TUNED, ["MU", "TMO"]) == ["MU"]
 
     def test_the_best_is_among_the_tuned_ones_when_only_they_are_shown(self):
-        jobs = [job("a", WEEK2),
+        jobs = [job("a", WEEK2, buy_k=0.4),
                 job("b", {d: 2 * p for d, p in WEEK2.items()}, model="goodmoments")]
         series = ms.base_series(jobs, stored(0.4))
         span = ms.window(series, ms.ALL)
@@ -351,7 +384,7 @@ def _summary_tab() -> None:
 
 class TestSummaryFilters:
     """The filters under the window's, on the whole tab (simlab/app.py): AMD on
-    HighLow is tuned, with a base no job replayed; AMD on GoodMoments and MU
+    HighLow is tuned, its base replayed by its job; AMD on GoodMoments and MU
     are replayed with no base set; TMO has no job."""
 
     PAIRS = [("highlow", "AMD"), ("highlow", "MU"), ("highlow", "TMO"), ("goodmoments", "AMD")]
@@ -369,7 +402,7 @@ class TestSummaryFilters:
         from simlab import app as sim_app
 
         jobs = [
-            job("a", WEEK2, ticker="AMD"),
+            job("a", WEEK2, ticker="AMD", buy_k=0.4),
             job("b", {d: 2 * p for d, p in WEEK2.items()}, ticker="AMD", model="goodmoments"),
             job("c", WEEK2, ticker="MU"),
         ]
@@ -449,11 +482,9 @@ class TestSummaryFilters:
         frame = self.table(app, "status")
         return list(zip(frame["ticker"], frame["model"]))
 
-    def test_a_base_no_job_replayed_brings_no_warning(self, app):
-        """One for nearly every pair once a new rule is switched on in every
-        base: too many to read (2026-12-12, the user's)."""
-        assert not any("has not been replayed" in c.value for c in app.caption)
-        assert not app.warning
+    def test_with_every_base_replayed_there_is_nothing_to_replay(self, app):
+        assert not any("not replayed yet" in m.value for m in app.markdown)
+        assert not app.warning and "Replay it" not in [b.label for b in app.button]
 
     def test_only_tuned_models_leaves_out_the_untuned_and_their_table(self, app):
         app.segmented_control[2].set_value(ms.TUNED)
@@ -771,4 +802,4 @@ class TestLeftOutDays:
     def test_a_replay_sitting_out_more_than_the_base_is_not_its(self):
         """It has no answer for days the base trades."""
         s = self.series([job("a", WEEK2, skip=("cpi", "nfp"))])
-        assert s.source == ms.FROM_JOB and s.left_out == {}
+        assert s.source == ms.NOT_REPLAYED and s.left_out == {}

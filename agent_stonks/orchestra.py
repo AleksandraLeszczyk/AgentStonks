@@ -303,7 +303,8 @@ _profits_cache: "tuple[tuple, dict[str, float]] | None" = None
 
 def _profits_stamp(tuning_dir) -> tuple:
     """What `tuning_profits` depends on, cheaply: every tuning job file's name
-    and mtime, and the base configurations' store's."""
+    and mtime, the replays of the base configurations', and the base
+    configurations' store's."""
     from . import base_configs
 
     def mtime(path) -> "int | None":
@@ -313,7 +314,8 @@ def _profits_stamp(tuning_dir) -> tuple:
             return None
 
     jobs = tuple(sorted((p.name, mtime(p)) for p in tuning_dir.glob("*.json")))
-    return jobs, mtime(base_configs.BASE_PATH)
+    replays = tuple(sorted((p.name, mtime(p)) for p in tuning_dir.glob("bases/*.json")))
+    return jobs, replays, mtime(base_configs.BASE_PATH)
 
 
 def tuning_profits() -> "dict[str, float]":
@@ -322,7 +324,7 @@ def tuning_profits() -> "dict[str, float]":
     (`simlab.ml_summary.pair_metrics`) -- every replay of the pair's current
     configuration (the one "Set as current configuration" stored), every
     session counted, traded or not; for a pair with none stored, its latest
-    job's base. A pair no tuning job has replayed is not in it.
+    job's base. A pair whose configuration has not been replayed is not in it.
 
     Read again only when a job file or the stored configurations change, so a
     form can ask on every rerun. Empty, never an error, if the store cannot be

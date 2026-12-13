@@ -441,7 +441,6 @@ class TestJobName:
         assert "+$400.00/day · best Sharpe 8.98 · " in name
         assert "combinations swept" not in name
         assert "+\\$400.00/day" in sim_app._tuning_job_label(record)
-        assert "/day" not in sim_app._tuning_job_label(record, best=False)
 
     def test_the_days_the_current_configuration_sits_out_are_left_out_of_it(self, sim_app):
         """The results open without them, so the name is read without them."""
@@ -471,20 +470,51 @@ class TestJobName:
         app.session_state["jobs"] = [first, second]
         app.run()
         assert not app.exception, app.exception
-        [box] = app.selectbox
-        assert box.value == "j" and "+$400.00/day" in box.options[0]
+        [box] = app.radio
+        assert box.value == "j" and "+\\$400.00/day" in box.options[0]
         app.checkbox(key="tune_special_j_cpi").uncheck().run()
-        [box] = app.selectbox
-        assert "+$200.00/day" in box.options[0] and "+$400.00/day" in box.options[1]
+        [box] = app.radio
+        assert "+\\$200.00/day" in box.options[0] and "+\\$400.00/day" in box.options[1]
         # The job picked is swept further before the page hears of the pick.
         picked = box.set_value("k")
         second["cells"]["w1"][0] = cell(0.3, [2_000.0, -100.0])
         app.session_state["jobs"] = [first, second]
         picked.run()
         assert not app.exception, app.exception
-        [box] = app.selectbox
-        assert box.value == "k" and "+$950.00/day" in box.options[1]
+        [box] = app.radio
+        assert box.value == "k" and "+\\$950.00/day" in box.options[1]
         assert app.session_state["tune_selected_job"] == "k"
+
+    def test_the_list_is_filtered_by_the_words_of_a_name(self, sim_app):
+        from streamlit.testing.v1 import AppTest
+
+        first, second = job(), job()
+        second["job_id"] = "k"
+        second["spec"]["base"]["ticker"] = "MU"
+        self.skips(first)
+        app = AppTest.from_function(_picker_app, default_timeout=30)
+        app.session_state["jobs"] = [first, second]
+        app.run()
+        app.text_input[0].input("mu highlow").run()
+        [box] = app.radio
+        assert len(box.options) == 1 and "**MU**" in box.options[0]
+        assert box.value is None and app.session_state["tune_selected_job"] == "j"
+        box.set_value("k").run()
+        assert not app.exception, app.exception
+        assert app.session_state["tune_selected_job"] == "k"
+        # Picked: every job is listed again, the filter cleared.
+        assert app.radio[0].value == "k" and len(app.radio[0].options) == 2
+        app.text_input[0].input("foreground").run()
+        assert not app.radio and any("No job matches" in c.value for c in app.caption)
+
+    def test_the_model_is_named_in_its_colour(self, sim_app):
+        record = job()
+        self.skips(record)
+        model = sim_app._apple_model_label(record["spec"]["base"]["model_key"])
+        color = sim_app._ml_model_text_color(record["spec"]["base"]["model_key"])
+        assert f':color[{model}]{{foreground="{color}"}} · ' in sim_app._tuning_job_label(record)
+        plain = sim_app._tuning_job_label(record, markdown=False)
+        assert f" · {model} · " in plain and "foreground" not in plain
 
 
 class TestForecastBreach:

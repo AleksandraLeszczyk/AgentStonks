@@ -165,6 +165,34 @@ def _tuning_jobs_in_tmp(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_tuning_job_described(monkeypatch):
+    """No test may ask a language model to describe a tuning job: the Tuning
+    tab does it by itself for a pair with several, and the developer's keys are
+    in the environment once `simlab.runner` is imported. Tests of it patch the
+    keys and `_ask` back in."""
+    from simlab import job_descriptions
+
+    def refuse(asked):
+        raise AssertionError("a test asked a language model to describe a tuning job")
+
+    monkeypatch.setattr(job_descriptions, "_keys", dict)
+    monkeypatch.setattr(job_descriptions, "_ask", refuse)
+    monkeypatch.setattr(job_descriptions, "_failed", {})
+
+
+@pytest.fixture(autouse=True)
+def _no_base_replays_started(monkeypatch):
+    """No test may start ML summary's replays (`base_replays`): the process is
+    one of its own, on the real data/simlab/ whatever the test patched."""
+    from simlab import base_replays
+
+    def refuse():
+        raise AssertionError("a test started the base configurations' replays")
+
+    monkeypatch.setattr(base_replays, "_spawn", refuse)
+
+
+@pytest.fixture(autouse=True)
 def _notification_settings_in_tmp(monkeypatch, tmp_path):
     """Keep the email settings out of the real data/notifications.json, so no
     test that fills a trade can email whoever is set there."""
