@@ -2014,13 +2014,12 @@ class TestConfigCompare:
         record = TestSetBase().record()
         app = self.app(record, chosen={"buy_k": 0.5})
         default = default_config(TICKER, record["spec"]["base"]["model_key"])
-        # Both folded away, like "New tuning job": the table, then the signatures.
-        assert [e.label for e in app.expander] == [
-            "Configuration: current vs selected",
-            "Current and selected as signatures",
-        ]
-        signatures = [c.value for c in app.code]
-        assert signatures[0] == rule_agent_signature(default)
+        # Folded away, like "New tuning job".
+        assert [e.label for e in app.expander] == ["Configuration: current vs selected"]
+        rows = tu.compare_settings(default, tu.make_config(record["spec"]["base"], {"buy_k": 0.5}))
+        assert self.column(app, "Current") == {
+            r["setting"]: r["base"] if r["base"] is not None else "—" for r in rows
+        }
         assert "is the shipped defaults" in app.caption[0].value
 
     def test_a_configuration_set_since_is_what_it_is_set_against(self):
@@ -2182,12 +2181,6 @@ class TestHeatmapMarks:
         assert {s.line.color for s in under} == {sim_app._TUNING_FRAME_UNDERLAY}
         assert [(s.x0, s.y0, s.x1, s.y1) for s in under] == [(s.x0, s.y0, s.x1, s.y1) for s in over]
         assert all(u.line.width > o.line.width for u, o in zip(under, over))
-
-
-def rule_agent_signature(config) -> str:
-    from simlab.rule_agents import rule_agent
-
-    return rule_agent(APPLE_TRADER_KEY).signature(config)
 
 
 class TestPredictedRange:

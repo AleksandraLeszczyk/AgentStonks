@@ -5794,9 +5794,7 @@ def _render_tuning_config_compare(job: dict, chosen: dict) -> None:
     now (`apple_trader.default_config`): the one set here, else the shipped
     defaults -- and the selected one side by side in words, setting by
     setting (`tuning.compare_settings`), what the selected one changes
-    tinted, folded away above a caption naming what changed; then both
-    signatures, folded away too -- the form Results and the Simulate tab name
-    runs by."""
+    tinted, folded away above a caption naming what changed."""
     spec = job["spec"]
     try:
         other = sim_tuning.make_config(spec["base"], chosen)
@@ -5814,8 +5812,8 @@ def _render_tuning_config_compare(job: dict, chosen: dict) -> None:
         "Current": [r["base"] if r["base"] is not None else "—" for r in rows],
         "Selected": [r["other"] if r["other"] is not None else "—" for r in rows],
     })
-    # Folded away like the signatures under it: the caption below says what
-    # changed, and the whole table is wanted only to read a setting in full.
+    # Folded away: the caption below says what changed, and the whole table is
+    # wanted only to read a setting in full.
     with st.expander("Configuration: current vs selected"):
         # A static table rather than a dataframe: it wraps a long value instead
         # of cutting it off, and a comparison is read whole, never sorted or
@@ -5838,17 +5836,6 @@ def _render_tuning_config_compare(job: dict, chosen: dict) -> None:
         + " Set these in an Apple Trader setup on the Simulate tab to replay it with its "
         "full ledger, charts and decisions."
     )
-    # Folded away: the table above says the same in words, and the signatures
-    # are only wanted to find a run in Results or the Simulate tab.
-    signature = rule_agent(APPLE_TRADER_KEY).signature
-    with st.expander("Current and selected as signatures"):
-        col_current, col_other = st.columns(2)
-        with col_current:
-            st.caption("Current")
-            st.code(signature(current), language=None, wrap_lines=True)
-        with col_other:
-            st.caption("Selected")
-            st.code(signature(other), language=None, wrap_lines=True)
 
 
 def _render_tuning_set_base(job: dict, chosen: dict) -> None:
