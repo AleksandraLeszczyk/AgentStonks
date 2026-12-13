@@ -389,7 +389,7 @@ class TestKeptApart:
             orchestra.OrchestraConfig([AppleTraderConfig(model_key=apple_models.FASTFURIOUS_KEY)])
 
     def test_tuning_offers_its_axes_only_on_it(self):
-        from simlab import tuning
+        from ml_lab import tuning
 
         assert set(tuning.axes_for("goodmoments", tuning.SWEEPABLE)) == set(tuning.PROBABILITY_AXES)
         assert not [a for a in tuning.axes_for("dayrange", tuning.SWEEPABLE) if a.startswith("gm_")]
@@ -541,7 +541,7 @@ class TestAdaptiveTake:
     def test_a_grid_cell_above_the_take_is_a_hole(self):
         from dataclasses import asdict
 
-        from simlab import tuning
+        from ml_lab import tuning
 
         assert "gm_take_min_k" in tuning.axes_for("goodmoments", tuning.SWEEPABLE)
         configs, refused = tuning.expand(
@@ -727,7 +727,7 @@ class TestCircuitBreaker:
             gm_config(gm_stop_raise=-0.01)
 
     def test_tuning_offers_it_on_goodmoments(self):
-        from simlab import tuning
+        from ml_lab import tuning
 
         assert "gm_stop_raise" in tuning.TUNABLES
         assert "gm_stop_raise" in tuning.axes_for(apple_models.GOODMOMENTS_KEY, ["gm_stop_raise"])
@@ -908,7 +908,7 @@ class TestMomentumConfirmation:
     def test_its_signature_checks_and_legacy(self):
         from dataclasses import asdict
 
-        from simlab import tuning
+        from ml_lab import tuning
 
         assert gm_config().gm_confirm_bars == 0
         assert config_signature(gm_config(gm_confirm_bars=3)) == (

@@ -20,7 +20,7 @@ error on their 2026 holdouts.
 What the chain does *not* claim: a measured trading edge. Its three parts were
 fitted and scored apart, nobody has replayed them as one, and the window
 models' own trading rules did not survive their notebooks' holdouts. Its day
-range is untuned: the levels are the shared fallback until a SimLab Tuning
+range is untuned: the levels are the shared fallback until an ML Lab Tuning
 pick is made for it. And a window forecast is narrower than a day forecast --
 at 13:25 it is five minutes wide -- so a sell level measured under it comes
 down to the price as its window runs out.
@@ -131,7 +131,7 @@ def forecast_session(
     """HighLow2's 9:35 forecast (`highlow2_model.forecast_session`'s keys),
     marked as the chain's, and -- with `through` -- the window forecasts made
     by the close of that bar under `windows` (minute -> forecast), for a caller
-    that walks the session at once (the chart, SimLab's tuning chart).
+    that walks the session at once (the chart, ML Lab's tuning chart).
 
     The trader asks for the windows itself, bar by bar
     (`DayRangeTrader._extend_windows`). A session the window models cannot

@@ -180,19 +180,19 @@ class TestCachedBiases:
 
 class TestTuningContextWritesNoBriefing:
     def test_the_tuning_tab_reads_cached_briefings_only(self, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         monkeypatch.setattr(
-            sim_app.sim_session, "session_biases",
+            ml_app.sim_session, "session_biases",
             lambda *a, **k: pytest.fail("the Tuning tab wrote a briefing"),
         )
         monkeypatch.setattr(
-            sim_app.sim_session, "generate_briefing",
+            ml_app.sim_session, "generate_briefing",
             lambda *a, **k: pytest.fail("the Tuning tab wrote a briefing"),
         )
-        monkeypatch.setattr(sim_app.sim_session, "vix_opens", lambda days: {})
+        monkeypatch.setattr(ml_app.sim_session, "vix_opens", lambda days: {})
         monkeypatch.setattr(
-            sim_app.sim_session, "briefing_provider", lambda: ("openai", "o", "key")
+            ml_app.sim_session, "briefing_provider", lambda: ("openai", "o", "key")
         )
         TestCachedBiases._keep("AAPL", "2026-09-14", "openai", "o", "bearish")
         cell = {"overrides": {}, "profit": 1.0,
@@ -202,9 +202,9 @@ class TestTuningContextWritesNoBriefing:
             "cells": {"wk": [cell]},
             "best": cell,
         }
-        monkeypatch.setattr(sim_app.sim_tuning, "is_scored", lambda c: bool(c))
-        monkeypatch.setattr(sim_app, "_tuning_shown_cell", lambda job, name, chosen: cell)
-        context = sim_app._tuning_session_context(job, chosen={})
+        monkeypatch.setattr(ml_app.sim_tuning, "is_scored", lambda c: bool(c))
+        monkeypatch.setattr(ml_app, "_tuning_shown_cell", lambda job, name, chosen: cell)
+        context = ml_app._tuning_session_context(job, chosen={})
         assert context["provider"] == "openai · o"
         assert context["biases"]["2026-09-14"]["bias"] == "bearish"
         assert context["missing"] == ["2026-09-15"]
@@ -212,9 +212,9 @@ class TestTuningContextWritesNoBriefing:
 
 class TestSessionChart:
     def test_each_session_label_carries_its_bias_and_vix(self, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        monkeypatch.setattr(sim_app, "_tuning_session_bars", lambda sym, feed, days: {})
+        monkeypatch.setattr(ml_app, "_tuning_session_bars", lambda sym, feed, days: {})
         cell = {"overrides": {}, "profit": 10.0,
                 "daily": {"2026-09-14": 12.0, "2026-09-15": -2.0}}
         job = {
@@ -225,22 +225,22 @@ class TestSessionChart:
             "cells": {"wk": [cell]},
             "best": cell,
         }
-        monkeypatch.setattr(sim_app.sim_tuning, "is_scored", lambda c: bool(c))
+        monkeypatch.setattr(ml_app.sim_tuning, "is_scored", lambda c: bool(c))
         context = {
             "vix": {"2026-09-14": 17.5},
             "biases": {"2026-09-14": {"bias": "bearish", "confidence": "high"}},
         }
-        fig = sim_app._tuning_daily_chart(job, context, chosen={})
+        fig = ml_app._tuning_daily_chart(job, context, chosen={})
         ticks = dict(zip(fig.layout.xaxis4.tickvals, fig.layout.xaxis4.ticktext))
         assert "▼ bearish" in ticks["2026-09-14"] and "VIX 17.5" in ticks["2026-09-14"]
         assert "no bias" in ticks["2026-09-15"] and "VIX –" in ticks["2026-09-15"]
         assert "bearish (high confidence)" in fig.data[0].hovertext[0]
 
     def test_under_the_candles_each_sessions_move_and_range(self, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         monkeypatch.setattr(
-            sim_app, "_tuning_session_bars",
+            ml_app, "_tuning_session_bars",
             lambda sym, feed, days: {
                 "2026-09-14": {"o": 230.0, "h": 234.0, "l": 229.0, "c": 233.0},
                 "2026-09-15": {"o": 233.0, "h": 233.5, "l": 228.0, "c": 229.0},
@@ -253,27 +253,27 @@ class TestSessionChart:
             "cells": {"wk": [cell]},
             "best": cell,
         }
-        monkeypatch.setattr(sim_app.sim_tuning, "is_scored", lambda c: bool(c))
-        fig = sim_app._tuning_daily_chart(job, chosen={})
+        monkeypatch.setattr(ml_app.sim_tuning, "is_scored", lambda c: bool(c))
+        fig = ml_app._tuning_daily_chart(job, chosen={})
         traces = {t.name: t for t in fig.data}
         move, span = traces["Open → close"], traces["High − low"]
         assert (move.xaxis, move.yaxis, span.yaxis) == ("x3", "y3", "y4")
         assert list(move.y) == [3.0, -4.0] and list(span.y) == [5.0, 5.5]
-        assert list(move.marker.color) == [sim_app.PALETTE["up"], sim_app.PALETTE["down"]]
+        assert list(move.marker.color) == [ml_app.PALETTE["up"], ml_app.PALETTE["down"]]
         assert "open 233.00 → close 229.00: -4.00 (-1.72%)" in move.customdata[1]
         # A profit's hover carries its session's move and range too.
         profit = traces["Selected on wk"]
         assert "high 234.00 − low 229.00: 5.00" in profit.hovertext[0]
 
     def test_the_price_panel_is_one_daily_candle_per_session(self, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         stored = [
             {"t": "2026-09-14T04:00:00Z", "o": 230.0, "h": 234.0, "l": 229.0, "c": 233.0},
             {"t": "2026-09-15T04:00:00Z", "o": 233.0, "h": 233.5, "l": 228.0, "c": 229.0},
             {"t": "2026-09-16T04:00:00Z", "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0},
         ]
-        monkeypatch.setattr(sim_app.sim_data, "load_daily_bars", lambda sym, feed: stored)
+        monkeypatch.setattr(ml_app.sim_data, "load_daily_bars", lambda sym, feed: stored)
         cell = {"overrides": {}, "profit": 10.0,
                 "daily": {"2026-09-14": 12.0, "2026-09-15": -2.0}}
         job = {
@@ -281,8 +281,8 @@ class TestSessionChart:
             "cells": {"wk": [cell]},
             "best": cell,
         }
-        monkeypatch.setattr(sim_app.sim_tuning, "is_scored", lambda c: bool(c))
-        fig = sim_app._tuning_daily_chart(job, chosen={})
+        monkeypatch.setattr(ml_app.sim_tuning, "is_scored", lambda c: bool(c))
+        fig = ml_app._tuning_daily_chart(job, chosen={})
         candles = [t for t in fig.data if t.type == "candlestick"]
         assert len(candles) == 1 and candles[0].xaxis == "x2"
         assert list(candles[0].x) == ["2026-09-14", "2026-09-15"]

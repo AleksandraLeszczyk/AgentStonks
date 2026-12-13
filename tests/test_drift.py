@@ -1,4 +1,4 @@
-"""SimLab's model drift view (simlab/drift.py).
+"""ML Lab's model drift view (ml_lab/drift.py).
 
 The grouping and the cutoff split are pure and pinned on hand-made rows. The
 training cutoffs are read from each model's saved metadata, pinned on dicts in
@@ -21,7 +21,7 @@ import pandas as pd
 import pytest
 
 from simlab import data as sim_data
-from simlab import drift as dr
+from ml_lab import drift as dr
 
 TICKER = "AAPL"
 FEED = sim_data.DEFAULT_FEED

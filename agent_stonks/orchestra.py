@@ -10,7 +10,7 @@ cash:
   session at 9:35 and rests its own levels; a GoodMoments pair (GoodMoments,
   HighLow2 + GoodMoments, HighLow + GoodMoments -- the probability rules,
   since 2026-10-25) reads its edge at the close of every bar. Each bar the pairs are read in Orchestra's
-  order -- the most profitable a session in SimLab's tuning first
+  order -- the most profitable a session in ML Lab's tuning first
   (`tuning_profits`, `rank_pairs`) -- and the first whose buy *fills* takes
   its share of the cash: `position_pct` of it, as Apple Trader sizes. A buy
   level touched is not enough, and neither is a limit order the price had
@@ -274,8 +274,8 @@ def all_pairs() -> "list[str]":
 
 
 def default_pairs() -> "list[str]":
-    """The pairs Orchestra starts from, in picker order: the ones SimLab's ML
-    summary set (`orchestra_defaults`), else every pair SimLab's tuning has
+    """The pairs Orchestra starts from, in picker order: the ones ML Lab's
+    Insights set (`orchestra_defaults`), else every pair ML Lab's tuning has
     picked levels for (`config.APPLE_TRADER_TUNED_LEVELS`). A pair nobody
     tuned is offered, not chosen; a stored pair Orchestra no longer offers (a
     removed model) is dropped, and with none left the tuned pairs are back."""
@@ -319,9 +319,9 @@ def _profits_stamp(tuning_dir) -> tuple:
 
 
 def tuning_profits() -> "dict[str, float]":
-    """Each pair's average profit a session in SimLab's tuning, by racer key:
-    what SimLab's ML summary reads for it over all its tuning data
-    (`simlab.ml_summary.pair_metrics`) -- every replay of the pair's current
+    """Each pair's average profit a session in ML Lab's tuning, by racer key:
+    what ML Lab's Insights reads for it over all its tuning data
+    (`ml_lab.ml_summary.pair_metrics`) -- every replay of the pair's current
     configuration (the one "Set as current configuration" stored), every
     session counted, traded or not; for a pair with none stored, its latest
     job's base. A pair whose configuration has not been replayed is not in it.
@@ -331,8 +331,8 @@ def tuning_profits() -> "dict[str, float]":
     read: the order buys are offered in is not worth failing a start over."""
     global _profits_cache
     try:
-        from simlab import ml_summary
-        from simlab import tuning as sim_tuning
+        from ml_lab import ml_summary
+        from ml_lab import tuning as sim_tuning
 
         stamp = _profits_stamp(sim_tuning.TUNING_DIR)
         if _profits_cache is not None and _profits_cache[0] == stamp:
@@ -391,7 +391,7 @@ class OrchestraConfig:
     # record made before 2026-10-28 means, which SimLab decodes so; off since,
     # the user's request.
     one_holder: bool = False
-    # In a race: each pair's average profit a session in SimLab's tuning
+    # In a race: each pair's average profit a session in ML Lab's tuning
     # (`tuning_profits`), by racer key, as the racers were put in order by
     # when the race was built -- what the form and the board show beside each.
     # A pair without one is not in it. Empty in a split, and in a record made
@@ -1662,7 +1662,7 @@ def _orchestra_loop(
                 f"{kept[0].position_pct:g}% of that, one pair a symbol. Buys on the same bar "
                 "go in this list's order"
                 + (
-                    ", the most profitable a session in SimLab's tuning first."
+                    ", the most profitable a session in ML Lab's tuning first."
                     if race_config.profit_per_session else "."
                 )
             )

@@ -14,7 +14,7 @@ import pytest
 from agent_stonks.apple_trader import AppleTraderConfig
 from simlab import analyses
 from simlab import data as sim_data
-from simlab import tuning as tu
+from ml_lab import tuning as tu
 from simlab.analyses import zone_exit_mu as zx
 
 

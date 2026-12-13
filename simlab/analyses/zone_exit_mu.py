@@ -36,7 +36,7 @@ from plotly.subplots import make_subplots
 
 from agent_stonks.config import PALETTE
 
-from .. import tuning
+from ml_lab import tuning
 from . import figure_block, inputs_dir, save, table_block, text_block
 
 ANALYSIS_ID = "zone-exit-mu"

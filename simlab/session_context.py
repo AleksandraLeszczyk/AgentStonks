@@ -1,7 +1,7 @@
 """What each replayed session looked like before it started: the VIX at the
 open, and a pre-market briefing's bullish / neutral / bearish call.
 
-Read by the Tuning tab's "The pick, session by session" chart, so a day the
+Read by ML Lab's Tuning tab, in its "The pick, session by session" chart, so a day the
 pick lost money can be set against what the morning looked like -- read only:
 the Tuning tab never writes a briefing (`cached_biases`). The cached
 briefings are also the one input a replay takes from here: Orchestra's 09:34

@@ -2899,7 +2899,7 @@ def _orchestra_board(state: AppState) -> None:
             "Shares": st.column_config.NumberColumn(format="%g"),
             "Tuning $/session": st.column_config.NumberColumn(
                 format="$%.2f",
-                help="The pair's average profit a session in SimLab's tuning (ML summary, "
+                help="The pair's average profit a session in ML Lab's tuning (its Insights tab, "
                 "all tuning data). Buys on the same bar go to the higher one first; the "
                 "rows are in that order.",
             ),
@@ -3996,7 +3996,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "{model} run would rest its buy at.\n"
             "- Deeper (bigger) agrees on fewer bars, at better prices; shallower lets more of "
             "GoodMoments' signals through.\n"
-            "- Never swept on the hybrid: sweep it on SimLab's Tuning tab."
+            "- Never swept on the hybrid: sweep it on ML Lab's Tuning tab."
         ),
         "model_highlow2_goodmoments": (
             "GoodMoments' rules with HighLow2 as a second vote on every buy after the opening "
@@ -4044,7 +4044,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- A stop does **not** end the day here: the next buy waits until the forecast "
             "has left the buy zone, as in the notebook.\n"
             "- The defaults are the amended re-run's rules, never swept on this app's tape; "
-            "the threshold, the stop and the hold are axes on SimLab's Tuning tab. The "
+            "the threshold, the stop and the hold are axes on ML Lab's Tuning tab. The "
             "notebook's verdict on the re-run: no edge on 2026 beyond luck."
         ),
         "ff_entry_quantile": (
@@ -4179,7 +4179,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "The day-range rules on HighLow's predicted high and predicted range.\n\n"
             "- It anchors on the 9:35 price, so its range is usually **narrow** and "
             "distances counted in the predicted range sit close together.\n"
-            "- The shipped buy/sell distances are SimLab Tuning picks, in sample.\n"
+            "- The shipped buy/sell distances are ML Lab Tuning picks, in sample.\n"
             "- At 9:35 it needs ~150 sessions of Alpaca SIP minute history: the first "
             "run fetches it (tens of seconds) and caches it under `data/highlow/`."
         ),
@@ -4203,9 +4203,9 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "after-hours, so the stream's feed does not change its forecast.\n"
             "- It was fitted **without shock days** (the day after earnings, jobs-report "
             "days): on those it forecasts an ordinary day's width.\n"
-            "- AAPL's buy/sell distances are a SimLab Tuning pick on two weeks (2026-10-04), "
+            "- AAPL's buy/sell distances are an ML Lab Tuning pick on two weeks (2026-10-04), "
             "and a weak one; GOOG's were never swept and start from the shared defaults: "
-            "sweep them on the Tuning tab.\n"
+            "sweep them on ML Lab's Tuning tab.\n"
             "- At 9:35 it needs ~150 sessions of Alpaca SIP and IEX minute history, "
             "extended hours included: the first run fetches it (tens of seconds) and "
             "caches it under `data/highlow2/`."
@@ -4220,7 +4220,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- A window forecast is narrower than a day's — at 13:25 it covers five minutes — "
             "so the levels under it close in on the price as its window runs out.\n"
             "- Its distances were never swept: they start from the shared defaults. Sweep "
-            "them on SimLab's Tuning tab before trusting a number.\n"
+            "them on ML Lab's Tuning tab before trusting a number.\n"
             "- From 10:30 it reads the session as a basic plan shows it (SIP to 15 minutes "
             "back, IEX since) from Alpaca every five minutes, and for the afternoon last "
             "night's option table and, on an FOMC day, every FOMC session since 2024 (fetched "
@@ -4238,7 +4238,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- Run it on the same instrument and days as a HighLow model to see what the "
             "model adds.\n"
             "- Its distances were never swept: they start from the shared defaults. Sweep "
-            "them on SimLab's Tuning tab, as the notebooks tune every baseline's rule on its "
+            "them on ML Lab's Tuning tab, as the notebooks tune every baseline's rule on its "
             "own.\n"
             "- It reads HighLow's SIP history, cached under `data/highlow/` (the first run "
             "fetches it, tens of seconds) — on MU, IEX openings, as HighLow does."
@@ -4246,7 +4246,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
         "buy_k": (
             "How far under the predicted high the entry rests.\n\n"
             "- {ticker} starts at **{buy_k}** on this model — the most profitable cell of "
-            "a buy × sell grid replayed in SimLab over two or three weeks of {ticker} tape and "
+            "a buy × sell grid replayed in ML Lab over two or three weeks of {ticker} tape and "
             "summed. A model never tuned on {ticker} starts from notebook 05's sweep.\n"
             "- Shallower entries fill on more days; deeper ones pay a better price on fewer.\n"
             "- It was picked on the sessions it was scored on: the best-evidenced starting "
@@ -4268,7 +4268,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- Above the fill a breach of the forecast moves the buy level, not the sell.\n"
             "- The stop, a share of the predicted gain, is a share of this distance, in "
             "its unit.\n"
-            "- Above the fill was never swept on {ticker}: compare it on SimLab's Tuning "
+            "- Above the fill was never swept on {ticker}: compare it on ML Lab's Tuning "
             "tab first."
         ),
         "sell_gain_k": (
@@ -4422,7 +4422,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "target exit can pay.\n"
             "- 0.5 risks \\$0.50 for every \\$1.00 the trade plays for — "
             "on any instrument, at any levels.\n"
-            "- Starts at **{stop_gain_fraction}**: the stop SimLab tuned with this model "
+            "- Starts at **{stop_gain_fraction}**: the stop ML Lab tuned with this model "
             "and instrument's levels, or the shared default for a pair it did not.\n"
             "- After a stop the agent stops; press ▶ Start Agent to trade again.\n"
             "- 0 switches the stop off."
@@ -4616,7 +4616,7 @@ _ORCHESTRA_COPY = dc_replace(
             "- **Stop** — each pair's stop loss, as a share of its predicted gain "
             "(`buy − sell`) under the fill (0 = off), starting from its tuned stop.\n"
             "- **Confirm** — each pair's momentum confirmation period, in bars (0 = off), "
-            "starting from its base configuration: SimLab's tuning picks it per pair.\n"
+            "starting from its base configuration: ML Lab's tuning picks it per pair.\n"
             "- **Budget %** (Split only) — the pair's share of the budget.\n"
             "- Everything below the tables is shared by every day-range pair — the "
             "circuit breaker too; the position size, the time limit, the days off and the "
@@ -4648,7 +4648,7 @@ _ORCHESTRA_COPY = dc_replace(
             "with the position size below. Another pair whose buy fills while it holds buys "
             "too, with the same share of the cash left — as long as a share fits in it, and "
             "only one pair per symbol. When two buys fill on the same bar, the pair with the "
-            "higher average profit a session in SimLab's tuning goes first. A stop-out stands "
+            "higher average profit a session in ML Lab's tuning goes first. A stop-out stands "
             "that pair down for the day and the others race on (a GoodMoments pair's stop "
             "only pauses that pair).\n\n"
             "**Split** — every pair trades at once, each on its own share of the budget "
@@ -4666,9 +4666,9 @@ _ORCHESTRA_COPY = dc_replace(
             "The (ticker, model) pairs Orchestra watches — AAPL on HighLow and AAPL on "
             "HighLow2 are two pairs. Day-range pairs (HighLow, HighLow2) rest levels under "
             "their 9:35 forecast; GoodMoments pairs (GoodMoments and the two hybrids on it) "
-            "buy on their edge. The defaults are the pairs SimLab's "
+            "buy on their edge. The defaults are the pairs ML Lab's "
             "tuning has picked levels for. In a race, buys that fill on the same bar go "
-            "to the pair with the higher average profit a session in SimLab's tuning "
+            "to the pair with the higher average profit a session in ML Lab's tuning "
             "first (listed under the picker), whatever order they are picked in. Every "
             "pair's ticker must be streamed."
         ),
@@ -4676,7 +4676,7 @@ _ORCHESTRA_COPY = dc_replace(
             "Per pair: sells everything when a bar's low reaches this share of the pair's "
             "predicted gain (`buy − sell`) under the fill — 0.5 risks \\$0.50 for every "
             "\\$1.00 the trade plays for. 0 switches it off for this pair. Starts from the "
-            "stop SimLab tuned with the pair's levels. A stop-out stands only this pair down "
+            "stop ML Lab tuned with the pair's levels. A stop-out stands only this pair down "
             "for the rest of the day; the other pairs go on. A running Orchestra takes a "
             "change on ▶ Start."
         ),
@@ -5511,7 +5511,7 @@ def _agent_panel(
                 "**(ticker, model) pairs** at once — AAPL on the day-range model and AAPL "
                 "on HighLow are two pairs. Each forecasts its own day at 9:35. **Race:** "
                 "the first whose buy fills takes its share of the cash, the most profitable "
-                "in SimLab's tuning first on a tie, and any other on another symbol may buy "
+                "in ML Lab's tuning first on a tie, and any other on another symbol may buy "
                 "with what is left. **Split:** every pair trades in parallel "
                 "on its own share of the budget. Either way a stop-out stands only that "
                 "pair down."

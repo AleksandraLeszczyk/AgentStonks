@@ -1,4 +1,4 @@
-"""The ML summary: how each model's base configuration has done lately, and
+"""ML Lab's Insights: how each model's base configuration has done lately, and
 how it did on event days, read off the tuning jobs.
 
 Every cell of a tuning job -- its base configuration's on each dataset (the
@@ -652,9 +652,9 @@ def calendar_rows(path: "Path | None" = None) -> "list[dict]":
 
 
 def _kept_earnings(ticker: str) -> "list | None":
-    from .session_context import earnings_dates
+    from simlab.session_context import earnings_dates
 
-    # The copy SimLab keeps, never a fetch: a summary tab must not wait on Yahoo.
+    # The copy SimLab keeps, never a fetch: the Insights tab must not wait on Yahoo.
     return earnings_dates(ticker, fetch=lambda _symbol: [])
 
 

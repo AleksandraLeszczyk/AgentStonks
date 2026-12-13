@@ -1,5 +1,5 @@
 """A tuning job's special sessions: which, what was expected, what came
-(simlab/special_days.py)."""
+(ml_lab/special_days.py)."""
 import json
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent_stonks import event_days
-from simlab import special_days as sd
+from ml_lab import special_days as sd
 
 
 @pytest.fixture(autouse=True)
@@ -232,7 +232,7 @@ class TestLookup:
         assert "Nonfarm payrolls (thousands)" in question
 
 
-# --- the switches on a job's results (simlab/app.py) ---------------------------
+# --- the switches on a job's results (ml_lab/app.py) ---------------------------
 
 
 DAYS = ["2026-06-15", "2026-06-16"]
@@ -253,7 +253,7 @@ def job(skip_events=()) -> dict:
     from dataclasses import asdict
 
     from agent_stonks.apple_trader import AppleTraderConfig
-    from simlab import tuning as tu
+    from ml_lab import tuning as tu
 
     base = {**asdict(AppleTraderConfig(ticker="AAPL")), "skip_events": list(skip_events)}
     sits_out = "cpi" in skip_events
@@ -286,9 +286,9 @@ def _switches_app(record: dict) -> None:
 
     import streamlit as st
 
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    read = sim_app._render_tuning_special_days(record)
+    read = ml_app._render_tuning_special_days(record)
     st.text(json.dumps({
         "pick": read["best"]["overrides"], "skip_events": read["spec"]["base"]["skip_events"],
     }))
@@ -307,14 +307,14 @@ class TestTuningSwitches:
         from streamlit.testing.v1 import AppTest
 
         from agent_stonks import base_configs
-        from simlab import app as sim_app
-        from simlab import tuning as tu
+        from ml_lab import app as ml_app
+        from ml_lab import tuning as tu
 
         own = tu.make_config(record["spec"]["base"], {})
         if current_skips is not None:
             own = replace(own, skip_events=tuple(current_skips))
         base_configs.set_base(asdict(own))
-        monkeypatch.setattr(sim_app, "_tuning_special_rows", lambda spec_json: (self.ROWS, {}))
+        monkeypatch.setattr(ml_app, "_tuning_special_rows", lambda spec_json: (self.ROWS, {}))
         app = AppTest.from_function(_switches_app, args=(record,), default_timeout=30)
         if chosen is not None:
             app.session_state["tune_chosen_j"] = chosen
@@ -389,9 +389,9 @@ def _picker_app() -> None:
     results drawn under them."""
     import streamlit as st
 
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    switches = sim_app._render_tuning_special_days
+    switches = ml_app._render_tuning_special_days
 
     class Drawn(Exception):
         pass
@@ -400,13 +400,13 @@ def _picker_app() -> None:
         switches(job)
         raise Drawn
 
-    sim_app._render_tuning_special_days = then_stop
+    ml_app._render_tuning_special_days = then_stop
     try:
-        sim_app._render_tuning_results(st.session_state["jobs"])
+        ml_app._render_tuning_results(st.session_state["jobs"])
     except Drawn:
         pass
     finally:
-        sim_app._render_tuning_special_days = switches
+        ml_app._render_tuning_special_days = switches
 
 
 class TestJobName:
@@ -416,50 +416,50 @@ class TestJobName:
     ROWS = TestTuningSwitches.ROWS
 
     @pytest.fixture
-    def sim_app(self, monkeypatch):
-        from simlab import app as sim_app
+    def ml_app(self, monkeypatch):
+        from ml_lab import app as ml_app
 
-        monkeypatch.setattr(sim_app, "_tuning_special_sessions", lambda spec_json: self.ROWS)
-        monkeypatch.setattr(sim_app, "_tuning_special_rows", lambda spec_json: (self.ROWS, {}))
-        monkeypatch.setattr(sim_app, "_render_tuning_dataset_controls", lambda job: None)
-        return sim_app
+        monkeypatch.setattr(ml_app, "_tuning_special_sessions", lambda spec_json: self.ROWS)
+        monkeypatch.setattr(ml_app, "_tuning_special_rows", lambda spec_json: (self.ROWS, {}))
+        monkeypatch.setattr(ml_app, "_render_tuning_dataset_controls", lambda job: None)
+        return ml_app
 
     def skips(self, record, *kinds) -> None:
         from dataclasses import asdict, replace
 
         from agent_stonks import base_configs
-        from simlab import tuning as tu
+        from ml_lab import tuning as tu
 
         own = tu.make_config(record["spec"]["base"], {})
         base_configs.set_base(asdict(replace(own, skip_events=kinds)))
 
-    def test_it_says_the_best_profit_and_the_best_sharpe(self, sim_app):
+    def test_it_says_the_best_profit_and_the_best_sharpe(self, ml_app):
         record = job()
         self.skips(record)
-        name = sim_app._tuning_job_label(record, markdown=False)
+        name = ml_app._tuning_job_label(record, markdown=False)
         # 0.3's $800 over two sessions, and its Sharpe: 400 / 707.1 x sqrt(252).
         assert "+$400.00/day · best Sharpe 8.98 · " in name
         assert "combinations swept" not in name
-        assert "+\\$400.00/day" in sim_app._tuning_job_label(record)
+        assert "+\\$400.00/day" in ml_app._tuning_job_label(record)
 
-    def test_the_days_the_current_configuration_sits_out_are_left_out_of_it(self, sim_app):
+    def test_the_days_the_current_configuration_sits_out_are_left_out_of_it(self, ml_app):
         """The results open without them, so the name is read without them."""
         record = job()
         self.skips(record, "cpi")
         # 0.5's $400 on the ordinary day, over both: the CPI morning sat out.
-        assert "+$200.00/day" in sim_app._tuning_job_label(record, markdown=False)
+        assert "+$200.00/day" in ml_app._tuning_job_label(record, markdown=False)
 
-    def test_a_grid_part_way_through_a_new_dataset_says_so(self, sim_app):
+    def test_a_grid_part_way_through_a_new_dataset_says_so(self, ml_app):
         record = job()
         self.skips(record)
         record["spec"]["datasets"].append({**record["spec"]["datasets"][0], "name": "w2"})
         record["cells"]["w2"] = [cell(0.5, [0.0, 400.0])]
-        name = sim_app._tuning_job_label(record, markdown=False)
+        name = ml_app._tuning_job_label(record, markdown=False)
         assert "+$187.50/day" in name and "only 1 of 2 combinations swept" in name
         record["cells"]["w2"] = []  # no combination has a sum yet
-        assert "/day" not in sim_app._tuning_job_label(record, markdown=False)
+        assert "/day" not in ml_app._tuning_job_label(record, markdown=False)
 
-    def test_the_name_follows_the_switches_and_the_pick_survives_a_new_name(self, sim_app):
+    def test_the_name_follows_the_switches_and_the_pick_survives_a_new_name(self, ml_app):
         from streamlit.testing.v1 import AppTest
 
         first, second = job(), job()
@@ -485,7 +485,7 @@ class TestJobName:
         assert box.value == "k" and "+\\$950.00/day" in box.options[1]
         assert app.session_state["tune_selected_job"] == "k"
 
-    def test_the_list_is_filtered_by_the_words_of_a_name(self, sim_app):
+    def test_the_list_is_filtered_by_the_words_of_a_name(self, ml_app):
         from streamlit.testing.v1 import AppTest
 
         first, second = job(), job()
@@ -507,13 +507,13 @@ class TestJobName:
         app.text_input[0].input("foreground").run()
         assert not app.radio and any("No job matches" in c.value for c in app.caption)
 
-    def test_the_model_is_named_in_its_colour(self, sim_app):
+    def test_the_model_is_named_in_its_colour(self, ml_app):
         record = job()
         self.skips(record)
-        model = sim_app._apple_model_label(record["spec"]["base"]["model_key"])
-        color = sim_app._ml_model_text_color(record["spec"]["base"]["model_key"])
-        assert f':color[{model}]{{foreground="{color}"}} · ' in sim_app._tuning_job_label(record)
-        plain = sim_app._tuning_job_label(record, markdown=False)
+        model = ml_app._apple_model_label(record["spec"]["base"]["model_key"])
+        color = ml_app._ml_model_text_color(record["spec"]["base"]["model_key"])
+        assert f':color[{model}]{{foreground="{color}"}} · ' in ml_app._tuning_job_label(record)
+        plain = ml_app._tuning_job_label(record, markdown=False)
         assert f" · {model} · " in plain and "foreground" not in plain
 
 

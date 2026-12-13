@@ -1,5 +1,5 @@
 """What a tuning job is named by where its pair has several
-(simlab/job_descriptions.py): its differences from the pair's first job, put
+(ml_lab/job_descriptions.py): its differences from the pair's first job, put
 into words once and kept beside it. No test asks a real model (conftest)."""
 import json
 from dataclasses import asdict
@@ -7,8 +7,8 @@ from dataclasses import asdict
 import pytest
 
 from agent_stonks.apple_trader import AppleTraderConfig
-from simlab import job_descriptions as jd
-from simlab import tuning as tu
+from ml_lab import job_descriptions as jd
+from ml_lab import tuning as tu
 
 REAL_ASK = jd._ask  # as written: conftest refuses it in every test
 
@@ -167,29 +167,29 @@ class TestAsking:
 
 class TestJobLabel:
     def test_the_description_replaces_the_parameters_where_a_pair_has_several(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         lone, described = job(), {"first": "Sells [half] at $5"}
-        buy = sim_app._tuning_param_label("buy_k")
-        assert f" · {buy} · " in sim_app._tuning_job_label(lone, markdown=False)
-        named = sim_app._tuning_job_label(lone, markdown=False, described=described)
+        buy = ml_app._tuning_param_label("buy_k")
+        assert f" · {buy} · " in ml_app._tuning_job_label(lone, markdown=False)
+        named = ml_app._tuning_job_label(lone, markdown=False, described=described)
         assert " · Sells [half] at $5 · " in named and buy not in named
         # Somebody else's words: nothing in them is markdown.
-        assert "Sells \\[half\\] at \\$5" in sim_app._tuning_job_label(lone, described=described)
+        assert "Sells \\[half\\] at \\$5" in ml_app._tuning_job_label(lone, described=described)
 
     def test_a_pair_lists_its_first_job_first(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         jobs = [later(), job("other", ticker="MU"), job(), later("another", ticker="AMD")]
-        ordered = sorted(jobs, key=sim_app._tuning_job_order)
+        ordered = sorted(jobs, key=ml_app._tuning_job_order)
         assert [j["job_id"] for j in ordered] == ["first", "second", "another", "other"]
 
     def test_every_model_reads_on_a_dark_and_a_light_page(self):
         from agent_stonks import apple_models
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         for key in apple_models.MODELS:
             for dark, page in ((True, "#0e1117"), (False, "#ffffff")):
-                color = sim_app._readable(sim_app._ml_model_color(key), dark)
-                levels = sorted(sim_app._luminance(c) for c in (color, page))
+                color = ml_app._readable(ml_app._ml_model_color(key), dark)
+                levels = sorted(ml_app._luminance(c) for c in (color, page))
                 assert (levels[1] + 0.05) / (levels[0] + 0.05) >= 4.5

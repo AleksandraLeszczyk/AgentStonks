@@ -50,14 +50,14 @@ not generalising.
 Which metric stands for a model
 -------------------------------
 Each model tracks several numbers, but one of them is the model's: the
-session-level version of what the ML Models tab prints in its headline column,
+session-level version of what the Models tab prints in its headline column,
 named by `DriftModel.headline`. For the open profile that is literally the same
 quantity the saved file was graded on -- an EMD in bps -- so the reference line
 on the chart is that grade and the series is the same measurement taken later.
 The others are near misses, and `DriftModel.catalogue_metric` says which
 kind on screen rather than letting the two pages look interchangeable when they
 are not: the day ranges are graded in the same unit (error as a share of ADR)
-but the ML Models tab has only one ADR to divide by -- the test window's mean
+but the Models tab has only one ADR to divide by -- the test window's mean
 -- where every session here is divided by its own; `intraday_vol` is graded by a
 walk-forward R², which is a statistic of a window rather than of a session, so
 what is tracked is the error term inside it.
@@ -90,7 +90,7 @@ from agent_stonks import (
     profile_model,
 )
 
-from . import data as sim_data
+from simlab import data as sim_data
 
 DAY = "day"
 WEEK = "week"
@@ -151,10 +151,10 @@ class DriftModel:
     # ticker -> {"cutoffs": [Cutoff], "references": [Reference]}
     training: Callable[[str], dict]
     # The one metric this model is summarised by -- the session-level version of
-    # the number the ML Models tab puts in its headline column. See
+    # the number the Models tab puts in its headline column. See
     # `catalogue_metric` for how exactly the two line up.
     headline: str = ""
-    # What the ML Models tab calls that number, and whether the two are the same
+    # What the Models tab calls that number, and whether the two are the same
     # quantity or only the same subject. `model_catalogue` is the source of the
     # value; this says what it can be compared with.
     catalogue_metric: str = ""
@@ -671,7 +671,7 @@ def highlow_training_from_metadata(meta: dict, sessions: "dict | None" = None) -
             "mae_pct_adr", measured[0], "Held-out test window",
             # Without the number of sessions the ADR was averaged over: it
             # differs by ticker, and the tab groups references on their note.
-            f"the ML Models tab's headline: {where}, its mean error over the mean 14-day "
+            f"the Models tab's headline: {where}, its mean error over the mean 14-day "
             "range of the sessions in it the SIP cache holds — an estimate of this ratio "
             "rather than a measurement of it",
         ))
@@ -1128,7 +1128,7 @@ MODELS: "dict[str, DriftModel]" = {
         training=highlow_training,
         headline="mae_pct_adr",
         catalogue_metric=(
-            "MAE (% of ADR) — the same quantity the ML Models tab reports, on later "
+            "MAE (% of ADR) — the same quantity the Models tab reports, on later "
             "sessions instead of the test window, against the stored daily bar rather "
             "than the SIP minute extremes, and divided by each session's own average "
             "daily range rather than by the window's mean one"
@@ -1151,7 +1151,7 @@ MODELS: "dict[str, DriftModel]" = {
         training=highlow2_training,
         headline="mae_pct_adr",
         catalogue_metric=(
-            "MAE (% of ADR) — the same quantity the ML Models tab reports, each session's "
+            "MAE (% of ADR) — the same quantity the Models tab reports, each session's "
             "dollar miss over its own average daily range; on later sessions instead of the "
             "test window, against the stored daily bar rather than the SIP minute extremes, "
             "and with shock days in"
@@ -1172,7 +1172,7 @@ MODELS: "dict[str, DriftModel]" = {
         training=intraday_vol_training,
         headline="abs_log_range_err",
         catalogue_metric=(
-            "day range walk-forward R² — the ML Models tab's number for the same "
+            "day range walk-forward R² — the Models tab's number for the same "
             "forecast, but an R² is a statistic of a whole window and has no value on "
             "a single session, so what is tracked here is that window's error term: "
             "the absolute error in log day range, session by session"
@@ -1193,7 +1193,7 @@ MODELS: "dict[str, DriftModel]" = {
         training=open_profile_training,
         headline="emd_bps",
         catalogue_metric=(
-            "walk-forward EMD (bps) — the same quantity the ML Models tab reports, on "
+            "walk-forward EMD (bps) — the same quantity the Models tab reports, on "
             "profiles rebuilt from stored minute bars rather than LevelsML's 1-hour ones"
         ),
     ),

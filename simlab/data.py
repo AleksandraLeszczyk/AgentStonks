@@ -1,4 +1,4 @@
-"""Dataset download and storage for SimLab.
+"""Dataset download and storage, shared by SimLab and ML Lab.
 
 Everything a simulated session needs is downloaded once and kept in a local
 file store, deduplicated at the (feed, symbol, trading day) level so
@@ -53,8 +53,8 @@ A bar file does not say when it was fetched, but its mtime does: `_write_gz` is
 the only writer and replaces a file whole. So a stored day counts as whole
 only when it was written after `day_final_at(day)` (20:30 ET). One written
 before `session_final_at(day)` (16:30 ET) is *premature*, and is re-downloaded
-by `create_dataset` and by `repair_incomplete` (run by the SimLab app, the
-experiment runner and tuning jobs) once its session can be had whole. One
+by `create_dataset` and by `repair_incomplete` (run by the SimLab and ML Lab
+apps, the experiment runner and tuning jobs) once its session can be had whole. One
 written between the two holds the whole regular session -- everything a replay
 trades -- and only part of the after-hours tape, so a dataset can take today
 straight after the close: it is used as it is, and `repair_incomplete` fetches
@@ -71,12 +71,18 @@ import gzip
 import json
 import os
 import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 import requests
+
+try:
+    import fcntl
+except ImportError:  # Windows: one process's threads are still kept apart
+    fcntl = None
 
 from agent_stonks import minute_momentum
 from agent_stonks.config import DATA_REST, SIP_DELAY_MIN
@@ -106,7 +112,7 @@ MARKET_INDICATOR_SYMBOLS = {"spy": "SPY", "vix": "^VIX", "vix3m": "^VIX3M"}
 # (agent_stonks.historical). Its cost is reach -- Yahoo serves 1-minute history
 # for the last 30 days only (see YF_MINUTE_WINDOW_DAYS) and publishes no
 # per-bar VWAP, so bars carry no `vw` field. New datasets default to `live`
-# (the SimLab form lists FEEDS in order).
+# (the Datasets form lists FEEDS in order).
 #
 # `iex` and `sip` are Alpaca's tapes. `iex` is the free single-venue feed and
 # what every day stored before the feed was tracked contains. `sip` is Alpaca's
@@ -466,15 +472,33 @@ def get_dataset(name: str) -> Optional[Dataset]:
     return next((d for d in list_datasets() if d.name == name), None)
 
 
+@contextmanager
+def _manifest_locked() -> "Iterator[None]":
+    """Hold the manifest while it is read, changed and written back.
+
+    SimLab and ML Lab are two processes changing one list: each reads it and
+    writes it whole, so without a lock both can see, the later write would
+    drop the dataset the other had just added."""
+    with _manifest_lock:
+        MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(MANIFEST_PATH.with_name(f"{MANIFEST_PATH.name}.lock"), "w") as lock:
+            if fcntl is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX)  # let go as the file closes
+            yield
+
+
 def _save_manifest(datasets: list[Dataset]) -> None:
+    """Replace the manifest whole, so the other app never reads half of one."""
     MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST_PATH.write_text(json.dumps([asdict(d) for d in datasets], indent=2))
+    tmp = MANIFEST_PATH.with_name(f"{MANIFEST_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps([asdict(d) for d in datasets], indent=2))
+    tmp.replace(MANIFEST_PATH)
 
 
 def delete_dataset(name: str) -> None:
     """Remove a dataset from the manifest. Store files are shared across
     datasets and deliberately kept."""
-    with _manifest_lock:
+    with _manifest_locked():
         _save_manifest([d for d in list_datasets() if d.name != name])
 
 
@@ -1013,7 +1037,7 @@ def create_dataset(
         days=session_days,
         feed=feed,
     )
-    with _manifest_lock:
+    with _manifest_locked():
         existing = [d for d in list_datasets() if d.name != name]
         _save_manifest([*existing, dataset])
     progress(f"dataset '{name}' ready: {len(session_days)} trading day(s)")
@@ -1069,7 +1093,7 @@ def add_symbols(
 
     # Re-read under the lock: the download takes minutes, and the entry may
     # have been refreshed (`reconcile_dataset_days`) or removed meanwhile.
-    with _manifest_lock:
+    with _manifest_locked():
         datasets = list_datasets()
         dataset = next((d for d in datasets if d.name == name), None)
         if dataset is None:
@@ -1305,7 +1329,7 @@ def reconcile_dataset_days() -> "list[str]":
     holiday; once repaired it is a session the dataset should offer. Returns
     the names of the datasets that changed.
     """
-    with _manifest_lock:
+    with _manifest_locked():
         datasets = list_datasets()
         changed: "list[str]" = []
         for ds in datasets:

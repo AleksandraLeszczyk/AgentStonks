@@ -391,7 +391,7 @@ class TestWiring:
         )
 
     def test_tuning_offers_goodmoments_axes_and_the_buy_level(self):
-        from simlab import tuning
+        from ml_lab import tuning
 
         offered = set(tuning.axes_for(KEY, tuning.SWEEPABLE))
         # The buy level and how a breach moves it: since 2026-12-03 also how
@@ -438,14 +438,14 @@ class TestWiring:
 
     def test_both_apps_name_the_voting_model_in_the_section_help(self):
         from agent_stonks import ui
-        from simlab import app as simlab_app
+        from simlab import shared_ui
 
         for text in (ui._APPLE_TRADER_COPY.sections["hybrid_levels"],
-                     simlab_app._APPLE_TRADER_COPY_FIELDS["sections"]["hybrid_levels"]):
+                     shared_ui.APPLE_TRADER_COPY["sections"]["hybrid_levels"]):
             said = text.format(model="HighLow")
             assert "HighLow's" in said and "HighLow2" not in said
         assert "model_highlow_goodmoments" in ui._APPLE_TRADER_COPY.help
-        assert "model_highlow_goodmoments" in simlab_app._APPLE_TRADER_COPY_FIELDS["help"]
+        assert "model_highlow_goodmoments" in shared_ui.APPLE_TRADER_COPY["help"]
 
 
 class TestForm:

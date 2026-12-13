@@ -131,7 +131,7 @@ def _last_setup_in_tmp(monkeypatch, tmp_path):
 def _base_configs_in_tmp(monkeypatch, tmp_path):
     """Keep the pairs' base configurations (`base_configs`) out of the real
     data/apple_trader_base.json, so every test starts from the shipped
-    defaults whatever SimLab has set on this machine."""
+    defaults whatever ML Lab has set on this machine."""
     from agent_stonks import base_configs
 
     monkeypatch.setattr(base_configs, "BASE_PATH", tmp_path / "apple_trader_base.json")
@@ -142,7 +142,7 @@ def _base_configs_in_tmp(monkeypatch, tmp_path):
 def _orchestra_defaults_in_tmp(monkeypatch, tmp_path):
     """Keep Orchestra's default pairs (`orchestra_defaults`) out of the real
     data/orchestra_pairs.json, so Orchestra opens on the tuned pairs whatever
-    SimLab has set on this machine."""
+    ML Lab has set on this machine."""
     from agent_stonks import orchestra_defaults
 
     monkeypatch.setattr(orchestra_defaults, "PAIRS_PATH", tmp_path / "orchestra_pairs.json")
@@ -150,16 +150,16 @@ def _orchestra_defaults_in_tmp(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _tuning_jobs_in_tmp(monkeypatch, tmp_path):
-    """Keep SimLab's tuning jobs out of the real data/simlab/tuning/, so
+    """Keep ML Lab's tuning jobs out of the real data/simlab/tuning/, so
     Orchestra's race order (`orchestra.tuning_profits`) is the order its pairs
-    are given in, whatever SimLab has tuned on this machine."""
+    are given in, whatever ML Lab has tuned on this machine."""
     from agent_stonks import orchestra
-    from simlab import tuning
+    from ml_lab import tuning
 
     monkeypatch.setattr(tuning, "TUNING_DIR", tmp_path / "tuning")
     monkeypatch.setattr(orchestra, "_profits_cache", None)
     yield
-    # Only SimLab's page keeps parsed records (`build_ui` turns it on): a test
+    # Only a lab's page keeps parsed records (`build_ui` turns it on): a test
     # that drew it must not leave them kept for the next.
     tuning.keep_parsed_records(False)
 
@@ -170,7 +170,7 @@ def _no_tuning_job_described(monkeypatch):
     tab does it by itself for a pair with several, and the developer's keys are
     in the environment once `simlab.runner` is imported. Tests of it patch the
     keys and `_ask` back in."""
-    from simlab import job_descriptions
+    from ml_lab import job_descriptions
 
     def refuse(asked):
         raise AssertionError("a test asked a language model to describe a tuning job")
@@ -182,9 +182,9 @@ def _no_tuning_job_described(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_base_replays_started(monkeypatch):
-    """No test may start ML summary's replays (`base_replays`): the process is
+    """No test may start Insights' replays (`base_replays`): the process is
     one of its own, on the real data/simlab/ whatever the test patched."""
-    from simlab import base_replays
+    from ml_lab import base_replays
 
     def refuse():
         raise AssertionError("a test started the base configurations' replays")

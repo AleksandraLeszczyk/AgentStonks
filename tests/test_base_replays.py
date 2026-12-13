@@ -1,6 +1,6 @@
 """The replays of the pairs' current configurations that no tuning job made
-(`simlab.base_replays`): what is missing, keeping and reading them, and the ML
-summary's button that runs them."""
+(`ml_lab.base_replays`): what is missing, keeping and reading them, and the
+Insights button that runs them."""
 from __future__ import annotations
 
 import json
@@ -10,9 +10,9 @@ import pytest
 
 from agent_stonks import event_days
 from agent_stonks.apple_trader import AppleTraderConfig
-from simlab import base_replays as br
-from simlab import ml_summary as ms
-from simlab import tuning as tu
+from ml_lab import base_replays as br
+from ml_lab import ml_summary as ms
+from ml_lab import tuning as tu
 from simlab.data import Dataset
 
 from tests.test_ml_summary import WEEK1, WEEK2, baseline, job, stored
@@ -71,7 +71,7 @@ class TestKept:
     def test_another_choice_of_days_off_reads_the_same_replays(self, monkeypatch):
         """They trade every special day, so the ones the base sits out are flat
         in the profits and known for the event table."""
-        from simlab import special_days
+        from ml_lab import special_days
 
         monkeypatch.setattr(event_days, "load_calendar", lambda *a, **k: [{
             "date": "2026-10-14", "category": event_days.CPI, "scope": "ALL",
@@ -89,7 +89,7 @@ class TestKept:
     def test_a_pair_is_ranked_by_its_base_not_its_jobs_start(self):
         """The user's MU (2026-12-12): HighLow's base made 589 a session, and
         HighLow + GoodMoments' none -- but its job's start 708, which put it
-        first on ML summary."""
+        first on Insights."""
         day = {"2026-12-07": 0.0}
         hybrid = replace(config_of(stored(0.4, ticker="MU")), model_key="highlow_goodmoments")
         hybrid = tu.make_config(asdict(hybrid), {})
@@ -223,9 +223,9 @@ class TestRun:
 
 
 def _summary_tab() -> None:
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    sim_app.render_ml_summary_tab()
+    ml_app.render_insights_tab()
 
 
 class TestButton:
@@ -233,12 +233,12 @@ class TestButton:
     def app(self, monkeypatch):
         from streamlit.testing.v1 import AppTest
 
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         jobs = [job("a", WEEK2, ticker="AMD"), job("c", WEEK2, ticker="MU", buy_k=0.4)]
-        monkeypatch.setattr(sim_app.sim_tuning, "list_jobs", lambda: jobs)
+        monkeypatch.setattr(ml_app.sim_tuning, "list_jobs", lambda: jobs)
         monkeypatch.setattr(
-            sim_app.sim_data, "list_datasets", lambda: [dataset("w2", WEEK2, "AMD", "MU")]
+            ml_app.sim_data, "list_datasets", lambda: [dataset("w2", WEEK2, "AMD", "MU")]
         )
         monkeypatch.setattr(ms, "stored_bases", lambda: {**stored(0.5), **stored(0.4, ticker="MU")})
         monkeypatch.setattr(ms, "registry_pairs", lambda: [("highlow", "AMD"), ("highlow", "MU")])
@@ -277,8 +277,8 @@ class TestButton:
         assert not any("not replayed yet" in m.value for m in app.markdown)
 
     def test_with_nothing_replayed_at_all_it_still_offers(self, app, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        monkeypatch.setattr(sim_app.sim_tuning, "list_jobs", lambda: [])
+        monkeypatch.setattr(ml_app.sim_tuning, "list_jobs", lambda: [])
         self.run(app)
         assert any(b.label == "Replay them" for b in app.button) and app.info

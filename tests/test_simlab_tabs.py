@@ -1,8 +1,9 @@
-"""SimLab draws only the open tab, and a tab's widgets reopen as they were left.
+"""SimLab and ML Lab draw only the open tab, and a tab's widgets reopen as they
+were left.
 
 `st.tabs(on_change="rerun")` runs every `with tab:` body unless it is gated on
 `tab.open`, and once gated, Streamlit drops the state of the widgets a run does
-not draw. `_draw_tab` gates each tab and writes its keyed widgets back when it
+not draw. `shared_ui.draw_tab` gates each tab and writes its keyed widgets back when it
 reopens; these drive it through two small tabs in an AppTest.
 """
 
@@ -12,13 +13,15 @@ import inspect
 
 import pytest
 
+from ml_lab import app as ml_app
 from simlab import app as sim_app
+from simlab import shared_ui
 
 
 def _two_tabs():
     import streamlit as st
 
-    from simlab import app as sim_app
+    from simlab import shared_ui
 
     def tab_a():
         st.session_state["a_draws"] = st.session_state.get("a_draws", 0) + 1
@@ -38,12 +41,12 @@ def _two_tabs():
         st.session_state["b_draws"] = st.session_state.get("b_draws", 0) + 1
         st.text_input("Other", key="b_other")
         st.button("Forget A's name", key="b_forget",
-                  on_click=sim_app._forget_kept, args=(["a_name"],))
+                  on_click=shared_ui.forget_kept, args=(["a_name"],))
 
-    sim_app._refresh_tab_keep()
+    shared_ui.refresh_tab_keep()
     a, b = st.tabs(["A", "B"], key="tab", on_change="rerun")
-    sim_app._draw_tab("A", a, tab_a)
-    sim_app._draw_tab("B", b, tab_b)
+    shared_ui.draw_tab("A", a, tab_a)
+    shared_ui.draw_tab("B", b, tab_b)
 
 
 def _run(app):
@@ -81,14 +84,45 @@ class TestHiddenTabs:
         _switch(app, "B")
         assert app.session_state["a_draws"] == 1 and app.session_state["b_draws"] == 1
 
-    def test_every_simlab_tab_is_drawn_through_the_gate(self):
+    @pytest.mark.parametrize("app_module, tabs", [
+        (sim_app, sim_app.SIMLAB_TABS), (ml_app, ml_app.ML_LAB_TABS),
+    ], ids=["simlab", "ml_lab"])
+    def test_every_tab_is_drawn_through_the_gate(self, app_module, tabs):
         """A tab added with a plain `with tab:` would run on every click again."""
-        source = inspect.getsource(sim_app.build_ui)
+        source = inspect.getsource(app_module.build_ui)
         assert "with tab_" not in source
-        for label in sim_app.SIMLAB_TABS:
-            name = next(n for n, v in vars(sim_app).items()
+        for label in tabs:
+            name = next(n for n, v in vars(app_module).items()
                         if n.startswith("TAB_") and v == label)
-            assert f"_draw_tab({name}," in source, name
+            assert f"draw_tab({name}," in source, name
+
+
+class TestTheSplit:
+    """Which tabs each app has, left to right (2026-12-13, the user's)."""
+
+    @staticmethod
+    def _names(tabs):
+        return [label.split(": ", 1)[1] for label in tabs]
+
+    def test_ml_lab_is_the_models(self):
+        assert self._names(ml_app.ML_LAB_TABS) == [
+            "Insights", "Models", "Tuning", "Drift", "Datasets"]
+
+    def test_simlab_is_the_simulations(self):
+        assert self._names(sim_app.SIMLAB_TABS) == [
+            "Agents", "Insights", "Custom analysis", "Datasets", "Simulate", "Results"]
+
+    def test_both_draw_one_datasets_tab(self):
+        assert sim_app.render_datasets_tab is ml_app.render_datasets_tab
+        assert sim_app.sim_data is ml_app.sim_data
+
+    def test_simlab_still_simulates_apple_trader_and_orchestra(self):
+        assert {"apple_trader", "orchestra"} <= set(sim_app._testable_agents())
+
+    def test_only_simlab_runs_the_experiment_queue(self):
+        """Two apps ticking one queue would start twice the workers allowed."""
+        assert "_tick_pipeline()" in inspect.getsource(sim_app.build_ui)
+        assert not hasattr(ml_app, "_tick_pipeline")
 
 
 class TestWidgetsReopenAsLeft:
@@ -164,7 +198,7 @@ class TestResets:
         assert app.text_input(key="a_name").value == ""
 
     def test_forget_kept_reaches_a_hidden_tab(self, app):
-        """What "Delete all runs" does to the Summary filters while Results is open."""
+        """What "Delete all runs" does to the Insights filters while Results is open."""
         app.text_input(key="a_name").set_value("hello")
         _switch(app, "B")
         app.button(key="b_forget").click()
@@ -186,7 +220,7 @@ class TestSafety:
     def test_without_streamlits_internals_a_tab_just_opens_fresh(self, monkeypatch):
         from streamlit.testing.v1 import AppTest
 
-        monkeypatch.setattr(sim_app, "_widget_keys_drawn", lambda: None)
+        monkeypatch.setattr(shared_ui, "_widget_keys_drawn", lambda: None)
         app = _run(AppTest.from_function(_two_tabs, default_timeout=30))
         app.text_input(key="a_name").set_value("hello")
         _run(app)
@@ -200,7 +234,7 @@ class TestSafety:
         no longer be told; only the remembering stops."""
         app.text_input(key="a_name").set_value("hello")
         _switch(app, "B")
-        monkeypatch.setattr(sim_app, "_widget_keys_drawn", lambda: None)
+        monkeypatch.setattr(shared_ui, "_widget_keys_drawn", lambda: None)
         _switch(app, "A")
         assert app.text_input(key="a_name").value == "hello"
         _switch(app, "B")
@@ -215,13 +249,13 @@ class TestSafety:
         def broken():
             import streamlit as st
 
-            from simlab import app as sim_app
+            from simlab import shared_ui
 
             def fail():
                 raise ValueError("the tab's own bug")
 
             (only,) = st.tabs(["Only"], key="tab", on_change="rerun")
-            sim_app._draw_tab("Only", only, fail)
+            shared_ui.draw_tab("Only", only, fail)
 
         app = AppTest.from_function(broken, default_timeout=30)
         app.run()
@@ -232,11 +266,12 @@ def _results_tab():
     import streamlit as st
 
     from simlab import app as sim_app
+    from simlab import shared_ui
 
-    sim_app._refresh_tab_keep()
+    shared_ui.refresh_tab_keep()
     results, other = st.tabs(["Results", "Other"], key="tab", on_change="rerun")
-    sim_app._draw_tab("Results", results, sim_app.render_results_tab)
-    sim_app._draw_tab("Other", other, lambda: st.write("other"))
+    shared_ui.draw_tab("Results", results, sim_app.render_results_tab)
+    shared_ui.draw_tab("Other", other, lambda: st.write("other"))
 
 
 class TestResultsPicker:
@@ -250,7 +285,7 @@ class TestResultsPicker:
                                 "personality": "momentum", "symbols": ["AAPL"]}}
             for rid in ("r1", "r2", "r3")
         ]
-        monkeypatch.setattr(sim_app, "_runs", lambda: records)
+        monkeypatch.setattr(sim_app, "stored_runs", lambda: records)
         monkeypatch.setattr(sim_app, "_render_run_filters", lambda runs, prefix: runs)
         monkeypatch.setattr(sim_app, "_render_run", lambda record: None)
 

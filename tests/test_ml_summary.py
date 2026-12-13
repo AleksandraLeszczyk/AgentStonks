@@ -1,4 +1,4 @@
-"""The ML summary tab's arithmetic (`simlab.ml_summary`): one base series per
+"""ML Lab's Insights tab's arithmetic (`ml_lab.ml_summary`): one base series per
 pair read off the tuning jobs, the week/month windows, and event days set
 against a pair's normal days."""
 from __future__ import annotations
@@ -9,8 +9,8 @@ import pytest
 
 from agent_stonks import event_days
 from agent_stonks.apple_trader import AppleTraderConfig
-from simlab import ml_summary as ms
-from simlab import tuning as tu
+from ml_lab import ml_summary as ms
+from ml_lab import tuning as tu
 from simlab.data import Dataset
 
 
@@ -377,13 +377,13 @@ class TestPickSeries:
 
 
 def _summary_tab() -> None:
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    sim_app.render_ml_summary_tab()
+    ml_app.render_insights_tab()
 
 
 class TestSummaryFilters:
-    """The filters under the window's, on the whole tab (simlab/app.py): AMD on
+    """The filters under the window's, on the whole tab (ml_lab/app.py): AMD on
     HighLow is tuned, its base replayed by its job; AMD on GoodMoments and MU
     are replayed with no base set; TMO has no job."""
 
@@ -399,7 +399,7 @@ class TestSummaryFilters:
     def opened(self, monkeypatch):
         from streamlit.testing.v1 import AppTest
 
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         jobs = [
             job("a", WEEK2, ticker="AMD", buy_k=0.4),
@@ -412,8 +412,8 @@ class TestSummaryFilters:
             self.dated.append((tuple(tickers), len(set(days))))
             return {(t, "2026-10-14"): [ms.DayEvent(event_days.CPI, "CPI")] for t in tickers}
 
-        monkeypatch.setattr(sim_app.sim_tuning, "list_jobs", lambda: jobs)
-        monkeypatch.setattr(sim_app.sim_data, "list_datasets", lambda: [])
+        monkeypatch.setattr(ml_app.sim_tuning, "list_jobs", lambda: jobs)
+        monkeypatch.setattr(ml_app.sim_data, "list_datasets", lambda: [])
         monkeypatch.setattr(ms, "stored_bases", lambda: stored(0.4))
         monkeypatch.setattr(ms, "registry_pairs", lambda: self.PAIRS)
         monkeypatch.setattr(ms, "events_by_day", events)
@@ -536,13 +536,13 @@ class TestSummaryFilters:
 def _open_job() -> None:
     import streamlit as st
 
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    sim_app._ml_open_job("ml_pairs_0", st.session_state["jobs"])
+    ml_app._ml_open_job("ml_pairs_0", st.session_state["jobs"])
 
 
 class TestOpenTuningJob:
-    """A click on the pairs table's Tuning jobs cell (simlab/app.py)."""
+    """A click on the pairs table's Tuning jobs cell (ml_lab/app.py)."""
 
     def run(self, cell):
         from streamlit.testing.v1 import AppTest
@@ -557,11 +557,11 @@ class TestOpenTuningJob:
         return app
 
     def test_it_opens_the_rows_newest_job_in_the_tuning_tab(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         app = self.run((1, "jobs"))
         assert app.session_state["tune_selected_job"] == "new"
-        assert app.session_state[sim_app.TAB_STATE_KEY] == sim_app.TAB_TUNING
+        assert app.session_state[ml_app.TAB_STATE_KEY] == ml_app.TAB_TUNING
         assert app.session_state["ml_pairs_opened"] == 1
 
     def test_a_click_on_another_column_opens_nothing(self):
@@ -573,23 +573,23 @@ class TestOpenTuningJob:
 def _pairs_table() -> None:
     import streamlit as st
 
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    sim_app._render_ml_pairs(st.session_state["rows"], "month")
+    ml_app._render_ml_pairs(st.session_state["rows"], "month")
 
 
 def test_every_model_has_a_colour_of_its_own():
     """HighLow + GoodMoments, the eighth, was drawn in HighLow's until 2026-12-12."""
     from agent_stonks import apple_models
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    colors = [sim_app._ml_model_color(key) for key in apple_models.MODELS]
+    colors = [ml_app._ml_model_color(key) for key in apple_models.MODELS]
     assert len(set(colors)) == len(colors)
 
 
 class TestSetOrchestra:
     """The pairs table's boxes and the Set Orchestra button under it
-    (simlab/app.py, `orchestra_defaults`) -- on a table of each instrument's
+    (ml_lab/app.py, `orchestra_defaults`) -- on a table of each instrument's
     best model until 2026-12-12."""
 
     @staticmethod
@@ -722,7 +722,7 @@ class TestLeftOutDays:
 
     @pytest.fixture(autouse=True)
     def _calendar(self, monkeypatch):
-        from simlab import special_days
+        from ml_lab import special_days
 
         monkeypatch.setattr(event_days, "load_calendar", lambda *a, **k: [{
             "date": self.CPI_DAY, "category": event_days.CPI, "scope": "ALL",
@@ -780,7 +780,7 @@ class TestLeftOutDays:
         assert self.CPI_DAY not in s.sat_out
 
     def test_kept_jobs_read_alike_and_a_new_base_file_compares_again(self, monkeypatch):
-        """With SimLab's kept records (`tuning.keep_parsed_records`) a pair's
+        """With ML Lab's kept records (`tuning.keep_parsed_records`) a pair's
         replays are matched once per version of the job and of the stored
         bases' file, and read as a fresh job's are."""
         from agent_stonks import base_configs

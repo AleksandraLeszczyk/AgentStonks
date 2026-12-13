@@ -385,7 +385,7 @@ class TestWiring:
         assert "buy<=" not in config_signature(goodmoments)
 
     def test_tuning_offers_goodmoments_axes_and_the_buy_level(self):
-        from simlab import tuning
+        from ml_lab import tuning
 
         offered = set(tuning.axes_for(KEY, tuning.SWEEPABLE))
         # The buy level and how a breach moves it: since 2026-12-03 also how

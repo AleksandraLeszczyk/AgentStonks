@@ -8,6 +8,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY agent_stonks/ agent_stonks/
 # The Dummy data replay reads SimLab's store, market and patches.
 COPY simlab/ simlab/
+# Orchestra's race order reads ML Lab's tuning results.
+COPY ml_lab/ ml_lab/
 COPY main.py run_app.py ./
 # Streamlit settings the app relies on (the message cache off; see README, "Recovery").
 COPY .streamlit/config.toml .streamlit/config.toml

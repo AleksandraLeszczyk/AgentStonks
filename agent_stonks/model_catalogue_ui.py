@@ -1,9 +1,10 @@
-"""The ML Models page, rendered the same way in both apps.
+"""The models page, rendered the same way in both apps that show it.
 
-Both Streamlit apps want this page and neither owns it. The live dashboard
-shows it beside its Agent tab because the models are what those agents read;
-SimLab shows it beside its Agents tab because a replay is only interpretable
-if you know what the model behind it was fitted on. A page that drifted between
+The live dashboard (its ML Models tab) and ML Lab (Models) both want this page
+and neither owns it. The live dashboard shows it beside its Agent tab because
+the models are what those agents read; ML Lab because a tuned setting or a
+drifting score is only interpretable if you know what the model behind it was
+fitted on. A page that drifted between
 the two -- one app quoting a metric the other had already stopped showing --
 would be worse than no page, so there is one of it, here, and both apps call
 `model_catalogue_panel()`.

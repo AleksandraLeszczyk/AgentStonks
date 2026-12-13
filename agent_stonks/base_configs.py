@@ -1,9 +1,9 @@
 """Apple Trader's base configurations: a tuning result made the default for its pair.
 
-SimLab's Tuning tab ends on one configuration -- the pick, or a square clicked
+ML Lab's Tuning tab ends on one configuration -- the pick, or a square clicked
 on a heatmap -- and its "Set as base configuration" button makes that what a
-new run of the same (model, ticker) pair starts from, in the live app and in
-SimLab alike. Until then a pick reached the defaults only by hand, its numbers
+new run of the same (model, ticker) pair starts from, in the live app, in
+SimLab and in ML Lab alike. Until then a pick reached the defaults only by hand, its numbers
 copied into `config.APPLE_TRADER_TUNED_LEVELS` and `APPLE_TRADER_TUNED_STOP`;
 those tables stay the shipped defaults, and a pair with nothing stored here
 still starts from them.

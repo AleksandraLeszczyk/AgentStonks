@@ -1,4 +1,4 @@
-"""SimLab's parameter tuning for Apple Trader (simlab/tuning.py).
+"""ML Lab's parameter tuning for Apple Trader (ml_lab/tuning.py).
 
 Four parts. The grid and the pick are pure functions, pinned on hand-made
 cells. Scoring is pinned on a hand-made replay result. One job runs end to end
@@ -24,7 +24,7 @@ from agent_stonks.config import UNIT_ADR
 from agent_stonks.market_hours import MARKET_TZ
 from dataclasses import asdict, fields
 from simlab import data as sim_data
-from simlab import tuning as tu
+from ml_lab import tuning as tu
 from simlab.engine import SimulationConfig, SimulationEngine
 from simlab.market import BAR_SEC, SimMarket
 from simlab.patches import simulation_context
@@ -982,28 +982,28 @@ class TestNamedBests:
         assert most["best_of"]["values"] == {"take_fraction": 0.5}
 
     def test_the_title_and_the_hover_name_the_best(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        take = sim_app._tuning_param_label("take_fraction")
+        take = ml_app._tuning_param_label("take_fraction")
         for view, title, line in (
             (tu.SLICE_SHARPE, "best Sharpe", f"Best Sharpe at {take} 0.75 (of 3 values)"),
             (tu.SLICE_PROFIT, "best profit", f"Best profit at {take} 0.50 (of 3 values)"),
             (tu.SLICE_WIN_RATE, "best win rate", f"Best win rate (90%) at {take} 1.00 (of 3 values)"),
         ):
-            fig = sim_app._tuning_view_heatmap(self.cells(), self.AXES, {}, "t", view)
+            fig = ml_app._tuning_view_heatmap(self.cells(), self.AXES, {}, "t", view)
             assert fig.layout.title.text == f"t · {take} at {title}"
             [heatmap] = [t for t in fig.data if t.type == "heatmap"]
             assert heatmap.customdata[0][0][2] == line
 
     def test_the_hover_names_two_different_bests_apart(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        take, stop = map(sim_app._tuning_param_label, ("take_fraction", "stop_gain_fraction"))
+        take, stop = map(ml_app._tuning_param_label, ("take_fraction", "stop_gain_fraction"))
         cell = {**self.cells()[0], "best_of": {
             "values": {"take_fraction": 1.0, "stop_gain_fraction": 0.2}, "count": 4,
             "by": {"take_fraction": tu.SLICE_SHARPE, "stop_gain_fraction": tu.SLICE_PROFIT},
         }}
-        assert sim_app._tuning_hover_data(cell)[2] == (
+        assert ml_app._tuning_hover_data(cell)[2] == (
             f"Best Sharpe at {take} 1.00 · best profit at {stop} 0.20 (of 4 combinations)"
         )
 
@@ -1011,9 +1011,9 @@ class TestNamedBests:
 def _view_app(axes) -> None:
     import streamlit as st
 
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    st.session_state["view"] = sim_app._tuning_view_picker(
+    st.session_state["view"] = ml_app._tuning_view_picker(
         axes, {}, key="v", current=st.session_state.get("current")
     )
 
@@ -1180,10 +1180,10 @@ class TestFourthAxis:
         assert tu.pick_best(cells4(self.PROFITS), AXES4)["profit"] == 300
 
     def test_a_click_names_the_held_values_and_the_ones_it_won_at(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         def clicked(views) -> "dict | None":
-            fig = sim_app._tuning_view_heatmap(
+            fig = ml_app._tuning_view_heatmap(
                 cells4(self.PROFITS), AXES4, {}, "t", views, clickable=True
             )
             return clicked_configs(fig)[(tu.axis_tick("sell_k", 0.1), tu.axis_tick("buy_k", 0.3))]
@@ -1194,7 +1194,7 @@ class TestFourthAxis:
         assert clicked([tu.SLICE_PROFIT, tu.SLICE_PROFIT]) == {
             "buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0, "stop_gain_fraction": 0.0,
         }
-        fig = sim_app._tuning_view_heatmap(
+        fig = ml_app._tuning_view_heatmap(
             cells4(self.PROFITS), AXES4, {}, "t", [tu.SLICE_PROFIT, tu.SLICE_MEAN], clickable=True
         )
         assert [t.type for t in fig.data] == ["heatmap"]
@@ -1202,18 +1202,18 @@ class TestFourthAxis:
     def test_a_mark_is_outlined_on_every_view_and_names_a_value_it_is_not_on(self):
         """A best at another value of a held axis still gets its frame, at
         its place on the first two axes, its legend naming where it is."""
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         best = {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0, "stop_gain_fraction": 0.2}
-        take = sim_app._tuning_param_label("take_fraction")
-        stop = sim_app._tuning_param_label("stop_gain_fraction")
+        take = ml_app._tuning_param_label("take_fraction")
+        stop = ml_app._tuning_param_label("stop_gain_fraction")
 
         def outlined(views) -> "list[str]":
-            fig = sim_app._tuning_view_heatmap(
+            fig = ml_app._tuning_view_heatmap(
                 cells4(self.PROFITS), AXES4, {"Best Sharpe": best}, "t", views
             )
             frames = [
-                s for s in fig.layout.shapes if s.line.color != sim_app._TUNING_FRAME_UNDERLAY
+                s for s in fig.layout.shapes if s.line.color != ml_app._TUNING_FRAME_UNDERLAY
             ]
             assert [(s.x0 + s.x1) / 2 for s in frames] == [0]
             assert [round((s.y0 + s.y1) / 2, 6) for s in frames] == [0]
@@ -1226,9 +1226,9 @@ class TestFourthAxis:
         assert outlined([0, 0]) == [f"Best Sharpe ({take} 1.00, {stop} 0.20)"]
 
     def test_the_hover_says_what_was_done_with_both(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        fig = sim_app._tuning_view_heatmap(
+        fig = ml_app._tuning_view_heatmap(
             cells4(self.PROFITS), AXES4, {}, "t", [tu.SLICE_PROFIT, tu.SLICE_MEAN]
         )
         [heatmap] = [t for t in fig.data if t.type == "heatmap"]
@@ -1378,9 +1378,9 @@ class TestFifthAxis:
         assert tu.pick_best(cells, AXES5)["profit"] == 400
 
     def test_a_click_names_the_held_values_and_the_ones_it_won_at(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        fig = sim_app._tuning_view_heatmap(
+        fig = ml_app._tuning_view_heatmap(
             cells5(self.PROFITS), AXES5, {}, "t", [1, tu.SLICE_PROFIT, tu.SLICE_PROFIT],
             clickable=True,
         )
@@ -1388,30 +1388,30 @@ class TestFifthAxis:
             "buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0,
             "stop_gain_fraction": 0.0, "max_fall_k": 0.2,
         }
-        fig = sim_app._tuning_view_heatmap(
+        fig = ml_app._tuning_view_heatmap(
             cells5(self.PROFITS), AXES5, {}, "t", [1, tu.SLICE_PROFIT, tu.SLICE_MEAN],
             clickable=True,
         )
         assert [t.type for t in fig.data] == ["heatmap"]
 
     def test_a_mark_names_every_held_value_it_is_not_on(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         best = {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0,
                 "stop_gain_fraction": 0.2, "max_fall_k": 0.4}
         name = lambda field: (  # noqa: E731
-            f"{sim_app._tuning_param_label(field)} {tu.axis_tick(field, best[field])}"
+            f"{ml_app._tuning_param_label(field)} {tu.axis_tick(field, best[field])}"
         )
-        fig = sim_app._tuning_view_heatmap(
+        fig = ml_app._tuning_view_heatmap(
             cells5(self.PROFITS), AXES5, {"Best Sharpe": best}, "t", [0, tu.SLICE_PROFIT, 0]
         )
         legend = [t.name for t in fig.data if t.type == "scatter" and t.mode == "lines"]
         assert legend == [f"Best Sharpe ({name('take_fraction')}, {name('max_fall_k')})"]
 
     def test_the_hover_and_title_say_what_was_done_with_each(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        fig = sim_app._tuning_view_heatmap(
+        fig = ml_app._tuning_view_heatmap(
             cells5(self.PROFITS), AXES5, {}, "t", [tu.SLICE_PROFIT, tu.SLICE_PROFIT, tu.SLICE_MEAN]
         )
         [heatmap] = [t for t in fig.data if t.type == "heatmap"]
@@ -1424,10 +1424,10 @@ class TestFifthAxis:
 def _axes_app(axes) -> None:
     import streamlit as st
 
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    shown = sim_app._tuning_axes_picker(axes, key="tune_axes_j")
-    view = sim_app._tuning_view_picker(shown, {}, key="tune_view_j")
+    shown = ml_app._tuning_axes_picker(axes, key="tune_axes_j")
+    view = ml_app._tuning_view_picker(shown, {}, key="tune_view_j")
     st.session_state["shown"] = [a["name"] for a in shown]
     st.session_state["view"] = view
 
@@ -1469,16 +1469,16 @@ class TestHeatmapAxes:
         assert at[(1.0, 0.4)]["best_of"]["values"] == {"buy_k": 0.5}
 
     def test_the_drawn_heatmap_is_over_the_picked_pair_and_clicks_name_everything(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         axes = tu.heatmap_axes(AXES5, ["max_fall_k", "take_fraction"])
         best = {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0,
                 "stop_gain_fraction": 0.0, "max_fall_k": 0.2}
-        fig = sim_app._tuning_view_heatmap(
+        fig = ml_app._tuning_view_heatmap(
             cells5(self.PROFITS), axes, {"Best profit": best}, "t", [0, 0, 0], clickable=True,
         )
-        assert fig.layout.yaxis.title.text == sim_app._tuning_param_label("max_fall_k")
-        assert fig.layout.xaxis.title.text == sim_app._tuning_param_label("take_fraction")
+        assert fig.layout.yaxis.title.text == ml_app._tuning_param_label("max_fall_k")
+        assert fig.layout.xaxis.title.text == ml_app._tuning_param_label("take_fraction")
         [heatmap] = [t for t in fig.data if t.type == "heatmap"]
         # Rows fall 0.2 / 0.4, columns take 0.5 / 1.0; coloured by profit a
         # session, over the five sessions `scored` gives a cell.
@@ -1525,22 +1525,22 @@ class TestHeatmapAxes:
         assert (rows.value, cols.value) == ("sell_k", "buy_k")
 
     def test_a_square_clicked_with_other_axes_first_reads_in_the_jobs_order(self, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         clicked = {"max_fall_k": 0.4, "take_fraction": 1.0, "buy_k": 0.3, "sell_k": 0.1,
                    "stop_gain_fraction": 0.0}
-        monkeypatch.setattr(sim_app.st, "session_state", {"tune_chosen_j": clicked})
+        monkeypatch.setattr(ml_app.st, "session_state", {"tune_chosen_j": clicked})
         record = {"job_id": "j", "spec": spec(axes=AXES5)}
-        chosen = sim_app._tuning_chosen(record)
+        chosen = ml_app._tuning_chosen(record)
         assert chosen == clicked and list(chosen) == self.names(AXES5)
 
     def test_a_grid_of_two_has_no_switches(self):
         from streamlit.testing.v1 import AppTest
 
         def two() -> None:
-            from simlab import app as sim_app
+            from ml_lab import app as ml_app
 
-            sim_app._tuning_axes_picker(
+            ml_app._tuning_axes_picker(
                 [{"name": "buy_k", "values": [0.3, 0.5]}, {"name": "sell_k", "values": [0.1]}],
                 key="k",
             )
@@ -1551,9 +1551,9 @@ class TestHeatmapAxes:
 
 
 def sim_app_label(name: str) -> str:
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    return sim_app._tuning_param_label(name)
+    return ml_app._tuning_param_label(name)
 
 
 # --- a square clicked on a heatmap ------------------------------------------
@@ -1580,7 +1580,7 @@ def clicked_configs(fig) -> dict:
 class TestClickedSquare:
     """A square clicked on one of a job's heatmaps is shown in its results --
     the table, the session-by-session chart -- in place of the pick
-    (simlab/app.py)."""
+    (ml_lab/app.py)."""
 
     def cells2(self) -> "list[dict]":
         """(0.3, 0.2) refused, (0.5, 0.2) not replayed yet."""
@@ -1591,9 +1591,9 @@ class TestClickedSquare:
         ]
 
     def test_every_scored_square_names_its_configuration(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        fig = sim_app._tuning_view_heatmap(self.cells2(), AXES2, {}, "t", None, clickable=True)
+        fig = ml_app._tuning_view_heatmap(self.cells2(), AXES2, {}, "t", None, clickable=True)
         assert clicked_configs(fig) == {
             square(0.3, 0.1): {"buy_k": 0.3, "sell_k": 0.1},
             square(0.3, 0.2): None,
@@ -1606,38 +1606,38 @@ class TestClickedSquare:
         assert heatmap.hoverinfo == "skip" and fig.layout.hoverdistance == -1
 
     def test_a_heatmap_that_is_not_clickable_keeps_its_own_hover(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        fig = sim_app._tuning_view_heatmap(self.cells2(), AXES2, {}, "t", None)
+        fig = ml_app._tuning_view_heatmap(self.cells2(), AXES2, {}, "t", None)
         assert [t.type for t in fig.data] == ["heatmap"]
         assert fig.data[0].hoverinfo is None
 
     def test_a_slice_names_its_value_of_the_third_and_best_the_value_it_won_at(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         cells = cells3(TestThirdAxis.PROFITS)
 
         def clicked(view) -> "dict | None":
-            fig = sim_app._tuning_view_heatmap(cells, AXES3, {}, "t", view, clickable=True)
+            fig = ml_app._tuning_view_heatmap(cells, AXES3, {}, "t", view, clickable=True)
             return clicked_configs(fig)[square(0.3, 0.1)]
 
         assert clicked(2) == {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 1.0}
         assert clicked(tu.SLICE_PROFIT) == {"buy_k": 0.3, "sell_k": 0.1, "take_fraction": 0.75}
 
     def test_an_average_square_is_several_configurations_so_names_none(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        fig = sim_app._tuning_view_heatmap(
+        fig = ml_app._tuning_view_heatmap(
             cells3(TestThirdAxis.PROFITS), AXES3, {}, "t", tu.SLICE_MEAN, clickable=True
         )
         assert [t.type for t in fig.data] == ["heatmap"]
 
     def test_a_bar_of_a_one_axis_grid_names_its_configuration(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         axes = [{"name": "buy_k", "values": [0.3, 0.5]}]
         cells = [scored({"buy_k": 0.3}, 100.0), {"overrides": {"buy_k": 0.5}, "invalid": "no"}]
-        fig = sim_app._tuning_view_heatmap(cells, axes, {}, "t", None, clickable=True)
+        fig = ml_app._tuning_view_heatmap(cells, axes, {}, "t", None, clickable=True)
         [bar] = [t for t in fig.data if t.type == "bar"]
         assert json.loads(bar.customdata[0][3]) == {"buy_k": 0.3}
         assert len(bar.customdata[1]) == 3
@@ -1645,20 +1645,20 @@ class TestClickedSquare:
     def test_a_click_is_kept_and_a_square_with_nothing_to_show_changes_nothing(
         self, monkeypatch
     ):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         state: dict = {}
-        monkeypatch.setattr(sim_app.st, "session_state", state)
+        monkeypatch.setattr(ml_app.st, "session_state", state)
 
         def click(*custom) -> None:
             state["chart"] = {"selection": {"points": [{"customdata": list(custom)}]}}
-            sim_app._tuning_on_click("j", "chart")
+            ml_app._tuning_on_click("j", "chart")
 
         click("+1.00%", "5/5 days traded", "", json.dumps({"buy_k": 0.5}))
         assert state["tune_chosen_j"] == {"buy_k": 0.5}
         click("", "", "")  # a blank or refused square
         state["chart"] = {"selection": {"points": []}}  # a double-click
-        sim_app._tuning_on_click("j", "chart")
+        ml_app._tuning_on_click("j", "chart")
         assert state["tune_chosen_j"] == {"buy_k": 0.5}
 
     def test_nothing_is_selected_for_the_user_and_one_off_the_grid_is_forgotten(
@@ -1666,35 +1666,35 @@ class TestClickedSquare:
     ):
         """No pick stands in for a selection: the best square is selected only
         once clicked, like any other."""
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         record = job_record({
             "w1": [scored({"buy_k": 0.3}, 900.0), scored({"buy_k": 0.5}, 400.0)],
         })
         tu.refresh_pick(record)
         state: dict = {}
-        monkeypatch.setattr(sim_app.st, "session_state", state)
-        assert sim_app._tuning_chosen(record) is None
+        monkeypatch.setattr(ml_app.st, "session_state", state)
+        assert ml_app._tuning_chosen(record) is None
         state["tune_chosen_j"] = {"buy_k": 0.3}
-        assert sim_app._tuning_chosen(record) == {"buy_k": 0.3}
+        assert ml_app._tuning_chosen(record) == {"buy_k": 0.3}
         state["tune_chosen_j"] = {"buy_k": 0.9}
-        assert sim_app._tuning_chosen(record) is None
+        assert ml_app._tuning_chosen(record) is None
 
     def test_a_row_clicked_in_the_options_table_is_selected(self, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         state: dict = {}
-        monkeypatch.setattr(sim_app.st, "session_state", state)
+        monkeypatch.setattr(ml_app.st, "session_state", state)
         options = [{"buy_k": 0.3}, {"buy_k": 0.5}]
         state["table"] = {"selection": {"rows": [1]}}
-        sim_app._tuning_on_option("j", "table", options)
+        ml_app._tuning_on_option("j", "table", options)
         assert state["tune_chosen_j"] == {"buy_k": 0.5}
         state["table"] = {"selection": {"rows": []}}  # the row clicked off again
-        sim_app._tuning_on_option("j", "table", options)
+        ml_app._tuning_on_option("j", "table", options)
         assert state["tune_chosen_j"] == {"buy_k": 0.5}
 
     def test_the_options_and_the_sessions_show_the_clicked_square(self, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         def cell(buy: float, profit: float, day: str) -> dict:
             return {**scored({"buy_k": buy}, profit), "daily": {day: profit}}
@@ -1708,10 +1708,10 @@ class TestClickedSquare:
         assert tu.summed_cell(record, chosen)["profit"] == 200.0
 
         # A session's profit over all 10 sessions, then each dataset's 5.
-        rows, configs = sim_app._tuning_option_rows(record)
+        rows, configs = ml_app._tuning_option_rows(record)
         assert [r["option"] for r in rows] == ["Best profit"]
         assert configs == [{"buy_k": 0.5}]
-        rows, configs = sim_app._tuning_option_rows(record, chosen)
+        rows, configs = ml_app._tuning_option_rows(record, chosen)
         assert [r["option"] for r in rows] == ["Best profit", "Selected"]
         assert configs == [{"buy_k": 0.5}, chosen]
         selected = rows[1]
@@ -1719,27 +1719,27 @@ class TestClickedSquare:
         assert selected["return_pct"] == pytest.approx(0.2)
         assert selected["datasets_up"] == "1 of 2"
 
-        monkeypatch.setattr(sim_app, "_tuning_session_bars", lambda sym, feed, days: {})
-        fig = sim_app._tuning_daily_chart(record, chosen=chosen)
+        monkeypatch.setattr(ml_app, "_tuning_session_bars", lambda sym, feed, days: {})
+        fig = ml_app._tuning_daily_chart(record, chosen=chosen)
         assert {t.name: list(t.y) for t in fig.data if t.type == "bar"} == {
             "Selected on w1": [900.0], "Selected on w2": [-700.0],
         }
         assert fig.layout.title.text.startswith("Selected")
-        assert not [t for t in sim_app._tuning_daily_chart(record).data if t.type == "bar"]
+        assert not [t for t in ml_app._tuning_daily_chart(record).data if t.type == "bar"]
 
 
 class TestHeatmapLabels:
     """A square is its profit a session, the sessions' std under it
-    (simlab/app.py)."""
+    (ml_lab/app.py)."""
 
     def test_a_square_shows_its_profit_a_session_and_its_std(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         cells = [
             with_daily(scored({"buy_k": 0.3, "sell_k": 0.1}, 300.0), 100.0, -50.0, 250.0),
             scored({"buy_k": 0.5, "sell_k": 0.1}, -40.0),  # kept no sessions
         ]
-        fig = sim_app._tuning_view_heatmap(cells, AXES2, {}, "t", None)
+        fig = ml_app._tuning_view_heatmap(cells, AXES2, {}, "t", None)
         [heatmap] = [t for t in fig.data if t.type == "heatmap"]
         assert heatmap.z[0][0] == pytest.approx(100.0) and heatmap.z[1][0] == pytest.approx(-8.0)
         assert heatmap.text[0][0] == "+100<br>±150" and heatmap.text[1][0] == "-8"
@@ -1748,20 +1748,20 @@ class TestHeatmapLabels:
         assert heatmap.colorbar.title.text == "Profit a session"
 
     def test_a_bar_carries_its_std_as_an_error_bar(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         axes = [{"name": "buy_k", "values": [0.3, 0.5]}]
         cells = [with_daily(scored({"buy_k": 0.3}, 300.0), 100.0, -50.0, 250.0),
                  {"overrides": {"buy_k": 0.5}, "invalid": "no"}]
-        fig = sim_app._tuning_view_heatmap(cells, axes, {}, "t", None)
+        fig = ml_app._tuning_view_heatmap(cells, axes, {}, "t", None)
         [bar] = [t for t in fig.data if t.type == "bar"]
         assert list(bar.y) == [pytest.approx(100.0), None]
         assert list(bar.error_y.array) == [pytest.approx(150.0), 0]
 
     def test_an_average_square_is_labelled_as_one(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        fig = sim_app._tuning_view_heatmap(
+        fig = ml_app._tuning_view_heatmap(
             cells3(TestThirdAxis.PROFITS), AXES3, {}, "t", tu.SLICE_MEAN
         )
         [heatmap] = [t for t in fig.data if t.type == "heatmap"]
@@ -1771,10 +1771,10 @@ class TestHeatmapLabels:
 
 
 class TestEveryCombination:
-    """The table of every combination under a job's heatmaps (simlab/app.py)."""
+    """The table of every combination under a job's heatmaps (ml_lab/app.py)."""
 
     def test_combinations_are_listed_by_total_profit_whatever_the_jobs_rule(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         cells = [
             scored({"buy_k": 0.3}, 900.0),
@@ -1782,16 +1782,16 @@ class TestEveryCombination:
             with_daily(scored({"buy_k": 0.7}, 300.0), 100.0, 120.0, 80.0),
         ]
         axes = [{"name": "buy_k", "values": [0.3, 0.5, 0.7]}]
-        buy = sim_app._tuning_param_label("buy_k")
+        buy = ml_app._tuning_param_label("buy_k")
         for rule in (tu.PICK_MAX, tu.PICK_SHARPE):
-            rows = sim_app._tuning_cell_rows(job_record({"w1": cells}, axes=axes, rule=rule))
+            rows = ml_app._tuning_cell_rows(job_record({"w1": cells}, axes=axes, rule=rule))
             assert [r[buy] for r in rows] == [0.3, 0.5, 0.7]
 
 
 def _set_base_app(record: dict, chosen) -> None:
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    sim_app._render_tuning_set_base(record, chosen)
+    ml_app._render_tuning_set_base(record, chosen)
 
 
 class TestSetBase:
@@ -1858,13 +1858,13 @@ class TestSetBase:
 def _fill_form_app(job_spec: dict) -> None:
     import streamlit as st
 
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
     st.button(
         "Fill new job form", key="fill",
-        on_click=sim_app._tuning_fill_form, args=("j", "AAPL · HighLow job", job_spec),
+        on_click=ml_app._tuning_fill_form, args=("j", "AAPL · HighLow job", job_spec),
     )
-    sim_app._render_tuning_form()
+    ml_app._render_tuning_form()
 
 
 class TestFillForm:
@@ -1881,7 +1881,7 @@ class TestFillForm:
         from streamlit.testing.v1 import AppTest
 
         from agent_stonks import apple_models
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         # No bundle is loaded to draw a form, and no store is read.
         monkeypatch.setattr(apple_models, "load", lambda *a, **k: {"model": "stub"})
@@ -1890,8 +1890,8 @@ class TestFillForm:
                             symbols=[TICKER], start=str(day), end=str(day))
             for name, day in (("w1", TUNE_DAY), ("w2", TEST_DAY))
         ]
-        monkeypatch.setattr(sim_app.sim_data, "list_datasets", lambda: stored)
-        monkeypatch.setattr(sim_app, "_runs", lambda: [])
+        monkeypatch.setattr(ml_app.sim_data, "list_datasets", lambda: stored)
+        monkeypatch.setattr(ml_app, "stored_runs", lambda: [])
         job_spec = {
             "base": rule_agent_record(self.CONFIG),
             "axes": [{"name": "buy_k", "values": [0.4, 0.5, 0.6]},
@@ -1966,28 +1966,28 @@ def rule_agent_record(config: AppleTraderConfig) -> dict:
 
 class TestFillRefusal:
     def test_a_job_on_a_retired_rule_cannot_fill_the_form(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         record = rule_agent_record(AppleTraderConfig(ticker=TICKER, model_key="highlow"))
-        assert sim_app._tuning_fill_refusal({"base": record}) is None
-        assert "old records" in sim_app._tuning_fill_refusal(
+        assert ml_app._tuning_fill_refusal({"base": record}) is None
+        assert "old records" in ml_app._tuning_fill_refusal(
             {"base": {**record, "take_min_gain_fraction": 0.2}}
         )
 
     def test_a_range_outside_the_boxes_is_kept_inside_them(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        assert sim_app._tuning_filled_range("buy_k", [0.02, 0.5, 0.98]) == (
+        assert ml_app._tuning_filled_range("buy_k", [0.02, 0.5, 0.98]) == (
             0.05, 0.98, pytest.approx(0.48)
         )
-        assert sim_app._tuning_filled_range("buy_k", [0.4]) == (0.4, 0.4, 0.1)
-        assert sim_app._tuning_filled_range("buy_k", None) == (0.3, 0.9, 0.1)
+        assert ml_app._tuning_filled_range("buy_k", [0.4]) == (0.4, 0.4, 0.1)
+        assert ml_app._tuning_filled_range("buy_k", None) == (0.3, 0.9, 0.1)
 
 
 def _config_compare_app(record: dict, chosen) -> None:
-    from simlab import app as sim_app
+    from ml_lab import app as ml_app
 
-    sim_app._render_tuning_config_compare(record, chosen)
+    ml_app._render_tuning_config_compare(record, chosen)
 
 
 class TestConfigCompare:
@@ -2039,7 +2039,7 @@ class TestConfigCompare:
 class TestHeatmapMarks:
     """What a job's heatmaps outline and its options table lists: the current
     configuration, the best total profit, Sharpe ratio and win rate, and the
-    one selected (simlab/app.py)."""
+    one selected (ml_lab/app.py)."""
 
     def record(self, **spec_overrides) -> dict:
         """Four combinations on two datasets, the job's configuration the
@@ -2079,7 +2079,7 @@ class TestHeatmapMarks:
     def test_the_current_configuration_and_every_best_are_marked_and_no_pick(self):
         """Whatever rule the job was submitted with, nothing is labelled the
         pick: the bests are options side by side."""
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         record = self.record()
         expected = {
@@ -2088,22 +2088,22 @@ class TestHeatmapMarks:
             "Best Sharpe": {"buy_k": 0.5},
             "Best win rate": {"buy_k": self.home},
         }
-        assert sim_app._tuning_result_marks(record, None) == expected
+        assert ml_app._tuning_result_marks(record, None) == expected
         for rule in (tu.PICK_SHARPE, tu.PICK_PLATEAU):
-            marks = sim_app._tuning_result_marks(self.record(rule=rule), {"buy_k": 0.9})
+            marks = ml_app._tuning_result_marks(self.record(rule=rule), {"buy_k": 0.9})
             assert marks == {**expected, "Selected": {"buy_k": 0.9}}
 
     def test_an_option_is_one_configuration_with_every_role_it_plays(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         record = self.record()
-        options = sim_app._tuning_options(record, {"buy_k": self.home})
+        options = ml_app._tuning_options(record, {"buy_k": self.home})
         assert options == [
             (["Current configuration", "Best win rate", "Selected"], {"buy_k": self.home}),
             (["Best profit"], {"buy_k": 0.3}),
             (["Best Sharpe"], {"buy_k": 0.5}),
         ]
-        rows, configs = sim_app._tuning_option_rows(record, {"buy_k": self.home})
+        rows, configs = ml_app._tuning_option_rows(record, {"buy_k": self.home})
         assert [r["option"] for r in rows] == [
             "Current configuration · Best win rate · Selected", "Best profit", "Best Sharpe",
         ]
@@ -2119,46 +2119,46 @@ class TestHeatmapMarks:
         from dataclasses import replace
 
         from agent_stonks import base_configs
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         record = self.record()
         spec = record["spec"]
         base_configs.set_base(asdict(tu.make_config(spec["base"], {"buy_k": 0.5})))
-        assert sim_app._tuning_current_marks(spec, self.axes) == {
+        assert ml_app._tuning_current_marks(spec, self.axes) == {
             "Current configuration": {"buy_k": 0.5},
         }
         moved = tu.make_config(spec["base"], {})
         base_configs.set_base(asdict(replace(moved, take_in_loss=not moved.take_in_loss)))
-        assert sim_app._tuning_current_marks(spec, self.axes) == {
+        assert ml_app._tuning_current_marks(spec, self.axes) == {
             "Current configuration*": {"buy_k": self.home},
         }
-        place = sim_app._tuning_current_place(spec, self.axes)
+        place = ml_app._tuning_current_place(spec, self.axes)
         assert place["differ"] and "differs from this job in" in (
-            sim_app._tuning_current_note(place)
+            ml_app._tuning_current_note(place)
         )
         assert moved.model_key == "highlow"  # GoodMoments settings mean nothing to it
         base_configs.set_base(asdict(replace(moved, gm_stop_raise=moved.gm_stop_raise + 0.05)))
-        assert sim_app._tuning_current_marks(spec, self.axes) == {
+        assert ml_app._tuning_current_marks(spec, self.axes) == {
             "Current configuration": {"buy_k": self.home},
         }
         base_configs.set_base(asdict(replace(moved, buy_k=0.4)))
-        assert sim_app._tuning_current_marks(spec, self.axes) == {}
-        assert "is not on this grid" in sim_app._tuning_current_note(
-            sim_app._tuning_current_place(spec, self.axes)
+        assert ml_app._tuning_current_marks(spec, self.axes) == {}
+        assert "is not on this grid" in ml_app._tuning_current_note(
+            ml_app._tuning_current_place(spec, self.axes)
         )
 
     def test_a_mark_frames_its_square_and_marks_sharing_one_nest_inward(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         record = self.record()
-        marks = sim_app._tuning_result_marks(record, {"buy_k": 0.5})
+        marks = ml_app._tuning_result_marks(record, {"buy_k": 0.5})
         axes = [*self.axes, {"name": "sell_k", "values": [0.3]}]
         on_2d = {label: {**o, "sell_k": 0.3} for label, o in marks.items()}
         cells = [
             {**cell, "overrides": {**cell["overrides"], "sell_k": 0.3}}
             for cell in tu.summed_cells(record)
         ]
-        fig = sim_app._tuning_view_heatmap(cells, axes, on_2d, "t", None)
+        fig = ml_app._tuning_view_heatmap(cells, axes, on_2d, "t", None)
         legend = {
             t.name: (t.line.color, t.line.dash)
             for t in fig.data if t.type == "scatter" and t.mode == "lines"
@@ -2178,7 +2178,7 @@ class TestHeatmapMarks:
         assert [c for _, _, c in frames] == [c for c, _ in legend.values()]
         # Under every frame, first, a dark one a little wider: a pale frame
         # still shows on a pale square.
-        assert {s.line.color for s in under} == {sim_app._TUNING_FRAME_UNDERLAY}
+        assert {s.line.color for s in under} == {ml_app._TUNING_FRAME_UNDERLAY}
         assert [(s.x0, s.y0, s.x1, s.y1) for s in under] == [(s.x0, s.y0, s.x1, s.y1) for s in over]
         assert all(u.line.width > o.line.width for u, o in zip(under, over))
 
@@ -2198,7 +2198,7 @@ class TestPredictedRange:
         return tu.refresh_pick(record)
 
     def test_each_session_is_forecast_once_and_a_missing_one_is_a_note(self, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         asked = []
 
@@ -2210,11 +2210,11 @@ class TestPredictedRange:
             return {"high": 210.0, "low": 200.0, "made_at": "09:34", "problem": "",
                     "overlay": "highlow_range"}
 
-        monkeypatch.setattr(sim_app, "_tuning_forecast", forecast)
-        monkeypatch.setattr(sim_app.sim_drift, "signature", lambda *a: ())
+        monkeypatch.setattr(ml_app, "_tuning_forecast", forecast)
+        monkeypatch.setattr(ml_app.sim_drift, "signature", lambda *a: ())
         record = self.record()
         record["spec"]["base"]["model_key"] = "highlow"
-        found = sim_app._tuning_forecasts(record, {"buy_k": 0.3})
+        found = ml_app._tuning_forecasts(record, {"buy_k": 0.3})
         assert sorted(asked) == [
             ("AAPL", "highlow", "2026-06-15"), ("AAPL", "highlow", "2026-06-22"),
         ]
@@ -2225,10 +2225,10 @@ class TestPredictedRange:
         ]
 
     def test_the_box_runs_from_the_predicted_low_to_the_high(self, monkeypatch):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         monkeypatch.setattr(
-            sim_app, "_tuning_session_bars",
+            ml_app, "_tuning_session_bars",
             lambda sym, feed, days: {d: {"o": 204.0, "h": 211.0, "l": 201.0, "c": 206.0}
                                      for d in days},
         )
@@ -2236,7 +2236,7 @@ class TestPredictedRange:
             "days": {"2026-06-15": {"high": 210.0, "low": 200.0, "made_at": "09:34"}},
             "overlay": "highlow_range", "notes": [],
         }
-        fig = sim_app._tuning_daily_chart(
+        fig = ml_app._tuning_daily_chart(
             self.record(), chosen={"buy_k": 0.5}, forecasts=forecasts
         )
         [box] = [t for t in fig.data if t.name == "Predicted day range (HighLow)"]
@@ -2250,7 +2250,7 @@ class TestPredictedRange:
 
 class TestProfitSpread:
     """The histogram of the selected configuration's session profits, under
-    its session-by-session chart (simlab/app.py)."""
+    its session-by-session chart (ml_lab/app.py)."""
 
     def record(self):
         def cell(buy: float, daily: dict, bought: set) -> dict:
@@ -2276,9 +2276,9 @@ class TestProfitSpread:
         assert tu.traded_sessions({"overrides": {}, "invalid": "no"}) == set()
 
     def test_every_session_of_every_dataset_is_binned_with_no_trades_apart(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        fig = sim_app._tuning_profit_histogram(self.record(), {"buy_k": 0.3})
+        fig = ml_app._tuning_profit_histogram(self.record(), {"buy_k": 0.3})
         bars = {t.name: t for t in fig.data if t.type == "bar"}
         assert set(bars) == {"Losing sessions", "Winning sessions", "No trade"}
         # $155 over 3 sessions bought on: $20 bins, $0 on an edge -- the loss
@@ -2296,18 +2296,18 @@ class TestProfitSpread:
         assert lines == {"Mean": pytest.approx(29.0), "Median": 0.0}
 
     def test_bin_widths_are_round_numbers(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        assert sim_app._tuning_bin_width(155.0, 3) == 20.0     # 8 bins at least
-        assert sim_app._tuning_bin_width(2000.0, 25) == 200.0  # 10 bins
-        assert sim_app._tuning_bin_width(1000.0, 100) == 50.0  # 20 bins
-        assert sim_app._tuning_bin_width(30.0, 9) == 5.0       # 3.75 is nearer 5 than 2.5
-        assert sim_app._tuning_bin_width(0.0, 1) == 0.01
+        assert ml_app._tuning_bin_width(155.0, 3) == 20.0     # 8 bins at least
+        assert ml_app._tuning_bin_width(2000.0, 25) == 200.0  # 10 bins
+        assert ml_app._tuning_bin_width(1000.0, 100) == 50.0  # 20 bins
+        assert ml_app._tuning_bin_width(30.0, 9) == 5.0       # 3.75 is nearer 5 than 2.5
+        assert ml_app._tuning_bin_width(0.0, 1) == 0.01
 
     def test_nothing_scored_draws_nothing(self):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
-        assert sim_app._tuning_profit_histogram(self.record(), {"buy_k": 0.9}) is None
+        assert ml_app._tuning_profit_histogram(self.record(), {"buy_k": 0.9}) is None
 
 
 # --- scoring ----------------------------------------------------------------
@@ -2658,7 +2658,7 @@ def tuning_dir(tmp_path, monkeypatch):
 
 
 class TestKeptRecords:
-    """SimLab's page keeps each parsed job, and what is worked out of it,
+    """ML Lab's page keeps each parsed job, and what is worked out of it,
     until the job's file changes (`keep_parsed_records`); nothing else does."""
 
     @pytest.fixture(autouse=True)
@@ -3218,7 +3218,7 @@ class TestSweep:
         stored_job("a", ["w1"])
         tu.start_sweep(tu.sweep_plan(tu.list_jobs(), [dataset("w2")]), launch=False)
         monkeypatch.setattr(tu, "_run_spawned", finish)
-        tu.main(["simlab.tuning", "--sweep"])
+        tu.main(["ml_lab.tuning", "--sweep"])
         assert tu.get_sweep()["status"] == tu.FINISHED
 
         stored_job("b", ["w1"])
@@ -3229,7 +3229,7 @@ class TestSweep:
 
         monkeypatch.setattr(tu, "_run_spawned", crash)
         with pytest.raises(RuntimeError):
-            tu.main(["simlab.tuning", "--sweep"])
+            tu.main(["ml_lab.tuning", "--sweep"])
         assert (tu.get_sweep()["status"], tu.get_sweep()["error"]) == (tu.FAILED, "boom")
 
     def test_the_queue_is_never_listed_as_a_job(self, tuning_dir):
@@ -3465,21 +3465,21 @@ class TestMergedJobs:
         assert tu.dataset_names(tu.get_job("a")["spec"]) == ["w1", "w2"]
 
     def test_the_form_fills_a_merged_job_over_its_newest_ranges(self, tuning_dir):
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         ranged_job("a", AXES_A)
         ranged_job("b", AXES_B, created=LATER)
         tu.merge_jobs()
-        filled = sim_app._tuning_fill_spec(tu.get_job("a")["spec"])
+        filled = ml_app._tuning_fill_spec(tu.get_job("a")["spec"])
         assert filled["axes"] == AXES_B and "grids" not in filled
-        assert sim_app._tuning_fill_spec(spec()) == spec()
+        assert ml_app._tuning_fill_spec(spec()) == spec()
 
 
 def _sweep_app() -> None:
-    from simlab import app as sim_app
-    from simlab import tuning as tuning
+    from ml_lab import app as ml_app
+    from ml_lab import tuning as tuning
 
-    sim_app._render_tuning_sweep(tuning.list_jobs())
+    ml_app._render_tuning_sweep(tuning.list_jobs())
 
 
 class TestSweepSection:
@@ -3487,15 +3487,15 @@ class TestSweepSection:
     def app(self, tuning_dir, monkeypatch):
         from streamlit.testing.v1 import AppTest
 
-        from simlab import app as sim_app
+        from ml_lab import app as ml_app
 
         stored = [
             SimpleNamespace(name=name, days=[str(day)], feed=sim_data.DEFAULT_FEED,
                             symbols=[TICKER], start=str(day), end=str(day))
             for name, day in (("w1", TUNE_DAY), ("w2", TEST_DAY), ("w3", TEST_DAY))
         ]
-        monkeypatch.setattr(sim_app.sim_data, "list_datasets", lambda: stored)
-        monkeypatch.setattr(sim_app, "_runs", lambda: [])
+        monkeypatch.setattr(ml_app.sim_data, "list_datasets", lambda: stored)
+        monkeypatch.setattr(ml_app, "stored_runs", lambda: [])
         stored_job("a", ["w1"])
         stored_job("b", ["w1", "w3"])
         started = []

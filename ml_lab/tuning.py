@@ -3,7 +3,7 @@
 TimeToChange3's notebook 05 swept the buy and sell distances over its sessions
 and read a profit heatmap; `scripts/sweep_levels.py` turned that into the
 per-ticker defaults this app shipped first. This module is the same exercise
-inside SimLab, with two differences that are the point of doing it here:
+on SimLab's replay engine, with two differences that are the point of doing it here:
 
 * **every cell is a real replay.** Each combination runs through
   `SimulationEngine` with the real `DayRangeTrader` -- market fills near the
@@ -36,7 +36,7 @@ What a job is
 One JSON record under `data/simlab/tuning/`, plus a sidecar log. Cells are kept
 per dataset, keyed by the dataset's name (`record["cells"][name]`, likewise
 `record["baseline"][name]`). The work runs in a detached worker
-(`python -m simlab.tuning <job_id>`) for the same reason experiments do: the
+(`python -m ml_lab.tuning <job_id>`) for the same reason experiments do: the
 simulation clock and `simulation_context` are process globals, so one process
 can host one replay at a time. Cells fan out over a spawn-context process pool
 inside that worker, and the record is rewritten after every finished cell,
@@ -657,7 +657,7 @@ def make_config(base: dict, overrides: dict) -> AppleTraderConfig:
     was never tuned under, and the heatmap already on screen belongs to a
     different configuration from the one its caption names.
     """
-    from .rule_agents import rule_agent
+    from simlab.rule_agents import rule_agent
 
     return rule_agent(APPLE_TRADER_KEY).from_record({**base, **overrides})
 
@@ -744,8 +744,8 @@ def evaluate(dataset: dict, base: dict, overrides: dict, starting_cash: float) -
     costs milliseconds, where holding one per process would make the result
     depend on which worker happened to run the cell.
     """
-    from .engine import SimulationConfig, SimulationEngine
-    from .market import SimMarket
+    from simlab.engine import SimulationConfig, SimulationEngine
+    from simlab.market import SimMarket
 
     try:
         config = make_config(base, overrides)
@@ -992,8 +992,8 @@ def _replay_inputs(config: AppleTraderConfig, days, feed) -> "list[Path]":
     One with the negative-gamma rule (`no_buy_down_negative_gamma`) reads the
     net gamma the live app kept for each session (`gamma_history`).
     """
-    from . import data as sim_data
-    from .session_context import EARNINGS_DIR
+    from simlab import data as sim_data
+    from simlab.session_context import EARNINGS_DIR
     from agent_stonks import apple_models, event_days, gamma_history
 
     symbol = config.ticker.upper()
@@ -1189,7 +1189,7 @@ def prior_cells(
     if not spec.get("reuse_runs", True) or not datasets:
         return found
     if runs is None:
-        from .results import list_runs
+        from simlab.results import list_runs
 
         runs = list_runs()
     index = index_runs(runs)
@@ -1414,7 +1414,7 @@ def derived_jobs(runs: "list[dict] | None" = None) -> "list[dict]":
     offered as each of its rows and each of its columns.
     """
     if runs is None:
-        from .results import list_runs
+        from simlab.results import list_runs
 
         runs = list_runs()
     usable = []
@@ -2253,8 +2253,8 @@ def get_job(job_id: str) -> "dict | None":
 
 
 # --- parsed records kept between listings ----------------------------------
-# SimLab lists the store on every rerun -- several times on the Tuning tab,
-# again on ML summary -- and parsing it (~300 MB of JSON, 2026-12) costs over a
+# ML Lab lists the store on every rerun -- several times on the Tuning tab,
+# again on Insights -- and parsing it (~300 MB of JSON, 2026-12) costs over a
 # second a time. With `keep_parsed_records()`, which only the app calls, each
 # record is parsed once per version of its file. A write is temp file +
 # rename (`_replace`), so a new (inode, mtime, size) is a new version. Workers
@@ -2262,7 +2262,7 @@ def get_job(job_id: str) -> "dict | None":
 # whole parsed store (~650 MB) all that time.
 #
 # What is worked out of a kept record is kept beside it (`kept_memo`): its
-# summed grid, its bests, its cells by combination, ML summary's matches of
+# summed grid, its bests, its cells by combination, Insights' matches of
 # each stored base, and its views without some days (`without_days`, the
 # Tuning tab's special- and breach-day switches), which get the same
 # treatment. A memo holds (depends, value); a view is held under its own key. All of it goes when the file changes; views
@@ -2571,7 +2571,7 @@ def _spawn(record: dict) -> subprocess.Popen:
     TUNING_DIR.mkdir(parents=True, exist_ok=True)
     log = open(log_path(record["job_id"]), "ab")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "simlab.tuning", record["job_id"]],
+        [sys.executable, "-m", "ml_lab.tuning", record["job_id"]],
         cwd=_PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT,
         start_new_session=True,
     )
@@ -2983,7 +2983,7 @@ def last_log_line(job_id: str) -> str:
 # pools at once would be some hundred processes each importing torch.
 #
 # The queue is one record (`_sweep_path`), run by a detached process
-# (`python -m simlab.tuning --sweep`) that starts each job's ordinary worker
+# (`python -m ml_lab.tuning --sweep`) that starts each job's ordinary worker
 # and waits for it. Each job keeps its own process group, so stopping a job
 # from its card stops that job and the sweep moves on; stopping the sweep stops
 # the job it is on and starts no more. A job the sweep never reached is left as
@@ -3112,7 +3112,7 @@ def start_sweep(plan: "list[dict]", launch: bool = True) -> dict:
         return queue
     log = open(sweep_log_path(), "ab")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "simlab.tuning", "--sweep"],
+        [sys.executable, "-m", "ml_lab.tuning", "--sweep"],
         cwd=_PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT,
         start_new_session=True,
     )
@@ -3301,7 +3301,7 @@ def run_job(job_id: str, progress: "Callable[[str], None]" = print) -> dict:
             tasks.append((name, BASELINE, {}))
     # A session stored before it was over ends every replay of it early; fetch
     # it whole first if it can be had now (once here, not in every worker).
-    from . import data as sim_data
+    from simlab import data as sim_data
 
     try:
         ticker = make_config(spec["base"], {}).ticker
@@ -3335,7 +3335,7 @@ def run_job(job_id: str, progress: "Callable[[str], None]" = print) -> dict:
 
 def main(argv: "list[str]") -> None:
     if len(argv) != 2:
-        raise SystemExit("usage: python -m simlab.tuning <job_id> | --sweep")
+        raise SystemExit("usage: python -m ml_lab.tuning <job_id> | --sweep")
     if argv[1] == "--sweep":
         try:
             run_sweep(progress=lambda m: print(m, flush=True))

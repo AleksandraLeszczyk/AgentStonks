@@ -394,7 +394,7 @@ class TestKeptApart:
             orchestra.OrchestraConfig([ff_config()])
 
     def test_tuning_offers_its_axes_only_on_it(self):
-        from simlab import tuning
+        from ml_lab import tuning
 
         assert set(tuning.axes_for("fastfurious", tuning.SWEEPABLE)) == set(tuning.MOMENTUM_AXES)
         assert not [a for a in tuning.axes_for("dayrange", tuning.SWEEPABLE) if a.startswith("ff_")]

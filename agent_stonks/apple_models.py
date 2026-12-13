@@ -566,7 +566,7 @@ MODELS: "dict[str, AppleModel]" = {
             "the two side by side measures what the model adds. Only the forecast changes: it "
             "trades the day-range strategy as HighLow is set up on the instrument (HighLow2 on "
             "GOOG) -- its base configuration, the levels, exits, breach rule and days off -- "
-            "until a SimLab Tuning pick is set for MedianMove itself."
+            "until an ML Lab Tuning pick is set for MedianMove itself."
         ),
         requires=(
             "nothing fitted -- HighLow's module (PyTorch, LightGBM, joblib), whose SIP history "
@@ -812,7 +812,7 @@ def bundle_files(key: "str | None", ticker: "str | None" = None) -> "list[Path]"
     """Every saved file the named model's forecast reads for one symbol -- its
     bundle with the sidecars sharing its stem, for HighLow Chain all three
     models' and for a hybrid its levels model's too -- for a caller that
-    fingerprints them (SimLab's tuning)."""
+    fingerprints them (ML Lab's tuning)."""
     symbol = (ticker or DEFAULT_TICKER).upper()
     model = get(key)
     stems = [model.path(symbol)]

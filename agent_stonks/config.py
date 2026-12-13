@@ -310,7 +310,7 @@ APPLE_TRADER_SELL_K = 0.10
 # with U frozen at the first fill, like the stop. 0 is the sell under H, which
 # is every pair's default and what every record made before it replays as.
 APPLE_TRADER_SELL_GAIN_K = 0.0
-# (buy_k, sell_k) per (model, instrument): the pick of SimLab's Tuning tab, one
+# (buy_k, sell_k) per (model, instrument): the pick of ML Lab's Tuning tab, one
 # job per pair, each a buy × sell grid (buy 0.45..0.95, sell 0.05..0.45, step
 # 0.10) replayed through the real engine -- market fills, the managed exit --
 # on three weeks of yfinance tape (tech_week_2026-09-07, -09-14, -09-19;
@@ -675,7 +675,7 @@ APPLE_TRADER_BREACH_UPDATE = BREACH_SHIFT
 # A policy per instrument, over APPLE_TRADER_BREACH_UPDATE. From 2026-10-25 to
 # 10-26 the heavily traded names (AAPL, AMD, INTC, MU, NVDA) took the Brownian
 # extension and AMGN and TMO "shift"; empty since every instrument takes the
-# default. A pair's base configuration, once SimLab has set one, carries its
+# default. A pair's base configuration, once ML Lab has set one, carries its
 # own and is read before this (`apple_trader.breach_for`).
 APPLE_TRADER_BREACH_UPDATE_BY_TICKER: "dict[str, str]" = {}
 
@@ -1050,7 +1050,7 @@ APPLE_TRADER_GM_STOP_K = 0.75
 APPLE_TRADER_GM_STOP_K_BY_TICKER = {"AMD": 0.5, "NVDA": 0.2, "MU": 0.3}
 # The rest of those picks where they are not AAPL's (`apple_trader.gm_rules_for`),
 # what a new GoodMoments run on the symbol starts from; a pair's base
-# configuration, when SimLab set one, carries its own.
+# configuration, when ML Lab set one, carries its own.
 APPLE_TRADER_GM_RULES_BY_TICKER = {
     "NVDA": {"gm_enter": 0.10},
     "MU": {"gm_enter": 0.08, "gm_exit": -0.02},

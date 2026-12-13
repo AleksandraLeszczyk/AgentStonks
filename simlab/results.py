@@ -295,8 +295,8 @@ def agent_key(record: dict) -> str:
 
 def return_per_session(record: dict) -> Optional[float]:
     """A stored run's return as a % of starting cash per session -- every
-    session in its dataset counted, traded or not, the same rate the Tuning
-    tab and the ML summary divide by. None when the record cannot say."""
+    session in its dataset counted, traded or not, the same rate ML Lab's
+    Tuning and Insights divide by. None when the record cannot say."""
     return_pct = (record.get("summary") or {}).get("return_pct")
     days = (record.get("config_summary") or {}).get("days") or []
     if return_pct is None or not days:

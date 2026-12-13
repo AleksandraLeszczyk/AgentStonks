@@ -1,8 +1,11 @@
 """Tests for the SimLab simulation suite (clock, store, market, engine, scores)."""
 import json
 import os
+import subprocess
+import sys
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -23,7 +26,7 @@ from simlab import app as sim_app
 from simlab import data as sim_data
 from simlab import prompts as sim_prompts
 from simlab import results as sim_results
-from simlab import tuning as sim_tuning
+from ml_lab import tuning as sim_tuning
 from simlab.engine import SimulationConfig, SimulationEngine
 from simlab.judge import _entry_context, _first_exit_after, _non_trading_context
 from simlab.market import SimMarket, parse_ts
@@ -417,7 +420,41 @@ class TestLiveFeed:
         assert sim_data.daily_path("AAPL", "yfinance") in paths
 
 
+# One app adding and removing datasets while the other does the same.
+_ADD_DATASETS = """
+import sys
+from pathlib import Path
+
+from simlab import data as sim_data
+
+sim_data.MANIFEST_PATH = Path(sys.argv[1])
+for i in range(40):
+    with sim_data._manifest_locked():
+        sim_data._save_manifest([*sim_data.list_datasets(), sim_data.Dataset(
+            name=f"{sys.argv[2]}-{i}", symbols=["TEST"], start="2026-06-15",
+            end="2026-06-15", created_at="", days=[], feed="sip")])
+    sim_data.list_datasets()
+"""
+
+
 class TestDatasetStore:
+    def test_two_apps_share_one_list_of_datasets(self, store):
+        """SimLab and ML Lab write the same manifest from two processes: neither
+        may drop what the other just added, or read the file half written."""
+        root = Path(__file__).resolve().parents[1]
+        apps = [
+            subprocess.Popen(
+                [sys.executable, "-c", _ADD_DATASETS, str(sim_data.MANIFEST_PATH), name],
+                cwd=root, stderr=subprocess.PIPE, text=True,
+            )
+            for name in ("simlab", "ml_lab")
+        ]
+        for app in apps:
+            assert app.communicate(timeout=60)[1] == "" and app.returncode == 0
+        assert {d.name for d in sim_data.list_datasets()} == {
+            f"{name}-{i}" for name in ("simlab", "ml_lab") for i in range(40)
+        }
+
     def test_create_dataset_downloads_only_missing_days(self, store, monkeypatch):
         calls = []
 
@@ -3012,7 +3049,7 @@ class TestPriceChartSessions:
         assert hi == pd.Timestamp("2024-01-16 15:59", tz="America/New_York")
 
     def test_the_breaks_survive_the_shared_chart_layout(self):
-        """`_chart_layout` sets `xaxis=dict(gridcolor=...)` afterwards, which
+        """`chart_layout` sets `xaxis=dict(gridcolor=...)` afterwards, which
         merges rather than replaces -- pinned because a replace would silently
         put the empty nights back."""
         from simlab.app import _price_chart
@@ -3370,7 +3407,7 @@ class TestBreachShiftRecords:
         assert ",breach=shift" in agent.signature(agent.from_record(record))
 
     def test_the_earlier_rule_is_a_valid_sweep_value_but_not_offered(self):
-        from simlab import tuning as tu
+        from ml_lab import tuning as tu
 
         choice = tu.CHOICES["breach_update"]
         assert "extreme" in choice.options

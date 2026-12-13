@@ -1,10 +1,10 @@
 """Orchestra's default pairs: the (ticker, model) pairs its form opens on, set
-from SimLab's ML summary.
+from ML Lab's Insights.
 
-SimLab's ML summary lists every pair its filters leave (each instrument's best
+ML Lab's Insights lists every pair its filters leave (each instrument's best
 model, say); its "Set Orchestra" button makes the pairs ticked there what
-Orchestra's pair picker opens on, in the live app and in SimLab alike. With nothing stored, Orchestra opens on every
-pair SimLab's tuning has picked levels for (`orchestra.default_pairs`). Kept in
+Orchestra's pair picker opens on, in the live app and in SimLab alike. With
+nothing stored, Orchestra opens on every pair ML Lab's tuning has picked levels for (`orchestra.default_pairs`). Kept in
 ``data/orchestra_pairs.json``::
 
     {"version": 1, "pairs": ["AMD:highlow", "AAPL:goodmoments"],

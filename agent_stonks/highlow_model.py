@@ -1958,7 +1958,7 @@ def forecast_session(
 ) -> dict:
     """`forecast_from` with the history fetched (and cached) for `ticker`.
 
-    Memoised on the inputs: a SimLab tuning grid replays the same session under
+    Memoised on the inputs: an ML Lab tuning grid replays the same session under
     dozens of configurations, and the forecast depends on none of them.
 
     A bundle that reads the open from IEX (`opening_feed`) is handed today's

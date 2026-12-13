@@ -891,7 +891,7 @@ def session_forecast(
 
     The same forecast `trader_levels` draws under, off the same inputs as
     `compute` (whose arguments these are), for a chart that wants the two
-    numbers themselves -- SimLab's Tuning tab draws one per session over daily
+    numbers themselves -- ML Lab's Tuning tab draws one per session over daily
     candles. Returns `{"forecast", "made_at", "problem", "overlay"}`: the first
     three as `_highlow_forecast` returns them, `overlay` the key of the range
     overlay that draws this model's forecast, for its label and colour. A

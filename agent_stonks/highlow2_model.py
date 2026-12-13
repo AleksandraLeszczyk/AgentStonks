@@ -1367,7 +1367,7 @@ def forecast_session(
     from Alpaca's SIP and IEX tapes here (or the cache of them), so a replay of
     any dataset forecasts from what a live run would have seen at 9:35.
 
-    Memoised per (bundle, ticker, session): a SimLab tuning grid replays the
+    Memoised per (bundle, ticker, session): an ML Lab tuning grid replays the
     same session under dozens of configurations, and the forecast depends on
     none of them.
     """

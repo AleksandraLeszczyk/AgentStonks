@@ -1,7 +1,7 @@
-"""The Streamlit form Apple Trader is configured in, for both apps.
+"""The Streamlit form Apple Trader is configured in, for every app.
 
-One module rather than one per app: the live dashboard and SimLab both offer
-this agent, and two copies of a form drift the first time a range is widened or
+One module rather than one per app: the live dashboard, SimLab and ML Lab all
+offer this agent, and two copies of a form drift the first time a range is widened or
 a knob is added.
 They had already been forked once -- `ui.py` and `simlab/app.py` each carried
 their own copy of these functions -- and the copies still agreed on every
@@ -12,10 +12,10 @@ Structure here, wording from the caller
 ---------------------------------------
 What is shared is the *shape* of the form: which knobs exist, what they are
 allowed to be, how the widget keys are built, and the config that comes out.
-Drift there is a bug -- a range SimLab will sweep and the live app will refuse.
+Drift there is a bug -- a range ML Lab will sweep and the live app will refuse.
 
 What is not shared is the prose, because the two audiences differ and the
-difference is deliberate. SimLab's help text says which knob is worth sweeping
+difference is deliberate. the labs' help text says which knob is worth sweeping
 and how a setting lands in Results; the dashboard's says what the setting will
 do to a run that is about to start with real money's worth of paper behind it.
 Flattening those into one voice would lose something both apps were written to
@@ -94,7 +94,7 @@ class FormCopy:
     #: configuration's digest (`base_configs.key_suffix`), set by `params`.
     suffix: str = ""
     #: False drops the days-off knob and sits no session out (`skip_param`):
-    #: SimLab's Tuning replays every session and leaves special days out on
+    #: ML Lab's Tuning replays every session and leaves special days out on
     #: the job's results instead.
     days_off: bool = True
 
@@ -121,11 +121,11 @@ def params(
     pair would quietly move its orders.
 
     Everything past the model opens on the pair's base configuration when
-    SimLab has set one (`default_config`), and keeps what the form has no knob
+    ML Lab has set one (`default_config`), and keeps what the form has no knob
     for -- a level source, the fill rule -- from it too. Every key past the
     model carries the base's digest, so a new base re-seeds the whole form.
 
-    `template` is a whole configuration to open on instead -- SimLab's Tuning
+    `template` is a whole configuration to open on instead -- ML Lab's Tuning
     form filled from a past job: the instrument and the model open on its
     pair, and while that pair is picked, everything past the model opens on
     it in place of the base. Only widgets drawn fresh open on it, so the
@@ -1480,7 +1480,7 @@ def orchestra_params(
     split = mode == MODE_SPLIT
     # The chips carry the plain label: Streamlit keeps a chip's text from when
     # it was picked, so a "(not streamed)" there would outlive the fix. The
-    # rows below say it instead. A default set from SimLab's ML summary
+    # rows below say it instead. A default set from ML Lab's Insights
     # changes the key (`pairs_widget`) and so re-seeds the picker -- on the
     # running Orchestra's pairs while one runs, which then keeps its racers.
     offered = all_pairs()
@@ -1544,7 +1544,7 @@ def orchestra_params(
         start_buy, start_sell = default_buy, default_sell
         if key in seeded:
             start_buy, start_sell = float(seeded[key].buy_k), float(seeded[key].sell_k)
-        # The pair's own stop and period -- SimLab's tuning picks both per
+        # The pair's own stop and period -- ML Lab's tuning picks both per
         # pair -- or a running racer's, which the row reopens on like its
         # distances. The stop is a share of the gap between the levels, so
         # whatever the unit.
@@ -1681,12 +1681,12 @@ def profit_order_caption(pairs: "list[str]", profits: "dict[str, float]", rank, 
     unknown = [label(key) for key in ranked if key not in profits]
     if not known:
         return (
-            "No pair has a tuning profit a session in SimLab yet, so buys on the same bar "
+            "No pair has a tuning profit a session in ML Lab yet, so buys on the same bar "
             "go in the order the pairs were picked."
         )
     text = (
         "Buys on the same bar go to the most profitable pair first — its average profit "
-        "a session in SimLab's tuning: "
+        "a session in ML Lab's tuning: "
         + " · ".join(f"{label(key)} ${profits[key]:,.2f}" for key in known)
     )
     if unknown:

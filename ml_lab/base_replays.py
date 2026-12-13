@@ -1,6 +1,6 @@
 """Replays of the pairs' current configurations that no tuning job made.
 
-The ML summary reads each pair off replays of its current configuration (the
+Insights reads each pair off replays of its current configuration (the
 base "Set as current configuration" stores, `agent_stonks.base_configs`). A
 tuning job usually holds them, a square of its grid -- until a setting no job
 swept is changed in the stored bases: a rule switched on in all of them
@@ -186,7 +186,7 @@ def _spawn() -> int:
     log_path().parent.mkdir(parents=True, exist_ok=True)
     with open(log_path(), "ab") as log:
         return subprocess.Popen(
-            [sys.executable, "-m", "simlab.base_replays"],
+            [sys.executable, "-m", "ml_lab.base_replays"],
             cwd=tuning._PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT,
             start_new_session=True,
         ).pid
@@ -232,7 +232,7 @@ def run(
 
     A replay with a session it could not forecast is run again, alone, after
     Alpaca's minute is up, and kept as it is only once that has not helped."""
-    from . import data as sim_data
+    from simlab import data as sim_data
 
     tasks = [(p["config"], p["starting_cash"], d) for p in plan for d in p["datasets"]]
     record = {**(status() or {}), "status": tuning.RUNNING, "pid": os.getpid(), "done": 0,
@@ -279,9 +279,9 @@ def run(
 
 
 def main() -> None:
-    from . import data as sim_data
+    from simlab import data as sim_data
     from . import ml_summary
-    from . import runner  # noqa: F401 -- loads .env: the forecasts read Alpaca
+    from simlab import runner  # noqa: F401 -- loads .env: the forecasts read Alpaca
 
     try:
         bases = ml_summary.stored_bases()

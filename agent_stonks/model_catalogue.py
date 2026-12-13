@@ -651,7 +651,7 @@ def _highlow_spec(ticker: str) -> ModelSpec:
                 if meta.get("ttc3_published_test_mae_mean") is not None
                 else ""
             )
-            + ". The shipped trading distances are SimLab Tuning picks on a few weeks of "
+            + ". The shipped trading distances are ML Lab Tuning picks on a few weeks of "
             "tape (`config.APPLE_TRADER_TUNED_LEVELS`), scored in sample."
         ),
     )
@@ -1096,7 +1096,7 @@ def _highlow_chain_spec(ticker: str) -> ModelSpec:
             "the model-free median excursion by under 3%. The chain itself was never measured "
             "as one, its three parts were fitted and scored apart, and both window notebooks' "
             "own trading rules failed their holdouts. Its levels are the shared defaults until "
-            "a SimLab Tuning pick is made for it."
+            "an ML Lab Tuning pick is made for it."
         ),
     )
 
@@ -1168,7 +1168,7 @@ def _medianmove_spec(ticker: str) -> ModelSpec:
             "HighLow_4h's models beat it by under 3% on their holdouts; at 9:35 the HighLow_5m "
             "and HighLow2_5m notebooks scored a 14-day *mean* excursion instead, and it was "
             "never measured at 9:35 in this form. Its levels are the shared defaults until a "
-            "SimLab Tuning pick is made for it."
+            "ML Lab Tuning pick is made for it."
         ),
     )
 

@@ -444,7 +444,7 @@ class TestOneSymbolTwoModels:
 
 class TestTheOrderBuysGoIn:
     """The user's request of 2026-10-28: when several pairs buy, the one with
-    the highest average profit a session in SimLab's tuning goes first."""
+    the highest average profit a session in ML Lab's tuning goes first."""
 
     PROFITS = {"INTC:highlow": 566.99, "AAPL:highlow": 217.42, "BE:highlow": 9.0}
 
@@ -492,7 +492,7 @@ class TestTheOrderBuysGoIn:
         )
         assert text == (
             "Buys on the same bar go to the most profitable pair first — its average profit "
-            "a session in SimLab's tuning: INTC · HighLow $566.99 · AAPL · HighLow $217.42. "
+            "a session in ML Lab's tuning: INTC · HighLow $566.99 · AAPL · HighLow $217.42. "
             "Then, never tuned: MU · HighLow."
         )
         assert "in the order the pairs were picked" in profit_order_caption(
@@ -502,8 +502,8 @@ class TestTheOrderBuysGoIn:
     def test_tuning_profits_are_the_ml_summarys_per_session_over_all_tuning(
         self, monkeypatch, tmp_path
     ):
-        from simlab import ml_summary
-        from simlab import tuning as sim_tuning
+        from ml_lab import ml_summary
+        from ml_lab import tuning as sim_tuning
 
         calls = []
 
@@ -530,7 +530,7 @@ class TestTheOrderBuysGoIn:
         assert len(calls) == 2
 
     def test_a_store_that_cannot_be_read_is_no_order(self, monkeypatch):
-        from simlab import ml_summary
+        from ml_lab import ml_summary
 
         def broken(jobs):
             raise ValueError("bad record")
@@ -1773,7 +1773,7 @@ class TestSplitConfig:
         assert agent.from_record(legacy) == race
 
 
-# --- the default pairs, set from SimLab's ML summary ---------------------------
+# --- the default pairs, set from ML Lab's Insights ---------------------------
 
 
 def _orchestra_form_seeded() -> None:
@@ -1791,7 +1791,7 @@ def _orchestra_form_seeded() -> None:
 
 
 class TestDefaultPairsSet:
-    """"Set Orchestra" on SimLab's ML summary (`orchestra_defaults`): what
+    """"Set Orchestra" on ML Lab's Insights (`orchestra_defaults`): what
     Orchestra's pair picker opens on."""
 
     TUNED = {f"{ticker}:{model}" for model, ticker in at.APPLE_TRADER_TUNED_LEVELS}

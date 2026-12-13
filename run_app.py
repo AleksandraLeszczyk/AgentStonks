@@ -2,7 +2,7 @@
 
     python run_app.py                         # main.py on port 8501
     python run_app.py --server.port 8533      # streamlit options pass through
-    python run_app.py sim_main.py             # another script
+    python run_app.py sim_main.py             # another script (or ml_main.py)
 
 ``streamlit run main.py`` on its own has no one watching it: when the server
 dies or stops answering, the browser shows "Connection error" and nothing

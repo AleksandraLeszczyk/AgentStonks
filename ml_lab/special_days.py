@@ -41,8 +41,8 @@ from agent_stonks import candidates, event_days
 from agent_stonks import observability as obs
 from agent_stonks.market_hours import MARKET_TZ
 
-from . import data as sim_data
-from .session_context import CONTEXT_DIR, earnings_dates
+from simlab import data as sim_data
+from simlab.session_context import CONTEXT_DIR, earnings_dates
 
 RESULTS_DIR = CONTEXT_DIR / "earnings_results"
 RELEASES_DIR = CONTEXT_DIR / "releases"

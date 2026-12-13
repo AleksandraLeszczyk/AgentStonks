@@ -91,7 +91,7 @@ def _highlow():
 
 def rule_path() -> Path:
     """This file: there is no saved model, so the rule is what a stored replay
-    of it was made from (SimLab's tuning fingerprints it as it fingerprints a
+    of it was made from (ML Lab's tuning fingerprints it as it fingerprints a
     bundle)."""
     return Path(__file__).resolve()
 
@@ -305,7 +305,7 @@ def forecast_session(
 ) -> dict:
     """`forecast_from` with the history read (and cached) for `ticker`.
 
-    Memoised on the inputs, as HighLow's is: a SimLab tuning grid replays the
+    Memoised on the inputs, as HighLow's is: an ML Lab tuning grid replays the
     same session under dozens of configurations, and the forecast depends on
     none of them. An IEX-opening ticker (MU) is handed today's IEX window,
     fetched here.

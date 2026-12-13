@@ -392,8 +392,8 @@ def dayrange_levels(
 
     Per model and instrument, since the same distances are different prices
     under a different forecast. The pair's base configuration first -- a tuning
-    result made its default from SimLab (`base_configs`) -- unless `use_base`
-    is off; then SimLab's tuning pick for the pair as shipped
+    result made its default from ML Lab (`base_configs`) -- unless `use_base`
+    is off; then ML Lab's tuning pick for the pair as shipped
     (`config.APPLE_TRADER_TUNED_LEVELS`, with how far each deserves trust).
     A pair never tuned falls back to notebook 05's specified pair. A hybrid
     with no base of its own takes its levels model's buy distance
@@ -421,7 +421,7 @@ def stop_for(ticker: str, model_key: "str | None" = None, use_base: bool = True)
     the predicted gain.
 
     Per model and instrument, like the levels it is a share of: the pair's base
-    configuration (`base_configs`) unless `use_base` is off, then SimLab's
+    configuration (`base_configs`) unless `use_base` is off, then ML Lab's
     tuning pick for the pair as shipped (`config.APPLE_TRADER_TUNED_STOP`),
     else the one shared default.
     """
@@ -455,7 +455,7 @@ def gm_stop_for(ticker: str) -> float:
     """GoodMoments' stop, in ADRs under the fill, a run on this symbol starts
     from: its notebook 4's pick (`config.APPLE_TRADER_GM_STOP_K_BY_TICKER`,
     AMD's 0.5, NVDA's 0.2, MU's 0.3), else AAPL's 0.75. A pair's base
-    configuration, when SimLab set one, carries its own and is read before
+    configuration, when ML Lab set one, carries its own and is read before
     this (`default_config`)."""
     symbol = (ticker or DEFAULT_TICKER).strip().upper()
     return APPLE_TRADER_GM_STOP_K_BY_TICKER.get(symbol, APPLE_TRADER_GM_STOP_K)
@@ -498,7 +498,7 @@ def min_win_for(
 
 def confirmation_for(ticker: str, model_key: "str | None" = None) -> int:
     """The momentum confirmation period, in bars, a run of this pair starts
-    from: its base configuration's (`base_configs`) when it has one -- SimLab's
+    from: its base configuration's (`base_configs`) when it has one -- ML Lab's
     tuning picks it per pair, 0 on some -- else the shipped default."""
     symbol = (ticker or DEFAULT_TICKER).strip().upper()
     bars = _base_number(model_key, symbol, "momentum_confirmation_bars") if model_key else None
@@ -578,7 +578,7 @@ _HYBRID_LEVEL_FIELDS = (
 def _hybrid_default(symbol: str, model_key: str) -> "AppleTraderConfig":
     """A hybrid's starting point when it has no base of its own: its signal
     model's configuration as that pair would start (thresholds, exits, size,
-    days off -- its base, if SimLab set one) with its levels model's buy level
+    days off -- its base, if ML Lab set one) with its levels model's buy level
     in place, so "follow GoodMoments, and HighLow2 agrees" opens on the rules
     each half is run on today. The sell is 0, as `dayrange_levels` says."""
     signal = default_config(symbol, apple_models.signal_of(model_key))
