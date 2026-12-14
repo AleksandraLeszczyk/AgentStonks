@@ -30,6 +30,7 @@ from agent_stonks.agent import (
     _dispatch_tool,
     selectable_personalities,
 )
+from agent_stonks.agent_notes import agent_note, agent_note_style
 from agent_stonks.apple_trader import APPLE_TRADER_KEY, RULE_PROVIDER, AppleTraderConfig
 from agent_stonks.charts import (
     add_candle_patterns,
@@ -176,7 +177,7 @@ def _render_rule_agent(personality: str) -> None:
     this is a read-only description of what the loop does.
     """
     st.subheader(_agent_label(personality))
-    st.caption(
+    agent_note(
         ":material/function: Rule-based — no LLM, no prompt, no tools. The same tape "
         "always produces the same trades."
     )
@@ -197,7 +198,7 @@ def _render_rule_agent(personality: str) -> None:
             "Trader's, unchanged — Orchestra with one pair (at 100% in a split) replays "
             "exactly as Apple Trader."
         )
-        st.caption(
+        agent_note(
             ":material/database: A dataset must carry every pair's symbol, and the "
             "oracle ceiling is the best round trip on any of them."
         )
@@ -215,7 +216,7 @@ def _render_apple_rules() -> None:
         "judge — it states no reasoning of its own to judge, so profit, profit "
         "efficiency and the oracle ceiling are the whole verdict."
     )
-    st.caption(
+    agent_note(
         ":material/model_training: Every rule here is a saved model's output, so the "
         "instrument is only as free as the models are — "
         + "; ".join(
@@ -264,7 +265,7 @@ def _render_apple_rules() -> None:
         "is the *width* of the day, not its direction. On a day that never dips to the buy "
         "level it does nothing at all."
     )
-    st.caption(
+    agent_note(
         ":material/compare_arrows: **Against the notebook**, one difference matters and it "
         "runs against the strategy: the notebook rests limit orders and fills a touch *at* "
         "the level, while this ledger sends its order only after the bar that touched it "
@@ -280,15 +281,14 @@ def _render_apple_rules() -> None:
         with st.expander(model.label, expanded=model.key == AppleTraderConfig().model_key):
             st.markdown(model.summary)
             st.caption(
-                ":material/candlestick_chart: Fitted on "
-                + ", ".join(model.tickers)
-                + (
-                    " — one bundle per symbol, each fitted, selected and measured on "
-                    "that symbol's own days."
-                    if len(model.tickers) > 1
-                    else ". Nothing claims it transfers, so it is the only instrument "
-                         "this model can be run on."
-                )
+                ":material/candlestick_chart: Fitted on " + ", ".join(model.tickers) + "."
+            )
+            agent_note(
+                "One bundle per symbol, each fitted, selected and measured on that symbol's "
+                "own days."
+                if len(model.tickers) > 1
+                else "Nothing claims it transfers, so it is the only instrument this model can "
+                     "be run on."
             )
             # One provenance block per symbol: the numbers below are that
             # bundle's own, and quoting AAPL's for a GOOGL run would be a
@@ -325,7 +325,7 @@ def _render_fastfurious_bundle(bundle: dict) -> None:
     cols[1].metric("IC 2025", f"{(scores.get('2025') or {}).get('ic', float('nan')):.3f}")
     cols[2].metric("IC 2026", f"{(scores.get('2026') or {}).get('ic', float('nan')):.3f}")
     cols[3].metric("Sign right 2026", f"{(scores.get('2026') or {}).get('hit', float('nan')):.1%}")
-    st.caption(
+    agent_note(
         "IC is the rank correlation between the forecast and the next 30 minutes' return over "
         "every minute of a year, from monthly walk-forward refits; on the 24-session test "
         "month (8 Sep – 9 Oct 2026) it was -0.03 for the original recipe and +0.02 for the "
@@ -345,7 +345,7 @@ def _render_goodmoments_bundle(bundle: dict) -> None:
     cols[1].metric("Test AUC", f"{scores.get('auc', float('nan')):.3f}")
     cols[2].metric("AUC within 30 min", f"{scores.get('auc_30min', float('nan')):.3f}")
     cols[3].metric("Test log loss", f"{scores.get('logloss', float('nan')):.4f}")
-    st.caption(
+    agent_note(
         "Walk-forward on 1 Jan – 16 Oct 2026 (199 sessions). AUC within 30 min is the mean AUC "
         "inside each half hour: the skill beyond the time of day. The rules trade the edge over "
         "the time-and-volatility twin (`" + Path(str(bundle.get("path", ""))).stem + "_timevol`), "
@@ -369,9 +369,10 @@ def _render_range_bundle(bundle: dict) -> None:
     cols[1].metric("Built from", f"first {bundle.get('opening_minutes', 5)} min")
     cols[2].metric("Held-out error", f"${test.get('mae_usd_mean', float('nan')):.2f}")
     cols[3].metric("Fitted through", str(data.get("fit_through", "?")))
-    st.caption(
-        f"Saved {bundle.get('trained_at', '?')}. The error is the mean absolute miss on "
-        "the day's high and low over the notebook's test window."
+    st.caption(f"Saved {bundle.get('trained_at', '?')}.")
+    agent_note(
+        "The error is the mean absolute miss on the day's high and low over the notebook's "
+        "test window."
     )
     st.json(
         {"test_metrics": test, "weights": metadata.get("weights")},
@@ -430,7 +431,7 @@ def render_agents_tab() -> None:
 
     st.divider()
     st.markdown(f"##### Tools ({len(PERSONALITY_TOOLS[personality])})")
-    st.caption(
+    agent_note(
         "The exact tool set this agent gets in a cycle. In simulation each tool reads "
         "the stored tape as of the simulated moment."
     )
@@ -1985,7 +1986,7 @@ def render_simulate_tab() -> None:
         st.info("Download a dataset first (Datasets tab).")
         return
 
-    st.caption(
+    agent_note(
         "Pick several agents, models, and datasets — every combination is queued as "
         "its own experiment. A rule-based agent has no model to vary, so its "
         "**setups** take that place: add it as many times as you have "
@@ -2052,7 +2053,7 @@ def render_simulate_tab() -> None:
                  "overall strategy-adherence review.",
         )
         if run_judge and rule_personalities:
-            st.caption(
+            agent_note(
                 ":material/gavel: "
                 + ", ".join(_agent_label(p) for p in rule_personalities)
                 + (" are" if len(rule_personalities) > 1 else " is")
@@ -2368,7 +2369,7 @@ def _render_breakdown_table(rows: list[dict], dim_label: str) -> None:
         + f"<tbody>{''.join(body)}</tbody></table>",
         unsafe_allow_html=True,
     )
-    st.caption("Hover a best return to see the run behind it.")
+    agent_note("Hover a best return to see the run behind it.")
 
 
 def _breakdown_bar(labels: list[str], values: list[float], title: str, color: str,
@@ -2585,7 +2586,7 @@ def render_insights_tab() -> None:
         for row in rows:
             row["group"] = relabel(row["group"])
     if dimension == "ml_model":
-        st.caption(
+        agent_note(
             ":material/info: What the run's decisions actually came out of. Apple "
             "Trader names one model and that model *is* its strategy. An LLM agent loads no saved model at all, so those "
             "runs are grouped by **provider** — the rows are comparable as "
@@ -2675,7 +2676,7 @@ def _choose_analysis(analysis_id: str) -> None:
 
 
 def render_analyses_tab() -> None:
-    st.caption(
+    agent_note(
         "One-off studies that a tuning grid alone does not answer, each run once by its "
         "builder in `simlab/analyses/` and saved with what it found. Nothing is replayed "
         "here: click an analysis to read its summary, figures and tables."
@@ -2784,8 +2785,9 @@ TAB_STATE_KEY = "simlab_tab"
 
 def build_ui() -> None:
     st.set_page_config(page_title="AgentStonks SimLab", page_icon="🧪", layout="wide")
+    agent_note_style()
     st.title("SimLab — strategy testing")
-    st.caption(
+    agent_note(
         "Replay the trading agents against stored historical sessions: same prompts, same "
         "tools, same execution path as live — hours of tape in minutes of simulation. The "
         "models are tuned and checked for drift in **ML Lab** (`streamlit run ml_main.py`), "

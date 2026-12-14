@@ -31,6 +31,7 @@ from agent_stonks import (
     model_overlays,
     orchestra_defaults,
 )
+from agent_stonks.agent_notes import agent_note, agent_note_style
 from agent_stonks.apple_trader import (
     APPLE_TRADER_KEY,
     base_error,
@@ -259,7 +260,7 @@ def _drift_table(rows: "list[dict]", drop: "tuple[str, ...]" = ()) -> None:
 
 
 def render_drift_tab() -> None:
-    st.caption(
+    agent_note(
         "How every saved model's accuracy moves over time on the sessions the datasets "
         "hold, session by session or week by week, against the dates its training data "
         "ended. Each session is scored the way a live run would have seen it — daily "
@@ -326,7 +327,7 @@ def render_drift_tab() -> None:
 
     board = _drift_scoreboard(feed, symbols)
     st.markdown("#### Overview")
-    st.caption(
+    agent_note(
         "Each model by the one number the Models tab grades it on, measured again on "
         "the stored sessions. Two rank tests on the per-session values ask whether it has "
         "actually moved: a Mann–Kendall trend over the whole stretch, and a Mann–Whitney U "
@@ -349,8 +350,8 @@ def render_drift_tab() -> None:
     for model_key, model in sim_drift.MODELS.items():
         entries = [e for e in board if e["model"].key == model_key]
         st.markdown(f"#### {model.label}")
-        st.caption(model.summary)
-        st.caption(f":material/neurology: On the Models tab — {model.catalogue_metric}")
+        agent_note(model.summary)
+        agent_note(f":material/neurology: On the Models tab — {model.catalogue_metric}")
         if not entries:
             # Headed and explained rather than dropped: a model quietly missing
             # from the tab reads as a model that has nothing wrong with it.
@@ -365,7 +366,7 @@ def render_drift_tab() -> None:
             key=f"drift_metric_{model_key}",
         )]
         if metric.help:
-            st.caption(metric.help)
+            agent_note(metric.help)
         charted = [e for e in entries if any(r.get(metric.key) is not None for r in e["rows"])]
         if not charted:
             st.warning(
@@ -646,16 +647,13 @@ def _tuning_ranges_text(axes: list[dict]) -> str:
 
 
 def _tuning_merged_note(job: dict) -> str:
-    """A merged job's caption: what it was merged from, and why some squares
-    are blank (`tuning.merge_jobs`)."""
+    """A merged job's caption: what it was merged from (`tuning.merge_jobs`)."""
     spec = job["spec"]
     ranges = "; ".join(_tuning_ranges_text(g) for g in spec.get("grids") or [spec["axes"]])
     others = ", ".join(f"`{m['job_id']}`" for m in job["merged"])
     return (
         f":material/merge: Merged with {others} — the same configuration, datasets and "
-        f"cash over other ranges: {ranges}. A combination of values from different "
-        "ranges was never swept, so its square is blank; an added dataset is swept over "
-        "these ranges only. Where they overlap, the oldest job's replays are kept."
+        f"cash over other ranges: {ranges}."
     )
 
 
@@ -863,7 +861,7 @@ def _tuning_job_label(
 
 
 def render_tuning_tab() -> None:
-    st.caption(
+    agent_note(
         "Sweep a grid of Apple Trader's parameters over one or more datasets — a heatmap "
         "per dataset, then their sum — and see where the current configuration sits and "
         "which combinations made the most, the steadiest and the most often. Every cell "
@@ -1159,7 +1157,7 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
     not have, swept with its own configuration, grid and cash -- what "Add and
     sweep" does for one job. The jobs run one after another (`tuning.run_sweep`).
     """
-    st.caption(
+    agent_note(
         "Adds datasets the tuning jobs don't have yet to every job that can take them — "
         "a dataset goes to the jobs whose ticker it carries — and sweeps each with its own "
         "configuration, grid and cash, as **Add and sweep** on a job's results does. "
@@ -1393,7 +1391,7 @@ def _render_tuning_form() -> None:
             )
 
     st.markdown("**Configuration**")
-    st.caption(
+    agent_note(
         "Every parameter the grid does not sweep comes from here. It opens on the pair's "
         "current configuration"
         + (", filled from the job above while its pair is picked." if filled else ".")
@@ -1496,7 +1494,7 @@ def _render_tuning_form() -> None:
     _render_tuning_overlaps([_tuning_dataset_spec(d) for d in picked])
 
     st.markdown("**Best options**")
-    st.caption(
+    agent_note(
         "Read off the sum of every dataset's heatmap: the combinations with the best "
         "total profit, Sharpe ratio and win rate."
     )
@@ -1742,11 +1740,13 @@ def _render_tuning_prior(
         )
         for index, (name, cells) in enumerate(swept.items())
     ])
-    st.caption(
+    if aged:
+        st.caption(f":material/history: {aged.strip()}")
+    agent_note(
         f"Stored {pair} runs matching this configuration in everything the grid "
         "does not sweep, and still current — same sessions, same tape, same starting "
         "cash, and nothing they read has changed since. Blank squares are combinations "
-        "nobody has replayed, and they are what the job would run." + aged
+        "nobody has replayed, and they are what the job would run."
     )
 
 
@@ -2449,7 +2449,9 @@ def _render_tuning_config_compare(job: dict, chosen: dict) -> None:
             f"{'' if len(changed) == 1 else 's'} of it, tinted: {', '.join(changed)}."
             if changed else "The selected one is the current configuration."
         )
-        + " Set these in an Apple Trader setup in SimLab's Simulate tab to replay it with its "
+    )
+    agent_note(
+        "Set these in an Apple Trader setup in SimLab's Simulate tab to replay it with its "
         "full ledger, charts and decisions."
     )
 
@@ -2985,7 +2987,7 @@ def _tuning_profit_histogram(job: dict, chosen: dict) -> "go.Figure | None":
 
 def _tuning_spread_caption(job: dict, chosen: dict) -> str:
     """Under the histogram: the session counts it is drawn from, the best and
-    the worst, and how they were counted."""
+    the worst."""
     spread = _tuning_session_spread(job, chosen)
     profits = [profit for _, profit, _ in spread]
     traded = [profit for _, profit, done in spread if done]
@@ -2996,9 +2998,7 @@ def _tuning_spread_caption(job: dict, chosen: dict) -> str:
         f"{len(spread)} sessions: {up} up, {down} down"
         + (f", {idle} without a trade" if idle else "")
         + f" · best {_tuning_usd(max(profits), cents=True)}, "
-        f"worst {_tuning_usd(min(profits), cents=True)}. Fees included; every session "
-        "counted, traded or not, and one that two datasets share once for each — as the "
-        "profit a session and the Sharpe ratio count them."
+        f"worst {_tuning_usd(min(profits), cents=True)}."
     )
 
 
@@ -3038,7 +3038,7 @@ def _render_tuning_session_context(
     with st.expander(
         f"Pre-market briefings ({context['provider']})", icon=":material/wb_twilight:"
     ):
-        st.caption(
+        agent_note(
             "Written as of 09:25 ET each session from what was known then — the daily "
             "closes and SPY/VIX/VIX3M closes before that day, the week's news up to "
             "09:25, and the earnings schedule; no fundamentals, analyst targets or "
@@ -3213,7 +3213,7 @@ def _render_tuning_special_days(job: dict) -> dict:
         "a CPI or jobs release, or a shock",
         icon=":material/event:", expanded=bool(measured),
     ):
-        st.caption(
+        agent_note(
             "The sessions a days-off rule acts on, found as a replay finds them. Untick a "
             "kind to read everything below — profits, heatmaps and best options — as if "
             "every configuration had sat those sessions out: each one's profit taken out, "
@@ -3283,8 +3283,11 @@ def _render_tuning_special_days(job: dict) -> dict:
                     )
                     for column, by_kind in impact.items()
                 )
-                + ". Taking a session out leaves the days after it as replayed: sitting it "
-                "out would have sized them from slightly different cash."
+                + "."
+            )
+            agent_note(
+                "Taking a session out leaves the days after it as replayed: sitting it out "
+                "would have sized them from slightly different cash."
             )
         never = [event_days.LABELS[k] for k in kinds if k in sat_out]
         if never:
@@ -3471,7 +3474,7 @@ def _render_tuning_breach_table(job: dict, read: dict, rows: "list[dict]", dropp
         k: sum(1 for r in rows if (r["breach"] or {}).get("kind") == k)
         for k in sim_special.BREACH_KINDS
     }
-    st.caption(
+    agent_note(
         "Each session's 09:35 forecast against the bars after it, as the replay made it. "
         "A breach rule — the extension, its size, its shrinking, waiting for a dip after "
         "an update — only acts on a session that traded outside the forecast, so untick "
@@ -3648,7 +3651,7 @@ def _render_derived_header(job: dict) -> None:
         ),
         icon=":material/auto_awesome_mosaic:",
     )
-    st.caption(
+    agent_note(
         "Incomplete by construction: there is only the one dataset, and the best options "
         "are read with no minimum share of days traded — nobody chose any of that. Read "
         "it as what has been tried, not as a tuned answer."
@@ -3684,9 +3687,12 @@ def _render_derived_header(job: dict) -> None:
             st.toast("Tuning job started", icon=":material/tune:")
             st.rerun()
         st.caption(
-            f"{duration} with {workers} workers. Once it is a job, more datasets can be "
-            "added to it; for a wider range, copy these settings into **New tuning job**."
+            f"{duration} with {workers} workers."
         )
+    agent_note(
+        "Once it is a job, more datasets can be added to it; for a wider range, copy these "
+        "settings into **New tuning job**."
+    )
 
 
 def _render_tuning_dataset_controls(job: dict) -> None:
@@ -3859,6 +3865,11 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         _render_derived_header(job)
     if job.get("merged"):
         st.caption(_tuning_merged_note(job))
+        agent_note(
+            "A combination of values from different ranges was never swept, so its square is "
+            "blank; an added dataset is swept over these ranges only. Where they overlap, the "
+            "oldest job's replays are kept."
+        )
 
     # Only a job saved before the minimum went (2026-11-14) can carry one.
     share = float(spec.get("min_traded_share") or 0)
@@ -3931,7 +3942,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         _render_tuning_config_compare(job, chosen)
         _render_tuning_set_base(job, chosen)
     else:
-        st.caption(
+        agent_note(
             ":material/ads_click: Click a row above or a square on a heatmap below to "
             "select a configuration: its settings against the current ones, the button "
             "that makes it current, its sessions one by one and how their profits spread."
@@ -3970,7 +3981,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         )
     _render_tuning_charts([heat], job_id=job_id if clickable else None)
     if len(names) > 1:
-        st.caption(
+        agent_note(
             "A combination is summed once every dataset has replayed it; what it made on "
             "each one is in the tables' per-dataset columns. The best options are read off "
             "this sum, so every dataset is in sample: one worth keeping is in profit on "
@@ -3980,7 +3991,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
     further = ", ".join(params[:-1]) + " and " + params[-1] if len(params) > 1 else "".join(params)
     on_heatmap = " by ".join(_tuning_param_label(a["name"]) for a in shown[:2])
     if len(axes) == 3:
-        st.caption(
+        agent_note(
             f"The heatmap is {on_heatmap}; the switch above picks what to "
             f"show of {further}. Every outline sits where its combination is on those "
             f"two, whatever its own value of {further}; on one value, an outline at another "
@@ -3990,7 +4001,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
             "left out of its average."
         )
     elif len(axes) > 3:
-        st.caption(
+        agent_note(
             f"The heatmap is {on_heatmap}; the switches above pick what to "
             f"show of {further}. Every outline sits where its combination is on those "
             "two, whatever its own values there; held at one value, an outline at another "
@@ -4001,16 +4012,18 @@ def _render_tuning_results(jobs: list[dict]) -> None:
             "every combination it needs has been replayed there, and refused combinations "
             "are left out of its average."
         )
-    st.caption(
+    off_grid = _tuning_current_note(place).strip()
+    if off_grid:
+        st.caption(off_grid)
+    agent_note(
         ":material/crop_free: Outlined: the "
         "**current configuration** — what a new run of the pair starts from now — and the "
         "best **total profit**, **Sharpe ratio** and **win rate** "
         + (f"summed over all {len(names)} datasets" if len(names) > 1 else "of the grid")
         + (f", each among combinations trading on at least {share:.0%} of days" if share else "")
         + "; a win rate tie goes to the bigger profit."
-        + _tuning_current_note(place)
     )
-    st.caption(
+    agent_note(
         f":material/ads_click: Click a {'bar' if len(axes) == 1 else 'square'} to select "
         "that configuration for the table above and the session-by-session chart below; "
         "it is marked in magenta"
@@ -4061,6 +4074,11 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         if histogram is not None:
             st.plotly_chart(histogram, key=f"tune_spread_{job_id}")
             st.caption(_tuning_spread_caption(job, chosen))
+            agent_note(
+                "Fees included; every session counted, traded or not, and one that two "
+                "datasets share once for each — as the profit a session and the Sharpe ratio "
+                "count them."
+            )
 
     with st.container(horizontal=True):
         # The job as submitted (`spec`), not as the special-days switches read it.
@@ -4217,7 +4235,7 @@ def _ml_filters(
 
 
 def render_insights_tab() -> None:
-    st.caption(
+    agent_note(
         "How each model has done lately in its base configuration, instrument by "
         "instrument, and how it did on event days — CPI and jobs reports, the day after "
         "earnings, geopolitical and market shocks — against a normal day. Each model "
@@ -4264,13 +4282,16 @@ def render_insights_tab() -> None:
     first = min(d for s in series for d in s.daily if d >= span[0])
     st.caption(
         f"Sessions {_ml_day(first)} → {_ml_day(span[1])} {span[1][:4]}, counted back from "
-        "the latest session any tuning job has replayed. Every session counts, traded or "
-        "not, and each pair is its own account at the job's starting cash."
+        "the latest session any tuning job has replayed."
         + (f" Not replayed in this window: {', '.join(missing)}." if missing else "")
         + (
             f" Showing {len(shown)} of the {len(series)} pairs replayed."
             if len(shown) < len(series) else ""
         )
+    )
+    agent_note(
+        "Every session counts, traded or not, and each pair is its own account at the job's "
+        "starting cash."
     )
     untuned = [
         p for p in untuned
@@ -4366,7 +4387,7 @@ def _render_ml_untuned(pairs: "list[dict]", filtered: bool = False) -> None:
             "was fitted on."
         )
         return
-    st.caption(
+    agent_note(
         "Model × instrument pairs the app can trade with no base configuration set: a new "
         "run of one starts from the shipped defaults (a hybrid, from its two models' "
         "bases; MedianMove, from its HighLow model's). A pair no tuning job has replayed "
@@ -4578,7 +4599,7 @@ def _render_ml_pairs(rows: "list[dict]", window: str) -> None:
             "results in the Tuning tab (the newest, where there are several).",
         ),
     })
-    st.caption(
+    agent_note(
         ":material/ads_click: Click a job under **Tuning jobs** to open its results in the "
         "Tuning tab. Tick the pairs Orchestra should open on and press **Set Orchestra**."
     )
@@ -4712,17 +4733,19 @@ def _render_ml_events(
         lines.append(":red[**Did worse on event days:**] " + "; ".join(map(instrument_text, worse)))
     st.markdown("\n".join(f"- {line}" for line in lines))
     counted = [n["normal_days"] for n in normals if n["normal_days"]]
-    st.caption(
-        f"{len(summaries)} event day{'s' if len(summaries) != 1 else ''} in the window, each a "
-        "single session per pair, set against the pair's own mean on the window's normal "
-        f"days ({min(counted)}–{max(counted)} of them): what happened, not an estimate of what "
-        "an event does. A normal day has no event and was traded under a forecast; a session "
-        "the base sat out by its own rule is not counted either way. Events are dated after "
-        "the fact — the calendar's every row, the day after a report, a shock a pre-market "
-        "briefing flagged — so a shock that broke mid-session counts here although no trader "
-        "could have sat it out."
-        if counted else ""
-    )
+    if counted:
+        st.caption(
+            f"{len(summaries)} event day{'s' if len(summaries) != 1 else ''} in the window, "
+            "each a single session per pair, set against the pair's own mean on the window's "
+            f"normal days ({min(counted)}–{max(counted)} of them)."
+        )
+        agent_note(
+            "This is what happened, not an estimate of what an event does. A normal day has "
+            "no event and was traded under a forecast; a session the base sat out by its own "
+            "rule is not counted either way. Events are dated after the fact — the calendar's "
+            "every row, the day after a report, a shock a pre-market briefing flagged — so a "
+            "shock that broke mid-session counts here although no trader could have sat it out."
+        )
 
     columns = sorted({r["day"] for r in impact})
     pairs = sorted(
@@ -4861,8 +4884,9 @@ TAB_STATE_KEY = "ml_lab_tab"
 
 def build_ui() -> None:
     st.set_page_config(page_title="AgentStonks ML Lab", page_icon="🧠", layout="wide")
+    agent_note_style()
     st.title("ML Lab — model tuning and drift")
-    st.caption(
+    agent_note(
         "Tune the settings each model trades on, see what its current configuration has made "
         "lately, and check that it is still as accurate as when it was trained. The agents are "
         "simulated in **SimLab** (`streamlit run sim_main.py`), on the same datasets."

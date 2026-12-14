@@ -18,6 +18,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from agent_stonks import apple_trader_ui, minute_momentum
+from agent_stonks.agent_notes import agent_note
 from agent_stonks.apple_trader import AppleTraderConfig
 from agent_stonks.config import PALETTE
 
@@ -81,12 +82,12 @@ def _queue_add_symbols(name: str) -> None:
 
 
 def render_datasets_tab() -> None:
-    st.caption(
+    agent_note(
         "Datasets are named bundles of symbols + a date range + a **feed**. Minute bars "
         "(04:00–20:00 ET), daily history, news, and SPY/VIX context are stored locally, "
         "deduplicated per (feed, symbol, day) — overlapping datasets never re-download a day."
     )
-    st.info(
+    agent_note(
         ":material/info: **The feed is part of the data, not a download setting.** "
         "`live` (the default) replays what the live app sees: bars that ended 15 or more "
         "minutes ago are SIP (the consolidated tape), the newest 15 are IEX — one venue, "
@@ -214,7 +215,7 @@ def render_datasets_tab() -> None:
                         "Symbols (comma-separated)", placeholder="MSFT, AMD",
                         key=f"add_sym_{ds.name}",
                     )
-                    st.caption(
+                    agent_note(
                         f"Downloaded over {ds.start} → {ds.end} on `{ds.feed}`, only what the "
                         "store is missing. The symbols already in the dataset are left alone."
                     )

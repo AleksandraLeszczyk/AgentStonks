@@ -22,6 +22,7 @@ import html
 import streamlit as st
 
 from . import apple_models, model_catalogue
+from .agent_notes import agent_note
 from .config import PALETTE
 
 
@@ -271,7 +272,7 @@ def model_catalogue_panel() -> None:
     the page is assembled from the saved bundles and their JSON sidecars, so
     opening the tab does not pull PyTorch into the process.
     """
-    st.caption(
+    agent_note(
         "The saved models behind this app's non-LLM decisions. Each was fitted in its "
         "own notebook project and is mirrored here feature-for-feature — the app "
         "recomputes the training code's exact columns from the live tape, so a drift "
@@ -284,7 +285,7 @@ def model_catalogue_panel() -> None:
 
     grouped = model_catalogue.specs_by_model()
     st.markdown(_model_overview_html(grouped), unsafe_allow_html=True)
-    st.caption(
+    agent_note(
         ":material/info: The headline metrics are **not comparable across rows** — a "
         "day-range error as a share of ADR and an EMD in "
         "bps answer different questions on different data. Read each model's own "

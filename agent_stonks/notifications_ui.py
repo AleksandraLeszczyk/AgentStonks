@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import streamlit as st
 
 from . import email_stop, notifications
+from .agent_notes import agent_note
 from .market_hours import MARKET_TZ
 
 # Widget key -> Settings field.
@@ -79,7 +80,7 @@ def notifications_panel(state) -> None:
 
     with st.container(border=True):
         st.markdown("**Email**")
-        st.caption(
+        agent_note(
             "Short plain-text emails, sent from the app's server: they arrive with "
             "this page closed. Nothing is sent while Dummy data replays a past session."
         )

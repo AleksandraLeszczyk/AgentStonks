@@ -29,6 +29,7 @@ from . import (
     session_store,
 )
 from . import apple_trader_ui
+from .agent_notes import agent_note, agent_note_style
 from .background import BackgroundJobs
 from .model_catalogue_ui import model_catalogue_panel
 from .notifications_ui import notifications_panel
@@ -3604,7 +3605,7 @@ def _trading_costs_panel(state: AppState, rows: list[dict], costs) -> None:
         "would have made on a live Alpaca account.",
     )
     # Escaped: a caption is markdown, where two $ make LaTeX of what is between.
-    st.caption(_trading_costs_note(state, costs, ledger_fees).replace("$", "\\$"))
+    agent_note(_trading_costs_note(state, costs, ledger_fees).replace("$", "\\$"))
 
     with st.expander("Trading costs by symbol"):
         by_symbol = {r["symbol"]: r for r in rows}
@@ -3842,7 +3843,7 @@ def _build_agent_report_html(state: AppState, symbols: list[str]) -> str:
 def _agent_report_section(symbols: list[str]) -> None:
     state = _get_state()
     st.divider()
-    st.caption(
+    agent_note(
         "Save everything about this run — starting conditions, the briefing and news, "
         "the charts (put/call walls included), and the full decision history — to a "
         "single HTML file."
@@ -5452,7 +5453,7 @@ def _agent_panel(
     go to."""
     feedback = feedback if feedback is not None else nullcontext()
     state = _get_state()
-    st.caption(
+    agent_note(
         "Runs an LLM research agent that reads already-fetched data for every streamed "
         "ticker and makes paper buy/sell/alert calls on a fixed interval, allocating one "
         "shared cash balance across the whole basket. Instead of trading only at the "
@@ -5489,7 +5490,7 @@ def _agent_panel(
         )
         state.llm_personality = personality
         if personality == STRATEGIST_KEY:
-            st.caption(
+            agent_note(
                 "🤖 The Strategist reads the day's pre-market briefing (Pre-Market tab) "
                 "and the live tape, then hands each ticker to the strategy agent that "
                 "fits it. That agent trades until it sees no opportunities in the near "
@@ -5497,7 +5498,7 @@ def _agent_panel(
                 "Before the bell it waits: the first assignments are made at the open."
             )
         if personality == APPLE_TRADER_KEY:
-            st.caption(
+            agent_note(
                 "🍎 Apple Trader runs no LLM. It trades the **day-range** model's rules: "
                 "at 9:35 it forecasts where the whole session's high and low will land, "
                 "then rests a buy well below the predicted high and a sell just under it "
@@ -5506,7 +5507,7 @@ def _agent_panel(
                 "so the instrument and the model constrain each other."
             )
         if personality == ORCHESTRA_KEY:
-            st.caption(
+            agent_note(
                 "🎼 Orchestra runs no LLM. It plays Apple Trader's rules on several "
                 "**(ticker, model) pairs** at once — AAPL on the day-range model and AAPL "
                 "on HighLow are two pairs. Each forecasts its own day at 9:35. **Race:** "
@@ -6075,7 +6076,7 @@ def _orchestra_candidates_panel() -> None:
 def _premarket_panel(symbols: list[str]) -> None:
     state = _get_state()
 
-    st.caption(
+    agent_note(
         "Synthesizes recent news, historical price action, macro indicators, and fundamentals "
         "into a structured briefing per symbol. Generated only on request (the button below), "
         "and framed by the moment it runs in: a pre-market briefing before the bell, "
@@ -6647,6 +6648,7 @@ def build_ui() -> None:
         page_icon="📈",
         layout="wide",
     )
+    agent_note_style()
     # The setup the last session left -- symbols, connection, chart settings,
     # personality, Apple Trader's rules, venue -- before any widget is drawn,
     # so a restart or a reconnect opens where it was (see last_setup).
@@ -6808,14 +6810,16 @@ def build_ui() -> None:
     with tab_live, _panel_guard("The Live tab"):
         if replay.is_replay(state):
             st.caption(
-                "🎬 Dummy data: a stored session played back at the speed of a real one. "
+                "🎬 Dummy data: a stored session played back at the speed of a real one."
+            )
+            agent_note(
                 "The newest candle is the minute in progress, walked from the stored "
                 "bar's open through its extremes to its close, and replaced by the "
                 "stored bar when the minute ends. There is no bid/ask and no options "
                 "chain to replay."
             )
         else:
-            st.caption(
+            agent_note(
                 "Live candles are built locally from the Finnhub trade tape by default, so the "
                 "newest candle is the minute in progress. Bid/ask, the bar backfill and the "
                 "stream-down fallback still come from Alpaca REST — and on a free Alpaca "
