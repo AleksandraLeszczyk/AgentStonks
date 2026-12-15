@@ -193,15 +193,68 @@ def test_a_day_saved_while_stopped_starts_nothing(widgets, keys, starts):
 
 
 def test_a_failing_tab_is_contained(monkeypatch):
-    shown = []
+    shown, details = [], []
     monkeypatch.setattr(ui.st, "warning", lambda text: shown.append(text))
     monkeypatch.setattr(ui.st, "expander", lambda *_: _Nothing())
-    monkeypatch.setattr(ui.st, "exception", lambda exc: None)
+    monkeypatch.setattr(ui.st, "exception", lambda exc: details.append(exc))
+
+    with ui._panel_guard("The News tab"):
+        raise KeyError("headline")
+
+    assert "The News tab" in shown[0] and "KeyError" in shown[0]
+    assert details  # the traceback, for a bug
+
+
+def test_a_tab_without_the_connection_says_so_without_a_traceback(monkeypatch):
+    shown = []
+    monkeypatch.setattr(ui.st, "warning", lambda text: shown.append(text))
+    monkeypatch.setattr(ui.st, "expander", lambda *_: pytest.fail("traceback shown"))
+    monkeypatch.setattr(ui.connectivity, "_probe_in_background", lambda: None)
 
     with ui._panel_guard("The News tab"):
         raise ConnectionError("HTTPSConnectionPool: Max retries exceeded")
 
-    assert "The News tab" in shown[0] and "ConnectionError" in shown[0]
+    assert shown[0].startswith("📡 The News tab needs the connection")
+    assert "ConnectionError" in shown[0]
+
+
+def test_an_agent_whose_account_cannot_be_reached_waits(widgets, keys, starts, monkeypatch):
+    """Not "refused, not retried": the account could not be asked, so the agent
+    starts once the connection is back."""
+    _saved_mid_run()
+    state = _after_restart()
+    no_connection = ui.NoConnection("Alpaca paper did not answer")
+
+    def agent(state, syms, **kw):
+        starts.agents.append({"syms": syms, **kw})
+        raise no_connection
+
+    monkeypatch.setattr(ui, "_start_agent", agent)
+
+    ui._resume_after_restart(state, "", "", "")
+
+    wait = state.connection_waits["agent"]
+    assert wait["kind"] == "agent" and wait["kwargs"]["trading_mode_choice"] == "alpaca_paper"
+    assert wait["kwargs"]["continue_today"] is True
+    assert state.recovery["waiting"] == "Alpaca paper did not answer"
+    assert not state.recovery["error"]
+    # Handed out once: the retry is the wait's, not the resume's.
+    ui._resume_after_restart(state, "", "", "")
+    assert len(starts.agents) == 1
+
+
+def test_a_pending_stream_resume_is_not_tried_while_offline(widgets, keys, starts, monkeypatch):
+    _saved_mid_run()
+    state = _after_restart()
+    starts.stream_ok = False
+    ui._resume_after_restart(state, "", "", "")
+    state.recovery["retry_at"] = 0
+    monkeypatch.setattr(ui.connectivity, "_probe", lambda: (False, "down"))
+    ui.connectivity.probe_now()
+
+    ui._resume_after_restart(state, "", "", "")
+
+    assert len(starts.streams) == 1
 
 
 def test_streamlit_control_flow_passes_through_the_guard():

@@ -63,6 +63,34 @@ def append_live_point(history: list[dict], point: dict, session_open) -> None:
         history.append(point)
 
 
+def is_unvalued(point: dict) -> bool:
+    """A live point that valued what was held at nothing: positions, and a
+    value that is the cash alone. 2026-12-15: six such points ($213.67 of a
+    ~$4,014 account, 07:46-07:51 PT) were recorded while a restart during an
+    outage had neither the account's value nor MU's price, and were saved
+    with the day, so the curve fell to near zero on every restart after."""
+    position, value, cash = point.get("position"), point.get("value"), point.get("cash")
+    if not position or value is None or cash is None:
+        return False
+    return abs(float(value) - float(cash)) < 0.005
+
+
+def repair_unvalued_points(points: list[dict]) -> list[dict]:
+    """`points` with each `is_unvalued` one given the value before it -- the
+    portfolio's last known value -- or dropped when nothing came before."""
+    repaired: list[dict] = []
+    last: "float | None" = None
+    for point in points:
+        if is_unvalued(point):
+            if last is not None:
+                repaired.append({**point, "value": last})
+            continue
+        if point.get("value") is not None:
+            last = float(point["value"])
+        repaired.append(point)
+    return repaired
+
+
 def thin_live_points(points: list[dict], session_open) -> list[dict]:
     """`points` as `append_live_point` keeps them -- for readings recorded
     before it thinned them (an earlier day file, a page still on the code
@@ -107,7 +135,8 @@ def compute_equity_curve(
     Before the first decision, the portfolio is `starting_cash` cash and no
     positions. From each decision onward, value uses that decision's post-trade
     cash and per-symbol positions; a decision's own fill price also updates the
-    marking price of its symbol.
+    marking price of its symbol. No point is made while a held symbol has no
+    price yet (its bars not loaded, no fill of its own today).
     """
     ordered = sorted(decisions, key=lambda d: d["ts"])
     decision_ts = [pd.Timestamp(d["ts"]) for d in ordered]
@@ -127,22 +156,27 @@ def compute_equity_curve(
                 prices[str(d["symbol"])] = float(d["price"])
             di += 1
 
-    def _value() -> float:
-        return cash + sum(
-            qty * prices[sym] for sym, qty in positions.items() if qty and sym in prices
-        )
+    def _value() -> "float | None":
+        """None while a held symbol has no price yet: leaving it out would
+        value it at nothing, and the curve would dip to the cash alone."""
+        if any(qty and sym not in prices for sym, qty in positions.items()):
+            return None
+        return cash + sum(qty * prices[sym] for sym, qty in positions.items() if qty)
 
     points: list[dict] = []
     for ts, symbol, close in _bar_events(bars_by_symbol, session_start):
         _apply_decisions_up_to(ts)
         prices[symbol] = close
+        value = _value()
+        if value is None:
+            continue
         points.append(
             {
                 "ts": ts.isoformat(),
                 "price": close,
                 "cash": cash,
                 "position": positions.get(symbol, 0.0),
-                "value": _value(),
+                "value": value,
             }
         )
 
@@ -152,15 +186,17 @@ def compute_equity_curve(
         for sym, price in live_prices.items():
             if price is not None:
                 prices[sym] = float(price)
-        points.append(
-            {
-                "ts": now.isoformat(),
-                "price": next(iter(live_prices.values()), None),
-                "cash": cash,
-                "position": sum(positions.values()),
-                "value": _value(),
-            }
-        )
+        value = _value()
+        if value is not None:
+            points.append(
+                {
+                    "ts": now.isoformat(),
+                    "price": next(iter(live_prices.values()), None),
+                    "cash": cash,
+                    "position": sum(positions.values()),
+                    "value": value,
+                }
+            )
     return points
 
 

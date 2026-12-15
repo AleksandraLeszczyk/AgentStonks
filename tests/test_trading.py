@@ -474,6 +474,40 @@ class TestResolveBroker:
         _, mode, _ = trading_mode.resolve_broker("alpaca_paper")
         assert mode == "local"
 
+    def test_an_account_that_cannot_be_reached_is_waited_for_not_simulated(
+        self, monkeypatch, requests_mock
+    ):
+        # 2026-12-15: a requests.ConnectionError escaped into the Agent tab.
+        # Falling back to local here would open a simulated ledger in place of
+        # the live account's day over a dropped Wi-Fi.
+        monkeypatch.setenv("ALPACA_PAPER_API_KEY", "k")
+        monkeypatch.setenv("ALPACA_PAPER_SECRET", "s")
+        requests_mock.get(
+            f"{PAPER_URL}/v2/account",
+            exc=requests.exceptions.ConnectionError(
+                "HTTPSConnectionPool(host='paper-api.alpaca.markets', port=443): Max "
+                "retries exceeded with url: /v2/account (Caused by NameResolutionError("
+                "\"Failed to resolve 'paper-api.alpaca.markets'\"))"
+            ),
+        )
+        with pytest.raises(trading_mode.VenueUnreachable, match="paper-api.alpaca.markets"):
+            trading_mode.resolve_broker("alpaca_paper")
+
+    def test_a_timeout_is_waited_for_too(self, monkeypatch, requests_mock):
+        monkeypatch.setenv("ALPACA_PAPER_API_KEY", "k")
+        monkeypatch.setenv("ALPACA_PAPER_SECRET", "s")
+        requests_mock.get(f"{PAPER_URL}/v2/account", exc=requests.exceptions.ReadTimeout)
+        with pytest.raises(trading_mode.VenueUnreachable):
+            trading_mode.resolve_broker("alpaca_paper")
+
+    @pytest.mark.parametrize("status", [500, 503, 429])
+    def test_alpaca_down_or_busy_is_waited_for(self, monkeypatch, requests_mock, status):
+        monkeypatch.setenv("ALPACA_PAPER_API_KEY", "k")
+        monkeypatch.setenv("ALPACA_PAPER_SECRET", "s")
+        requests_mock.get(f"{PAPER_URL}/v2/account", status_code=status, json={"message": "x"})
+        with pytest.raises(trading_mode.VenueUnreachable):
+            trading_mode.resolve_broker("alpaca_paper")
+
     def test_an_unknown_mode_falls_back_to_the_default(self):
         # Default is alpaca_paper; with no keys at all in this test env it
         # degrades once more to local rather than raising.
@@ -786,6 +820,43 @@ class TestMarkToMarketOnARealAccount:
         state = self._state(tracker)  # streams AAPL only
 
         assert state.mark_to_market() == 80_000.0
+
+    def test_an_account_that_has_not_answered_keeps_the_last_value(self):
+        # 2026-12-15, restarted during an outage: no venue value, and the
+        # local sum (cash + unpriced MU) was $213.67 of a $4,014 account.
+        tracker = DecisionTracker(starting_cash=1000.0, broker=_ValuedStub(None))
+        tracker.cash = 213.67
+        tracker.positions = {"MU": 5.0}
+        state = self._state(tracker)  # streams AAPL only: MU has no price
+        state.agent_equity_history = [{"ts": "2026-12-15T15:44:46+00:00", "value": 4014.42}]
+
+        assert state.mark_to_market() == 4014.42
+        assert state.portfolio_value == 4014.42
+
+    def test_this_process_s_last_value_comes_before_the_restored_curve(self):
+        tracker = DecisionTracker(starting_cash=1000.0, broker=_ValuedStub(None))
+        state = self._state(tracker)
+        state.agent_equity_history = [{"ts": "2026-12-15T15:00:00+00:00", "value": 1.0}]
+        state.portfolio_value = 4043.32
+
+        assert state.mark_to_market() == 4043.32
+
+    def test_a_held_symbol_with_no_price_keeps_the_last_value(self):
+        tracker = DecisionTracker(starting_cash=1000.0, broker=PaperBroker())
+        tracker.cash = 500.0
+        tracker.positions = {"AAPL": 10.0, "MU": 5.0}
+        state = self._state(tracker, price=50.0)
+        state.portfolio_value = 4_000.0
+
+        assert state.mark_to_market() == 4_000.0
+
+    def test_with_nothing_known_an_unpriced_holding_is_no_value_not_the_cash(self):
+        tracker = DecisionTracker(starting_cash=1000.0, broker=PaperBroker())
+        tracker.cash = 500.0
+        tracker.positions = {"MU": 5.0}
+        state = self._state(tracker)
+
+        assert state.mark_to_market() is None
 
     def test_local_simulation_still_marks_the_ledger_itself(self):
         tracker = DecisionTracker(starting_cash=1000.0, broker=PaperBroker())

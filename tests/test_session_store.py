@@ -334,3 +334,22 @@ def test_a_day_with_only_a_stream_is_not_archived_on_a_fresh_start():
     session_store.save(_streaming(AppState()))
     assert session_store.archive() is None
     assert session_store.path_for("2026-09-28").exists()
+
+
+def test_points_that_valued_a_holding_at_nothing_come_back_repaired():
+    """2026-12-15: six points at the cash alone ($213.67 of ~$4,014), saved
+    before the fix, dragged the curve to near zero on every restart."""
+    state = _running_state()
+    state.agent_equity_history = [
+        {"ts": "2026-12-15T15:44:46+00:00", "cash": 213.67, "position": 5.0, "value": 4014.42},
+        {"ts": "2026-12-15T15:46:55+00:00", "cash": 213.67, "position": 5.0, "value": 213.67},
+        {"ts": "2026-12-15T15:51:46+00:00", "cash": 213.67, "position": 5.0, "value": 4043.32},
+        {"ts": "2026-12-15T15:58:08+00:00", "cash": 4039.98, "position": 0, "value": 4039.98},
+    ]
+    session_store.save(state)
+    restored = AppState()
+    session_store.restore(restored)
+
+    assert [p["value"] for p in restored.agent_equity_history] == [
+        4014.42, 4014.42, 4043.32, 4039.98
+    ]

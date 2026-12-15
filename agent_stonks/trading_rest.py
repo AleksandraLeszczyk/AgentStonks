@@ -36,7 +36,14 @@ TERMINAL_ORDER_STATUSES = frozenset(
 
 class TradingError(RuntimeError):
     """An order or account call the caller has to handle -- rejected order,
-    insufficient buying power, untradable symbol, bad credentials."""
+    insufficient buying power, untradable symbol, bad credentials.
+
+    `status` is the HTTP status Alpaca answered with, when it answered: a 5xx
+    or a 429 is the service being down or busy, not a refusal of this call."""
+
+    def __init__(self, message: str, status: "int | None" = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -97,7 +104,8 @@ def _request(
         except Exception:
             detail = (response.text or "").strip()[:300]
         raise TradingError(
-            f"{creds.venue} {method} {path} failed ({response.status_code}): {detail}"
+            f"{creds.venue} {method} {path} failed ({response.status_code}): {detail}",
+            status=response.status_code,
         )
     if response.status_code == 204 or not response.content:
         return None

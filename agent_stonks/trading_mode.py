@@ -28,7 +28,9 @@ from __future__ import annotations
 import logging
 import os
 
-from . import ibkr_trading
+import requests
+
+from . import connectivity, ibkr_trading
 from .broker import AlpacaBroker, Broker, IbkrBroker, PaperBroker
 from .config import (
     DEFAULT_TRADING_MODE,
@@ -212,17 +214,40 @@ def credentials_for(mode: str) -> TradingCredentials:
     return TradingCredentials(key=key, secret=secret, live=(mode == "alpaca_live"))
 
 
+class VenueUnreachable(Exception):
+    """The venue could not be asked: no connection, a timeout, or Alpaca
+    itself down or busy (5xx, 429). Not a refusal, so not a reason to fall
+    back to local simulation -- that would open a simulated ledger in place of
+    the real account's day over a dropped Wi-Fi. The caller waits for the
+    connection instead (`ui._wait_for_connection`). 2026-12-15: this was a
+    `requests.ConnectionError` escaping into the Agent tab."""
+
+
+def _transient(status: "int | None") -> bool:
+    return status is not None and (status >= 500 or status == 429)
+
+
 def verify_account(creds: TradingCredentials) -> "tuple[bool, str]":
     """Can we actually trade this account right now? Returns (ok, message).
 
     Checked before any order rather than discovered on the first one: a blocked
     or restricted account rejects every order it is sent, and finding that out
     from a strategy's first entry is a worse way to learn it.
+
+    Raises VenueUnreachable when the account could not be asked at all.
     """
     try:
         account = get_account(creds)
     except TradingError as exc:
+        if _transient(getattr(exc, "status", None)):
+            raise VenueUnreachable(str(exc)) from exc
         return False, str(exc)
+    except (requests.ConnectionError, requests.Timeout) as exc:
+        raise VenueUnreachable(
+            f"{creds.venue} did not answer ({connectivity.describe(exc)})"
+        ) from exc
+    except requests.RequestException as exc:
+        return False, f"{creds.venue} account check failed: {exc}"
     if account.get("trading_blocked") or account.get("account_blocked"):
         return False, f"{creds.venue} account is blocked from trading (status {account.get('status')})"
     cash = account.get("cash")
@@ -240,6 +265,9 @@ def resolve_broker(mode: str) -> "tuple[Broker, str, str]":
     it asked for: every refusal below returns the local simulation instead, so
     a misconfigured venue produces simulated trades and a clear message rather
     than an exception in the middle of a strategy's entry.
+
+    An Alpaca account that cannot be reached is not a refusal: that raises
+    VenueUnreachable, for the caller to wait on.
     """
     if mode not in TRADING_MODES:
         mode = DEFAULT_TRADING_MODE

@@ -21,6 +21,8 @@ from __future__ import annotations
 import logging
 import threading
 
+from . import connectivity
+
 logger = logging.getLogger("agent_stonks.data")
 
 # Last outcome signature per (what, symbol) — see module docstring.
@@ -90,3 +92,8 @@ def log_fetch_failure(
         message += f" — {consequence}"
     signature = ("failed", tuple(s for s, _ in failures))
     logger.log(_dedup_level(what, symbol, signature, logging.WARNING), message)
+    # A failure that was the network tells the sidebar's connection line now
+    # rather than at its next scheduled probe.
+    for _, error in failures:
+        if isinstance(error, BaseException) and connectivity.note_failure(error):
+            break

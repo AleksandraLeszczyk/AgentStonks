@@ -53,6 +53,7 @@ from . import clock
 from .broker import PaperBroker
 from .decisions import Decision, DecisionTracker
 from .market_hours import MARKET_TZ
+from .performance import repair_unvalued_points
 
 logger = logging.getLogger(__name__)
 
@@ -413,7 +414,10 @@ def restore(state, record: "dict | None" = None) -> "dict | None":
     state.agent_start_time = pd.Timestamp(start).to_pydatetime() if start else None
     with state.lock:
         state.agent_log = list(record.get("agent_log") or [])
-        state.agent_equity_history = list(record.get("agent_equity_history") or [])
+        # Without points that valued a holding at nothing (`is_unvalued`).
+        state.agent_equity_history = repair_unvalued_points(
+            list(record.get("agent_equity_history") or [])
+        )
     levels = _levels_from(record.get("apple_trader_levels"))
     if levels is not None:
         state.apple_trader_levels = levels

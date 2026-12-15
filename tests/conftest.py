@@ -201,3 +201,17 @@ def _notification_settings_in_tmp(monkeypatch, tmp_path):
     monkeypatch.setattr(notifications, "SETTINGS_PATH", tmp_path / "notifications.json")
     # Nor the stops already obeyed: a test's must not hide a real one.
     monkeypatch.setattr(email_stop, "HANDLED_PATH", tmp_path / "email_stop.json")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_connectivity_probe(monkeypatch):
+    """The sidebar's connection probe opens TCP connections to Alpaca; no
+    test may, and a probe failing in the background must not leave the next
+    test "offline". Each test starts online, with a probe that says so; a
+    test that wants an outage sets `connectivity._probe` or the status itself."""
+    from agent_stonks import connectivity
+
+    monkeypatch.setattr(connectivity, "_probe", lambda: (True, ""))
+    connectivity._reset_for_tests(online=True)
+    yield
+    connectivity._reset_for_tests(online=True)

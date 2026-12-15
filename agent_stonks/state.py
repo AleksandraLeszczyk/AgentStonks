@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from .ws_reconnect import ReconnectingSocket
 
 from . import clock
+from .performance import is_unvalued
 from .config import (
     DEFAULT_DATA_SOURCE,
     DEFAULT_HISTORY_FEED,
@@ -499,6 +500,13 @@ class AppState:
         # browser session that took over a running one after a dropped
         # connection, or a run resumed after a restart. None otherwise.
         self.recovery: "dict | None" = None
+        # Starts that found no connection and go ahead once it is back
+        # (`ui._wait_for_connection`), by slot: "stream" (▶ Start) and "agent"
+        # (▶ Start Agent or 🔄 Refresh Agent); kept in memory only. And why
+        # the last stream start failed, for its callers to tell a dropped
+        # connection from a refusal.
+        self.connection_waits: "dict[str, dict]" = {}
+        self.stream_start_error: "BaseException | None" = None
         self.portfolio_value: float | None = None
         self.agent_wake_event: threading.Event = threading.Event()
         self.agent_wake_reason: str | None = None
@@ -644,7 +652,12 @@ class AppState:
             return float(ss.prev_close) if ss.prev_close is not None else None
 
     def mark_to_market(self) -> "float | None":
-        """Recompute and store the portfolio value. None while no tracker runs.
+        """Recompute and store the portfolio value. None while no tracker runs,
+        or while nothing can value it yet.
+
+        When the value cannot be had now -- a real account that has not
+        answered (no connection, or not yet since a restart), a held symbol
+        with no price -- it is the last value known (`_last_known_value`).
 
         On a real venue (Alpaca paper or live) this is the account's *own*
         value, read from the account the orders are going to. The local sum
@@ -664,16 +677,41 @@ class AppState:
         if venue_value is not None:
             self.portfolio_value = float(venue_value)
             return self.portfolio_value
+        # A value that cannot be had now is the last one known, not a smaller
+        # number. 2026-12-15: restarted during an outage, the Alpaca account
+        # had not answered and MU had no price yet, so the value was the cash
+        # alone -- $213.67 of $4,014 -- until the connection came back.
+        previous = self._last_known_value()
+        broker = getattr(tracker, "broker", None)
+        if previous is not None and broker is not None and not broker.is_simulated:
+            # The account has not answered (yet): the local sum is a
+            # different quantity (`DecisionTracker.venue_value`), not a newer one.
+            self.portfolio_value = previous
+            return previous
         value = float(snap["cash"])
         for symbol, position in snap["positions"].items():
             if not position:
                 continue
             price = self.mark_price(symbol)
             if price is None:
-                continue
+                # Held but unpriced: leaving it out would value it at nothing.
+                if previous is not None:
+                    self.portfolio_value = previous
+                return previous
             value += position * price
         self.portfolio_value = value
         return value
+
+    def _last_known_value(self) -> "float | None":
+        """The portfolio's last value: this process's, else the last point of
+        the equity curve -- which a restart restores from the day's file."""
+        if self.portfolio_value is not None:
+            return float(self.portfolio_value)
+        for point in reversed(self.agent_equity_history):
+            value = point.get("value")
+            if value is not None and not is_unvalued(point):
+                return float(value)
+        return None
 
 
 def bar_tape(app: "AppState") -> str:

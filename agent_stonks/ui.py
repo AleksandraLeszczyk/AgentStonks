@@ -20,6 +20,7 @@ from . import (
     candidates,
     candle_patterns,
     clock,
+    connectivity,
     email_stop,
     last_setup,
     market_hours,
@@ -134,6 +135,8 @@ from .options import (
 )
 from .performance import (
     append_live_point,
+    is_unvalued,
+    repair_unvalued_points,
     thin_live_points,
     compute_equity_curve,
     compute_symbol_curves,
@@ -179,6 +182,7 @@ from .trading_mode import (
     live_flag_for,
     live_trading_enabled,
     resolve_broker,
+    VenueUnreachable,
 )
 from .stream_common import TF_MINUTES
 from .stream import (
@@ -2656,6 +2660,7 @@ def _sidebar_status() -> None:
             st.rerun(scope="app")
         _redraw_live_chart(_chart_news(state))
         _queue_fragments(_walls_news())
+    _connection_status(state)
     st.caption(f"Stream: {state.status}")
     if state.news_status not in ("Idle", state.status):
         st.caption(f"News: {state.news_status}")
@@ -2952,6 +2957,11 @@ def _record_live_equity_point(state: AppState) -> None:
 
 def _merge_live_history(state: AppState, points: list[dict], agent_start: datetime) -> list[dict]:
     with state.lock:
+        if any(is_unvalued(h) for h in state.agent_equity_history):
+            # Points that valued a holding at nothing, from before the fix
+            # (`is_unvalued`): repaired where they are kept, so the day's file
+            # loses them at its next save too.
+            state.agent_equity_history = repair_unvalued_points(state.agent_equity_history)
         history = [h for h in state.agent_equity_history if pd.Timestamp(h["ts"]) > pd.Timestamp(agent_start)]
     history = thin_live_points(history, market_hours.is_market_open)
     return sorted(points + history, key=lambda p: p["ts"])
@@ -5083,7 +5093,11 @@ def _start_agent(
     ledger and launch `personality`. True when the agent was launched.
 
     Shared by the button and by `_resume_after_restart`, which starts again
-    the run a restart interrupted from what `state.run_spec` recorded of it."""
+    the run a restart interrupted from what `state.run_spec` recorded of it.
+
+    Raises NoConnection when the history to load or the broker account to
+    check cannot be reached -- before a running agent is stopped or anything
+    else changes -- for the caller to wait on (`_wait_for_connection`)."""
     llm_key = os.getenv(ENV_KEYS[provider], "")
     is_apple_trader = personality == APPLE_TRADER_KEY
     is_rule_agent = personality in RULE_AGENT_KEYS
@@ -5139,6 +5153,13 @@ def _start_agent(
                     data_source=data_source, finnhub_token=finnhub_token,
                     history_feed=history_feed,
                 )
+                if not stream_ready and connectivity.is_connection_error(
+                    getattr(state, "stream_start_error", None)
+                ):
+                    raise NoConnection(
+                        f"the live stream could not load its history "
+                        f"({connectivity.describe(state.stream_start_error)})"
+                    )
     if stream_ready:
         # What the start found out about this run goes to the agent log, not a
         # banner: a banner is gone at the next rerun, the log keeps the run's
@@ -5162,6 +5183,29 @@ def _start_agent(
                     "trading the stale tape."
                 )
             )})
+        # Resolve the venue before anything starts -- and before a running
+        # agent is stopped, so that an account that cannot be reached (no
+        # connection) leaves the run there is trading: NoConnection, for the
+        # caller to wait on. Every refusal inside resolve_broker degrades to
+        # local simulation and says so, so a misconfigured or blocked account
+        # can never silently become a different account than the one the
+        # user picked.
+        if session is not None:
+            live_broker, effective_mode, broker_message = (
+                replay.ReplayBroker(session),
+                "local",
+                "Replay — dummy data: orders fill at the replayed price and nothing "
+                "leaves this app.",
+            )
+            trading_mode_choice = "local"
+        else:
+            try:
+                live_broker, effective_mode, broker_message = resolve_broker(
+                    trading_mode_choice
+                )
+            except VenueUnreachable as exc:
+                connectivity.note_failure(exc.__cause__ or exc)
+                raise NoConnection(str(exc)) from exc
         # A run already going (▶ Start while running, 🔄 Refresh Agent) is
         # stopped and its loop allowed to finish before the ledger it trades
         # is carried over: see `stop_agent_and_wait`.
@@ -5175,22 +5219,6 @@ def _start_agent(
             )
             session_store.save(state)
             return False
-        # Resolve the venue before anything starts. Every refusal inside
-        # resolve_broker degrades to local simulation and says so, so a
-        # misconfigured or blocked account can never silently become a
-        # different account than the one the user picked.
-        if session is not None:
-            live_broker, effective_mode, broker_message = (
-                replay.ReplayBroker(session),
-                "local",
-                "Replay — dummy data: orders fill at the replayed price and nothing "
-                "leaves this app.",
-            )
-            trading_mode_choice = "local"
-        else:
-            live_broker, effective_mode, broker_message = resolve_broker(
-                trading_mode_choice
-            )
         # Read before `trading_mode` becomes the new venue: a ledger is only
         # continued on the venue it was kept on.
         continuing = continue_today and session_store.continues(state, effective_mode)
@@ -5298,6 +5326,8 @@ def _start_agent(
             state.agent_log = []
             state.agent_start_time = clock.now()
             state.agent_equity_history = []
+            # A fresh ledger's value is its own, not the last one's.
+            state.portfolio_value = None
         for note in start_notes:
             append_agent_log(state, note)
         # How this run was started, saved with the day while it runs, so a
@@ -5606,29 +5636,44 @@ def _agent_panel(
         history_feed=history_feed,
     )
     if start_clicked:
+        start_syms = list(symbols or state.symbols)
+        start_kwargs = dict(continue_today=continue_today, **start_settings)
+        waiting = _connection_waits(state).get("agent")
+        _cancel_connection_wait(state, "agent", "refresh")
         with feedback:
-            _start_agent(
-                state,
-                list(symbols or state.symbols),
-                continue_today=continue_today,
-                **start_settings,
-            )
+            try:
+                _start_agent(state, start_syms, **start_kwargs)
+            except NoConnection as exc:
+                _wait_for_connection(
+                    state, "agent", str(exc), start_syms, start_kwargs, previous=waiting
+                )
         if _get_state() is not state:
             # ▶ Start Agent loaded a new replay (Dummy data): its state has not
             # had this page's settings drawn onto it yet, so draw it again.
             st.rerun()
 
     if refresh_clicked:
+        refresh_syms = list(symbols or state.symbols)
+        waiting = _connection_waits(state).get("agent")
+        _cancel_connection_wait(state, "agent", "refresh")
         with feedback:
-            _refresh_agent(state, list(symbols or state.symbols), **start_settings)
+            try:
+                _refresh_agent(state, refresh_syms, **start_settings)
+            except NoConnection as exc:
+                _wait_for_connection(
+                    state, "refresh", str(exc), refresh_syms, start_settings,
+                    previous=waiting,
+                )
 
     if stop_clicked:
+        _cancel_connection_wait(state, "agent", "refresh")
         stop_agent(state)
         # At once, not at the next autosave: a crash right after a Stop must
         # not start the stopped run again.
         session_store.save(state)
 
     if sell_all_clicked:
+        _cancel_connection_wait(state, "agent", "refresh")
         with feedback:
             _sell_everything(state)
 
@@ -6174,6 +6219,16 @@ def _start_live_session(
     followed by a Start) keeps them: the fetched history is merged in, filling
     the gap the stop left, and replacing provisional bars and, once settled,
     bars from a lesser source than SIP."""
+    state.stream_start_error = None
+    offline = connectivity.check()
+    if not offline.online:
+        # Known to be down: every fetch below would time out in turn and hold
+        # the page for half a minute to learn the same thing.
+        state.stream_start_error = ConnectionError(
+            f"no connection since {_wall_clock_et(offline.since)}"
+        )
+        state.status = "📡 Waiting for the connection — no connection"
+        return False
     prior_timeframe = state.timeframe
     prior_history_feed = state.history_feed_resolved
     state.set_symbols(syms)
@@ -6215,6 +6270,19 @@ def _start_live_session(
                     sym, key, secret, state.history_feed_resolved
                 )
             except Exception as exc:
+                state.stream_start_error = exc
+                if connectivity.note_failure(exc):
+                    # No connection: the caller waits for it and starts again
+                    # (`_wait_for_connection`), and says so itself.
+                    log_fetch_failure(
+                        "initial data load", [("Alpaca REST", exc)], symbol=sym,
+                        consequence="start waits for the connection",
+                    )
+                    state.status = (
+                        f"📡 Waiting for the connection — could not load {sym} "
+                        f"({connectivity.describe(exc)})"
+                    )
+                    return False
                 log_fetch_failure(
                     "initial data load", [("Alpaca REST", exc)], symbol=sym,
                     consequence="start aborted",
@@ -6402,6 +6470,199 @@ def _session_checkboxes(state: AppState) -> None:
 RESUME_RETRY_SEC = 30
 # How long the banner saying what was recovered stays above the tabs.
 RECOVERY_BANNER_SEC = 10 * 60
+# A start waiting for the connection is tried again no sooner than this after
+# its last try, and only while the connection is there (`connectivity`).
+CONNECTION_RETRY_SEC = 15
+# How long the sidebar says the connection came back.
+CONNECTION_BACK_SHOWN_SEC = 5 * 60
+
+
+class NoConnection(Exception):
+    """A start that could not reach what it needs -- the history to load, the
+    broker account to check -- because the connection is down. Raised before
+    anything was stopped or changed; the caller waits (`_wait_for_connection`)."""
+
+
+# What each waiting start is called on screen, and the button that cancels it.
+_WAITING_STARTS = {
+    "stream": ("▶ Start", "⏹ Stop"),
+    "agent": ("▶ Start Agent", "⏹ Stop Agent"),
+    "refresh": ("🔄 Refresh Agent", "⏹ Stop Agent"),
+}
+
+
+def _wall_clock_et(ts: float) -> str:
+    """A wall-clock time as the app shows times: ET, to the minute."""
+    return datetime.fromtimestamp(ts, market_hours.MARKET_TZ).strftime("%H:%M ET")
+
+
+def _duration_text(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60:02d} min"
+
+
+def _wait_slot(kind: str) -> str:
+    """Where a waiting start is kept: a stream's apart from an agent's, so that
+    ▶ Start Agent pressed while ▶ Start waits does not drop the stream's start
+    (the agent's start counts a stream whose symbols are set as up)."""
+    return "stream" if kind == "stream" else "agent"
+
+
+def _connection_waits(state: AppState) -> "dict[str, dict]":
+    """`state.connection_waits`, made on a state built before it existed: a
+    running app keeps its AppState through a code save, which reloads this
+    module but not that object (see `streamlit-reload-stale-classes`)."""
+    waits = state.__dict__.get("connection_waits")
+    if waits is None:
+        waits = state.connection_waits = {}
+    return waits
+
+
+def _wait_for_connection(
+    state: AppState,
+    kind: str,
+    reason: str,
+    symbols: "list[str]",
+    kwargs: dict,
+    *,
+    previous: "dict | None" = None,
+    announce: bool = True,
+) -> None:
+    """Hold a start that found no connection, to go ahead on its own once the
+    connection is back (`_retry_connection_wait`); the sidebar shows the wait
+    (`_connection_status`). `kind` is "stream" (▶ Start, `kwargs` for
+    `_start_live_session`), "agent" (▶ Start Agent, `_start_agent`'s) or
+    "refresh" (🔄 Refresh Agent, `_refresh_agent`'s). One wait per slot
+    (`_wait_slot`): a newer start replaces an older one, keeping its `since`
+    when it is the same start tried again. `announce` says it under the
+    button too."""
+    slot = _wait_slot(kind)
+    previous = previous if previous is not None else _connection_waits(state).get(slot)
+    same = bool(previous) and previous.get("kind") == kind
+    now = time.time()
+    _connection_waits(state)[slot] = {
+        "kind": kind,
+        "reason": reason,
+        "symbols": list(symbols),
+        "kwargs": dict(kwargs),
+        "since": previous["since"] if same else now,
+        "attempts": previous.get("attempts", 1) + 1 if same else 1,
+        "retry_at": now + CONNECTION_RETRY_SEC,
+    }
+    logging.getLogger(__name__).warning(
+        "%s waits for the connection: %s", _WAITING_STARTS[kind][0], reason
+    )
+    if announce:
+        what, cancel = _WAITING_STARTS[kind]
+        meanwhile = (
+            " The running agent goes on as it was meanwhile."
+            if kind == "refresh" and state.agent_running
+            else " Nothing was started or stopped."
+        )
+        st.warning(
+            f"📡 {what} is waiting for the connection: {reason}.{meanwhile} It goes "
+            f"ahead on its own once the connection is back — the sidebar shows the "
+            f"wait. {cancel} cancels it."
+        )
+
+
+def _cancel_connection_wait(state: AppState, *kinds: str) -> None:
+    waits = _connection_waits(state)
+    for slot, wait in list(waits.items()):
+        if wait.get("kind") in kinds:
+            waits.pop(slot, None)
+
+
+# Two pages on one state (a reload taking over a session) must not both take
+# the same waiting start.
+_WAIT_CLAIM_LOCK = threading.Lock()
+
+
+def _retry_connection_wait(state: AppState) -> None:
+    """Try waiting starts again -- the stream's before the agent's -- once
+    each is due and the connection is there. A full run's work: starting a
+    stream draws spinners and messages."""
+    for slot in ("stream", "agent"):
+        if not connectivity.status().online:
+            return
+        with _WAIT_CLAIM_LOCK:
+            wait = _connection_waits(state).get(slot)
+            if not wait or time.time() < wait.get("retry_at", 0):
+                continue
+            _connection_waits(state).pop(slot, None)
+        if not _retry_one(state, wait):
+            return  # still no connection: the next one would only find the same
+
+
+def _retry_one(state: AppState, wait: dict) -> bool:
+    """One waiting start, tried again. False when it found no connection
+    again, and waits on."""
+    kind, symbols, kwargs = wait["kind"], wait["symbols"], wait["kwargs"]
+    try:
+        if kind == "stream":
+            started = _start_live_session(state, symbols, **kwargs)
+            if not started and connectivity.is_connection_error(state.stream_start_error):
+                raise NoConnection(
+                    "could not load the history "
+                    f"({connectivity.describe(state.stream_start_error)})"
+                )
+        elif kind == "refresh":
+            started = _refresh_agent(state, symbols, **kwargs)
+        else:
+            started = _start_agent(state, symbols, **kwargs)
+    except NoConnection as exc:
+        _wait_for_connection(
+            state, kind, str(exc), symbols, kwargs, previous=wait, announce=False
+        )
+        return False
+    what = _WAITING_STARTS[kind][0]
+    waited = _duration_text(time.time() - wait["since"])
+    if started:
+        if kind != "stream":
+            append_agent_log(state, {"type": "status", "text": (
+                f"📡 {what} went ahead once the connection came back "
+                f"(waited {waited})."
+            )})
+            session_store.save(state)
+        st.success(f"📡 The connection is back: {what} went ahead after {waited}.")
+    return True
+
+
+def _connection_status(state: AppState) -> None:
+    """The sidebar's connection lines: no connection since when, or that it
+    came back; and each start that waits for it. Nothing while all is well."""
+    status = connectivity.status()
+    now = time.time()
+    if not status.online:
+        st.warning(
+            f"📡 **No connection** since {_wall_clock_et(status.since)} "
+            f"({_duration_text(now - status.since)}) — waiting for it. The streams "
+            "reconnect on their own; the portfolio keeps its last value."
+        )
+    elif status.last_outage and now - status.last_outage[1] < CONNECTION_BACK_SHOWN_SEC:
+        started, ended = status.last_outage
+        st.caption(
+            f"📡 Connection back at {_wall_clock_et(ended)} after "
+            f"{_duration_text(ended - started)} without it."
+        )
+    due = False
+    for wait in list(_connection_waits(state).values()):
+        what, cancel = _WAITING_STARTS[wait["kind"]]
+        st.warning(
+            f"⏳ {what} waits for the connection (since {_wall_clock_et(wait['since'])}): "
+            f"{wait['reason']}. It goes ahead on its own once the connection is "
+            f"back; {cancel} cancels it."
+        )
+        due = due or now >= wait.get("retry_at", 0)
+    # Only a full run can start a stream or an agent: ask for one once a
+    # retry is due and the connection is there.
+    if due and status.online and _polling_alone():
+        st.rerun(scope="app")
 
 
 def _apple_config_from(raw: "dict | None") -> "AppleTraderConfig | OrchestraConfig | None":
@@ -6457,6 +6718,9 @@ def _resume_after_restart(
     pending = (state.recovery or {}).get("pending")
     if pending is not None and time.time() < (state.recovery or {}).get("retry_at", 0):
         return
+    if pending is not None and not connectivity.status().online:
+        # Every fetch would only time out again, holding the page meanwhile.
+        return
     run = pending or session_store.take_resume(state)
     if not run:
         return
@@ -6503,22 +6767,33 @@ def _resume_after_restart(
                 register_live_session(session_id, state)
             return
     if agent:
+        agent_syms = list(agent.get("symbols") or stream.get("symbols") or [])
+        agent_kwargs = dict(
+            personality=agent.get("personality") or DEFAULT_PERSONALITY,
+            provider=agent.get("provider") or state.llm_provider,
+            model=agent.get("model") or "",
+            apple_config=_apple_config_from(agent.get("apple_config")),
+            trading_mode_choice=agent.get("trading_mode") or DEFAULT_TRADING_MODE,
+            starting_budget=float(agent.get("starting_budget") or PAPER_STARTING_CASH),
+            continue_today=True,
+            alpaca_key=key,
+            alpaca_secret=secret,
+            finnhub_token=finnhub_token,
+            **connection,
+        )
         try:
-            started = _start_agent(
-                state,
-                list(agent.get("symbols") or stream.get("symbols") or []),
-                personality=agent.get("personality") or DEFAULT_PERSONALITY,
-                provider=agent.get("provider") or state.llm_provider,
-                model=agent.get("model") or "",
-                apple_config=_apple_config_from(agent.get("apple_config")),
-                trading_mode_choice=agent.get("trading_mode") or DEFAULT_TRADING_MODE,
-                starting_budget=float(agent.get("starting_budget") or PAPER_STARTING_CASH),
-                continue_today=True,
-                alpaca_key=key,
-                alpaca_secret=secret,
-                finnhub_token=finnhub_token,
-                **connection,
+            started = _start_agent(state, agent_syms, **agent_kwargs)
+        except NoConnection as exc:
+            # Not a refusal: the account could not be asked. It starts once
+            # the connection is back, like a ▶ Start Agent that found none.
+            _wait_for_connection(
+                state, "agent", str(exc), agent_syms, agent_kwargs, announce=False
             )
+            state.recovery = {
+                "kind": "restart", "at": time.time(), "run": run, "error": "",
+                "waiting": str(exc),
+            }
+            return
         except Exception as exc:
             logging.getLogger(__name__).exception("Resuming the agent failed")
             started, error = False, f"{type(exc).__name__}: {exc}"
@@ -6570,6 +6845,14 @@ def _recovery_banner(state: AppState) -> None:
             "▶ Start or ⏹ Stop takes over."
         )
         _resume_retry_timer()
+        return
+    if recovery.get("waiting") and _connection_waits(state).get("agent"):
+        st.warning(
+            f"♻️ The app restarted while {_run_label(run)} was running. "
+            f"{_personality_label((run.get('agent') or {}).get('personality', ''))} "
+            f"waits for the connection ({recovery['waiting']}) and starts again on "
+            "its own once it is back. ⏹ Stop Agent cancels it."
+        )
         return
     if time.time() - recovery.get("at", 0) > RECOVERY_BANNER_SEC:
         return
@@ -6632,6 +6915,19 @@ def _panel_guard(label: str):
     try:
         yield
     except Exception as exc:
+        if connectivity.note_failure(exc):
+            # The network, not a bug: no traceback, and say what happens next.
+            logging.getLogger(__name__).warning(
+                "%s could not draw without the connection: %s: %s",
+                label, type(exc).__name__, exc,
+            )
+            st.warning(
+                f"📡 {label} needs the connection, which is down "
+                f"({type(exc).__name__}: {connectivity.describe(exc)}). It is drawn "
+                "again once the connection is back; the rest of the app, the stream "
+                "and the agent go on."
+            )
+            return
         logging.getLogger(__name__).exception("%s failed to draw", label)
         st.warning(
             f"⚠️ {label} hit an error and was skipped this time ({type(exc).__name__}: "
@@ -6792,6 +7088,8 @@ def build_ui() -> None:
     with _panel_guard("Restart recovery"):
         _resume_after_restart(state, api_key, api_secret, finnhub_token)
         _recovery_banner(state)
+    with _panel_guard("Waiting for the connection"):
+        _retry_connection_wait(state)
     if _replaying():
         _replay_banner()
     symbols = _effective_symbols(state, symbols_input)
@@ -6889,13 +7187,25 @@ def build_ui() -> None:
                     # Every panel reads the new replay from the top.
                     st.rerun()
             else:
-                _start_live_session(
-                    state, syms, key, secret, feed, timeframe,
+                stream_kwargs = dict(
+                    key=key, secret=secret, feed=feed, timeframe=timeframe,
                     data_source=data_source, finnhub_token=finnhub_token,
                     history_feed=history_feed,
                 )
+                waiting = _connection_waits(state).get("stream")
+                _cancel_connection_wait(state, "stream")
+                if not _start_live_session(state, syms, **stream_kwargs) and (
+                    connectivity.is_connection_error(state.stream_start_error)
+                ):
+                    _wait_for_connection(
+                        state, "stream",
+                        f"could not load the history "
+                        f"({connectivity.describe(state.stream_start_error)})",
+                        syms, stream_kwargs, previous=waiting,
+                    )
 
         if stop_clicked:
+            _cancel_connection_wait(state, "stream")
             if _replaying():
                 replay.stop_current("stopped")
             else:
