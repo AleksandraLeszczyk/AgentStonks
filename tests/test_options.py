@@ -39,6 +39,32 @@ class FakeTicker:
         return pd.DataFrame({"Close": [self._spot]})
 
 
+class FlakyListing:
+    """Mixin for a fake ticker: `options` lists nothing for its first `empty`
+    asks, as Yahoo now and then answers, then the listing it was given."""
+
+    empty = 0
+    asks = 0
+
+    @property
+    def options(self):
+        self.asks += 1
+        return [] if self.asks <= self.empty else self._listing
+
+    @options.setter
+    def options(self, listing):
+        self._listing = listing
+
+
+class FlakyTicker(FlakyListing, FakeTicker):
+    pass
+
+
+@pytest.fixture
+def no_retry_pause(monkeypatch):
+    monkeypatch.setattr("agent_stonks.options._EXPIRATIONS_RETRY_SEC", 0)
+
+
 def _chain_frames():
     calls = pd.DataFrame(
         {"strike": [95.0, 100.0, 105.0], "openInterest": [50, 100, 800], "impliedVolatility": [0.3, 0.3, 0.3]}
@@ -118,6 +144,27 @@ class TestFetchOptionChain:
 
         with pytest.raises(ValueError, match=f"no contracts for expiry {expiry}"):
             fetch_option_chain("AAPL")
+
+    def test_asks_again_when_yahoo_lists_no_expirations(self, monkeypatch, no_retry_pause):
+        calls, puts = _chain_frames()
+        expiry = _future_date(30)
+        ticker = FlakyTicker([expiry], calls, puts, spot=100.0)
+        ticker.empty = 1
+        monkeypatch.setattr("agent_stonks.options.yf.Ticker", lambda symbol: ticker)
+
+        data = fetch_option_chain("AAPL")
+        assert ticker.asks == 2
+        assert data["expiry"] == expiry
+
+    def test_no_expirations_twice_raises(self, monkeypatch, no_retry_pause):
+        calls, puts = _chain_frames()
+        ticker = FlakyTicker([_future_date(30)], calls, puts, spot=100.0)
+        ticker.empty = 2
+        monkeypatch.setattr("agent_stonks.options.yf.Ticker", lambda symbol: ticker)
+
+        with pytest.raises(ValueError, match=r"no option expirations available \(asked twice\)"):
+            fetch_option_chain("AAPL")
+        assert ticker.asks == 2
 
 
 class TestNetGammaExposure:
@@ -305,6 +352,18 @@ class TestFetchOptionWindow:
         self._ticker(monkeypatch, frames)
         with pytest.raises(ValueError, match="no contracts for expiry 2026-10-23"):
             fetch_option_window("AAPL", "month", now=self.NOW)
+
+    def test_asks_again_when_yahoo_lists_no_expirations(self, monkeypatch, no_retry_pause):
+        class FlakyWindowTicker(FlakyListing, MultiExpiryTicker):
+            pass
+
+        ticker = FlakyWindowTicker(self.FRAMES, spot=100.0)
+        ticker.empty = 1
+        monkeypatch.setattr("agent_stonks.options.yf.Ticker", lambda symbol: ticker)
+
+        data = fetch_option_window("AAPL", "week", now=self.NOW)
+        assert ticker.asks == 2
+        assert data["expiries"] == ["2026-10-16"]
 
 
 class TestCombineChains:

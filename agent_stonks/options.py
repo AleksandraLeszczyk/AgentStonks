@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import calendar
 import math
+import time
 from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
@@ -134,6 +135,29 @@ def _iv(table, strike: float) -> float:
     return float(value) if value == value else 0.0  # NaN check
 
 
+# Yahoo now and then answers the expirations request with an empty listing:
+# yfinance turns any error body (after its one retry of a 4xx with the other
+# cookie strategy) into "no expirations" rather than raising. It comes in
+# bursts -- several symbols failing within the same millisecond, each fine on
+# the next poll seconds later -- and was most of the options failures in
+# data/logs/main.log up to 2026-12-16. So ask once more, after a pause, before
+# giving up.
+_EXPIRATIONS_RETRY_SEC = 2.0
+
+
+def _expirations(ticker: "yf.Ticker") -> list[str]:
+    """The symbol's listed expiry dates (yfinance `options`), asked twice
+    before an empty answer counts."""
+    expirations = list(ticker.options)
+    if not expirations:
+        # A yfinance Ticker asks Yahoo again while its listing is empty.
+        time.sleep(_EXPIRATIONS_RETRY_SEC)
+        expirations = list(ticker.options)
+    if not expirations:
+        raise ValueError("no option expirations available (asked twice)")
+    return expirations
+
+
 def _download_chain(ticker: "yf.Ticker", expiry: str):
     """One expiry's raw chain (`.calls` / `.puts` frames) from yfinance."""
     chain = ticker.option_chain(expiry)
@@ -202,8 +226,7 @@ def fetch_option_chain(
     exposure per strike. Raises on failure (no expirations, no chain data, etc.)."""
     ticker = yf.Ticker(symbol)
     try:
-        expirations = list(ticker.options)
-        chosen_expiry = expiry or _select_expiry(expirations, max_dte)
+        chosen_expiry = expiry or _select_expiry(_expirations(ticker), max_dte)
         chain = _download_chain(ticker, chosen_expiry)
     except Exception as exc:
         log_fetch_failure(
@@ -268,9 +291,7 @@ def fetch_option_window(
     first, last = expiry_window(window, now)
     ticker = yf.Ticker(symbol)
     try:
-        expirations = sorted(ticker.options)
-        if not expirations:
-            raise ValueError("no option expirations available")
+        expirations = sorted(_expirations(ticker))
         chosen = [e for e in expirations if first <= date.fromisoformat(e) <= last]
         if not chosen:
             later = [e for e in expirations if date.fromisoformat(e) > last]
