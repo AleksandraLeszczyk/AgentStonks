@@ -1848,10 +1848,9 @@ def _add_overlay_series(
     """Forecasts that are not prices (`model_overlays._series`) as lines over
     the momentum panel in `row`, on a value axis of their own on its right.
 
-    Their own axis because they share no unit with the bars: Fast&Furious's
-    forecast is in bps per minute and a few hundredths of one, the bars are a
-    bar's move in dollars, and on the bars' axis the line would be flat at
-    zero. The axis is added as an overlay of the panel's (`overlaying`) rather
+    Their own axis because they share no unit with the bars: GoodMoments'
+    edge is in percentage points, the bars are a bar's move in dollars, and on
+    the bars' axis the line would be flat at zero. The axis is added as an overlay of the panel's (`overlaying`) rather
     than through `make_subplots(specs=secondary_y)`, which renumbers every
     later subplot's axes -- and the rest of this module addresses the price
     profile as `x2`/`y2`. `_center_overlay_zero` lines its zero up with the

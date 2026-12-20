@@ -56,11 +56,11 @@ What the live path has to supply
   daily table, which `highlow2_model.history_inputs` keeps;
 * SIP and IEX regular-session minute bars of the `HIST_SESSIONS` sessions
   before it (the 60-session median excursions, the 14-session volatility
-  curve) -- the tape cache `fastfurious_model.raw_history` keeps for
-  Fast&Furious and GoodMoments;
+  curve) -- the shared tape cache `minute_tapes.raw_history` keeps (GoodMoments
+  reads it too);
 * today's: in a replay the whole session from that cache, each decision cut at
   SIP < m - 15 and IEX < m by the notebook's own code; live, SIP to 15 minutes
-  ago and IEX to the last closed bar (`fastfurious_model.live_tapes`);
+  ago and IEX to the last closed bar (`minute_tapes.live_tapes`);
 * today's SIP pre-market, for the 1h model's two-hour momentum before 11:31;
 * for the 4h model, last night's HighLow2_5m option table, and on an FOMC day
   every FOMC session since 2024 (`_event_history`, cached for good).
@@ -709,10 +709,10 @@ def _hl2():
     return highlow2_model
 
 
-def _ff():
-    from . import fastfurious_model
+def _tapes():
+    from . import minute_tapes
 
-    return fastfurious_model
+    return minute_tapes
 
 
 def _credentials(key: "str | None", secret: "str | None") -> "tuple[str, str]":
@@ -879,7 +879,7 @@ def _session_day(symbol: str, day: pd.Timestamp, heads: "tuple[str, ...]",
         found = _days.get(memo)
     if found is not None:
         return found
-    hl2, ff = _hl2(), _ff()
+    hl2, tapes = _hl2(), _tapes()
     history = hl2.history_inputs(symbol, day, key, secret)
     sessions = history.sessions[hl2._ROLLUP_COLS]
     sessions = sessions[sessions.index < day]
@@ -893,7 +893,7 @@ def _session_day(symbol: str, day: pd.Timestamp, heads: "tuple[str, ...]",
     # Today's row is a placeholder: every daily statistic is shifted a day.
     daily = pd.concat([sessions, pd.DataFrame(index=pd.DatetimeIndex([day], name="date"))])
     past = sessions.index[-HIST_SESSIONS:]
-    raw = ff.raw_history(symbol, (day - pd.Timedelta(HIST_CALENDAR_DAYS, "D")).date(), day.date(), key, secret)
+    raw = tapes.raw_history(symbol, (day - pd.Timedelta(HIST_CALENDAR_DAYS, "D")).date(), day.date(), key, secret)
     sip = _minute_frame_of(raw["sip"], past)
     iex = _minute_frame_of(raw["iex"], past)
     have = pd.DatetimeIndex(sip["date"].unique())
@@ -958,13 +958,13 @@ def _today_tapes(symbol: str, day: pd.Timestamp, through: int, live: bool,
     in a replay, and live SIP to 15 minutes ago and IEX through bar `through`.
     The third value is False for a live fetch made before IEX's bar `through`
     was out (forecast from, not memoised)."""
-    ff = _ff()
+    tapes = _tapes()
     if live:
-        raw_sip, raw_iex, settled = ff.live_tapes(
+        raw_sip, raw_iex, settled = tapes.live_tapes(
             symbol, day.date(), through, key, secret, retries=None if wait else 0
         )
     else:
-        raw = ff.raw_history(symbol, day.date(), (day + pd.Timedelta(1, "D")).date(), key, secret)
+        raw = tapes.raw_history(symbol, day.date(), (day + pd.Timedelta(1, "D")).date(), key, secret)
         raw_sip, raw_iex, settled = raw["sip"], raw["iex"], True
     sip, iex = _minute_frame_of(raw_sip, [day]), _minute_frame_of(raw_iex, [day])
     if not live:

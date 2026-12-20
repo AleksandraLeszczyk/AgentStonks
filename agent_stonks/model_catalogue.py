@@ -50,7 +50,6 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from . import apple_models, intraday_vol_model, model_store
-from .config import FASTFURIOUS_BUNDLE_NAMES
 
 # The shared store beside the AgentStonks checkout, where every model family
 # resolves its files from (see `model_store.ModelStore`).
@@ -796,103 +795,6 @@ def _highlow2_spec(ticker: str) -> ModelSpec:
     )
 
 
-def _fastfurious_spec(ticker: str) -> ModelSpec:
-    # A ticker may run a variant saved under its own name
-    # (`fastfurious_model.BUNDLE_NAMES`, AAPL's amended re-run).
-    symbol = (ticker or apple_models.DEFAULT_TICKER).upper()
-    pattern = FASTFURIOUS_BUNDLE_NAMES.get(symbol, "fastfurious_{ticker}.joblib")
-    path = _saved_path("APPLE_FASTFURIOUS_MODEL", pattern, ticker)
-    amended = path.stem.endswith("_amended")
-    files = (
-        ModelFile("bundle", path),
-        ModelFile("metadata", path.with_suffix(".json")),
-    )
-    available, reason = _availability(files, "lightgbm", "scipy", "joblib")
-    meta = _read_json(path.with_suffix(".json"))
-    scores = meta.get("walk_forward_scores") or {}
-    # The headline is the 2026 walk-forward IC (monthly refits, every forecast
-    # out of sample) -- the README's own measure; R2 against forecasting zero
-    # is near nothing by construction (the forecasts are shrunk toward zero).
-    holdout = scores.get("2026") or {}
-    metrics: "dict[str, object]" = {}
-    for window in ("2025", "2026"):
-        for name in ("ic", "hit", "spread", "r2", "n"):
-            value = (scores.get(window) or {}).get(name)
-            if value is not None:
-                metrics[f"{window} walk-forward · {name}"] = value
-    params = meta.get("momentum_params") or {}
-    ranges = meta.get("range_params") or {}
-    model = apple_models.get(apple_models.FASTFURIOUS_KEY)
-    return ModelSpec(
-        key=apple_models.FASTFURIOUS_KEY,
-        label=model.label,
-        summary=model.summary,
-        ticker=ticker,
-        ticker_note="",
-        project="Fast&Furious, mirrors `fastfurious`",
-        predicts=(
-            "The **average 1-minute momentum over the next 30 minutes**, at the close of every "
-            "bar from 09:31 to 15:30, in units of the 30-minute move expected at that time of "
-            "day (the 14-day range times the share of the day's variance those minutes carry). "
-            "Beside it, the next two hours' high and low (a LightGBM pair, L1) for the stop."
-        ),
-        target=str(meta.get("target") or "y = log(close[t+30] / close[t]) / s30"),
-        algorithm=(
-            f"LightGBM, {params.get('objective', '?')} loss, {params.get('num_leaves', '?')} "
-            f"leaves, {params.get('n_estimators', '?')} trees, leaves of at least "
-            f"{params.get('min_child_samples', '?')} rows, averaged over seeds "
-            f"{', '.join(str(s) for s in meta.get('seeds') or []) or '?'}; range pair: LightGBM, "
-            f"{ranges.get('objective', '?')}, {ranges.get('num_leaves', '?')} leaves, "
-            f"{ranges.get('n_estimators', '?')} trees"
-        ),
-        family="LightGBM (3 seeds) + range pair",
-        consumers=(
-            "Apple Trader — momentum strategy (Fast&Furious rules)",
-            "Chart overlays — Fast&Furious momentum forecast and signals; 2-hour range",
-        ),
-        features=tuple(meta.get("momentum_features") or [])
-        + tuple(f for f in meta.get("range_features") or [] if f not in (meta.get("momentum_features") or [])),
-        inputs=(
-            "Today's session as the basic plan shows it at each bar's close — SIP to 15 minutes "
-            "back, IEX since — plus 60 sessions' time-of-day variance profile, 20 sessions' "
-            "outcomes at the same minute and volume curve, the 14-day range and the 126-day "
-            "high from ~200 days of SIP minute bars; last night's option positioning"
-            + (" and Yahoo's analyst notes (the amended re-run's momentum model reads both)"
-               if amended else " (the range pair only)")
-        ),
-        metrics=metrics,
-        headline=(
-            ("IC, 2026 walk-forward", f"{float(holdout['ic']):.3f}")
-            if holdout.get("ic") is not None else None
-        ),
-        files=files,
-        trained_at=str(meta.get("fit_end") or ""),
-        data_note=(
-            f"Fitted through {meta.get('fit_end', '?')} on {meta.get('fit_rows', '?')} origins "
-            "(every 5 minutes, the offset rotating by day) · test window 8 Sep – 9 Oct 2026"
-            if meta else ""
-        ),
-        versions={},
-        threshold=None,
-        requires=model.requires,
-        available=available,
-        unavailable_reason=reason,
-        caveat=(
-            "The amended re-run of the feature selection, a disclosed deviation: chosen on "
-            "April-December 2025 (rank correlation 0.047 with the next half hour), it fell to "
-            "-0.002 on 2026 -- where the original recipe held 0.030 -- and was +0.02 on the "
-            "24-session test month, which had been seen before the re-run. Traded by its "
-            "re-chosen rules it made +$334 on 2026 and beat only 43.5% of placebo runs; "
-            "holding the stock made more. The notebook's verdict: it rescues nothing."
-            if amended else
-            "A weak ranking edge: the forecast's rank correlation with the next half hour is "
-            "0.03 on 2025 and on 2026, with lower 95% bounds just under zero, and -0.03 on "
-            "the 24-session test month. Traded by notebook 06's rules it broke even on 2026 "
-            "after costs and beat only 57% of placebo runs; holding the stock made more."
-        ),
-    )
-
-
 # Each GoodMoments notebook's verdict on its model and on the rules it chose
 # (FinNotebooks/GoodMoments/README.md), shown as the card's caveat.
 _GOODMOMENTS_CAVEATS = {
@@ -1317,7 +1219,6 @@ _BUILDERS = {
     apple_models.HIGHLOW2_KEY: _highlow2_spec,
     apple_models.HIGHLOW_CHAIN_KEY: _highlow_chain_spec,
     apple_models.MEDIANMOVE_KEY: _medianmove_spec,
-    apple_models.FASTFURIOUS_KEY: _fastfurious_spec,
     apple_models.GOODMOMENTS_KEY: _goodmoments_spec,
     apple_models.GOODMOMENTS3_KEY: _goodmoments3_spec,
     INTRADAY_VOL_KEY: _intraday_vol_spec,

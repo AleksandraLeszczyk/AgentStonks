@@ -91,7 +91,7 @@ from agent_stonks.config import (
 )
 from agent_stonks import apple_models, event_days, minute_momentum, trading_costs
 from agent_stonks.apple_models import (
-    STRATEGY_DAYRANGE, STRATEGY_MOMENTUM, STRATEGY_PROBABILITY, STRATEGY_ROOM,
+    STRATEGY_DAYRANGE, STRATEGY_PROBABILITY, STRATEGY_ROOM,
 )
 from agent_stonks.market_hours import MARKET_TZ
 
@@ -279,24 +279,10 @@ TUNABLES: "dict[str, Tunable]" = {
             "flatten_before_close_min", "Flatten before close (min)", 1, 60, 1,
             (1, 15, 2), "%d", integer=True,
         ),
-        # Fast&Furious's rules (the momentum strategy): only a grid on that
-        # model offers them, and only they are offered there (`axes_for`).
-        Tunable(
-            "ff_entry_quantile", "Entry threshold (quantile of the last 20 sessions)",
-            0.50, 0.995, 0.005, (0.90, 0.98, 0.02), "%.3f",
-        ),
-        Tunable(
-            "ff_stop_k", "Stop (× the forecast 2-hour drop)", 0.0, 5.0, 0.25,
-            (0.75, 2.0, 0.25),
-        ),
-        Tunable(
-            "ff_hold_minutes", "Hold after the last buy signal (min)", 1, 120, 1,
-            (15, 60, 15), "%d", integer=True,
-        ),
-        # GoodMoments' rules (the probability strategy), the same way: only a
-        # grid on that model offers them. The notebook's own grid was entry
-        # 0.02-0.10 x stop 0.2-0.75 x take 0.2 or none (`gm_exit` is not an
-        # axis: "off" is not a number on a grid).
+        # GoodMoments' rules (the probability strategy): only a grid on that
+        # model offers them, and only they are offered there (`axes_for`). The
+        # notebook's own grid was entry 0.02-0.10 x stop 0.2-0.75 x take 0.2 or
+        # none (`gm_exit` is not an axis: "off" is not a number on a grid).
         Tunable(
             "gm_enter", "Entry: edge at least", -0.20, 0.30, 0.005,
             (0.0, 0.10, 0.02), "%.3f",
@@ -446,9 +432,6 @@ SWEEPABLE: "tuple[str, ...]" = (
     "time_limit_minutes",
     "min_win_k",
     "position_pct",
-    "ff_entry_quantile",
-    "ff_stop_k",
-    "ff_hold_minutes",
     "gm_enter",
     "gm_take_k",
     "gm_take_min_k",
@@ -466,14 +449,10 @@ SWEEPABLE: "tuple[str, ...]" = (
 # the Simulate tab's sweep both list their pickers in.
 AXES: "tuple[str, ...]" = tuple(TUNABLES) + tuple(CHOICES)
 
-# The fields Fast&Furious's rules read, and so the only axes a grid on it can
+# The fields GoodMoments' rules read, and so the only axes a grid on it can
 # move -- a day-range field varied under it would queue the same replay many
 # times over (the signature leaves those out), and these varied under a
 # day-range model the same.
-MOMENTUM_AXES: "tuple[str, ...]" = (
-    "ff_entry_quantile", "ff_stop_k", "ff_hold_minutes", "position_pct",
-)
-# GoodMoments' fields, for the same reason.
 PROBABILITY_AXES: "tuple[str, ...]" = (
     "gm_enter", "gm_take_k", "gm_take_min_k", "gm_stop_k", "gm_confirm_bars", "gm_stop_raise",
     "time_limit_minutes", "position_pct",
@@ -488,7 +467,6 @@ HYBRID_LEVEL_AXES: "tuple[str, ...]" = ("buy_k", "breach_update", "breach_reach_
 # What a new grid on each rule set starts from.
 DEFAULT_AXES = {
     STRATEGY_DAYRANGE: ("buy_k", "sell_k"),
-    STRATEGY_MOMENTUM: ("ff_entry_quantile", "ff_stop_k"),
     STRATEGY_PROBABILITY: ("gm_enter", "gm_stop_k"),
     STRATEGY_ROOM: ("gm3_rr", "gm3_stop_k"),
 }
@@ -497,14 +475,12 @@ HYBRID_DEFAULT_AXES = ("gm_enter", "buy_k")
 
 def axes_for(model_key: "str | None", names) -> "list[str]":
     """`names`, narrowed to the axes the named model's rule set reads."""
-    if apple_models.strategy(model_key) == STRATEGY_MOMENTUM:
-        return [n for n in names if n in MOMENTUM_AXES]
     if apple_models.strategy(model_key) == STRATEGY_PROBABILITY:
         hybrid = HYBRID_LEVEL_AXES if apple_models.levels_of(model_key) else ()
         return [n for n in names if n in PROBABILITY_AXES or n in hybrid]
     if apple_models.strategy(model_key) == STRATEGY_ROOM:
         return [n for n in names if n in ROOM_AXES]
-    return [n for n in names if not n.startswith(("ff_", "gm_", "gm3_"))]
+    return [n for n in names if not n.startswith(("gm_", "gm3_"))]
 
 
 def default_axes(model_key: "str | None") -> "tuple[str, ...]":

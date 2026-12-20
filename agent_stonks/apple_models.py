@@ -23,16 +23,7 @@ them:
                      hands the trader the high and low *after* 9:35 instead,
                      marked as starting after the opening window, so the
                      trader measures breaches on the bars after it.
-`fastfurious`        Fast&Furious's forecast of a different kind of number:
-                     the average momentum of the next 30 minutes, made at the
-                     close of every minute from 09:31 to 15:30, with a forecast
-                     of the next two hours' high and low beside it. It drives
-                     its own rule set (`STRATEGY_MOMENTUM`): buy when the
-                     forecast is in the top 10% of the last 20 sessions', a
-                     stop under the forecast low, out 30 minutes after the
-                     last signal. Its bundle carries `kind="fastfurious"` and
-                     the forecasts come from `fastfurious_model`.
-`goodmoments`        GoodMoments' forecast of another kind of number again: at
+`goodmoments`        GoodMoments' forecast of another kind of number: at
                      the close of every minute, the probability that a later
                      bar of the session trades 0.2 ADR above this one's close,
                      beside the same trees' probability on the clock and
@@ -82,7 +73,9 @@ them:
                      `apple_trader.HighLowGoodMomentsTrader` trades it.
 
 Every model that used to sit beside them has been removed -- most recently
-the HighLow2 + GoodMoments hybrid (`highlow2_goodmoments`, 2026-12-20) and
+Fast&Furious (`fastfurious`, 2026-12-20, the only model with momentum rules;
+its shared SIP + IEX tape cache lives on in `minute_tapes`), the HighLow2 +
+GoodMoments hybrid (`highlow2_goodmoments`, 2026-12-20) and
 TimeToChange3's day-range forecast (`dayrange`, 2026-10-25), whose arithmetic
 for moving a range intraday lives on in `day_range` because the HighLow models
 share it. A stored SimLab record naming a removed model is refused rather than
@@ -103,8 +96,8 @@ in `Code/Models`) is the whole change needed to offer it.
 
 `AppleModel.strategy` names which rule set a model drives, and
 `apple_trader.build_trader` turns it into a state machine: the two range
-models drive the day-range rules (two resting levels), Fast&Furious the
-momentum rules (a per-minute signal), GoodMoments the probability rules (a
+models drive the day-range rules (two resting levels), GoodMoments the
+probability rules (a
 per-minute edge, a take and a stop in ADRs) and GoodMoments3 the room rules (a
 per-minute forecast of the next two hours' high and low, bought when there is
 more room up than down). A caller written for one of them
@@ -127,7 +120,6 @@ from .config import APPLE_TRADER_MODEL
 
 # The rule sets a model can drive.
 STRATEGY_DAYRANGE = "dayrange"
-STRATEGY_MOMENTUM = "momentum"
 STRATEGY_PROBABILITY = "probability"
 STRATEGY_ROOM = "room"
 
@@ -172,15 +164,6 @@ HIGHLOW_TICKERS = (DEFAULT_TICKER, "INTC", "MU", "NVDA", "AMGN", "TMO", "AMD", "
 # `_build_bundle` refuses a bundle whose shipped blend (either head) reads
 # anything but the base and pre-market groups.
 HIGHLOW2_TICKERS = (DEFAULT_TICKER, "GOOG")
-
-# Which symbols Fast&Furious has saved a bundle for (`fastfurious_<TICKER>.*`):
-# AAPL (fitted through 2026-09-04; the app reads the amended re-run,
-# `fastfurious_AAPL_amended`, saved 2026-10-21 -- `fastfurious_model.BUNDLE_NAMES`).
-# GOOGL, MSFT, AMZN, META were processed as a training pool and made the model
-# worse; NVDA has a bundle (2026-10-14) that is not wired up. Adding one is
-# this tuple plus its two files in `Code/Models`, and -- since the option
-# tables are read -- the ticker's entry in `option_positioning.NOTEBOOK_OPTIONS`.
-FASTFURIOUS_TICKERS = (DEFAULT_TICKER,)
 
 # Which symbols GoodMoments has saved a bundle for (`goodmoments_<TICKER>.*`,
 # plus the `_timevol` twin its rules read the edge against): AAPL (fitted
@@ -316,23 +299,6 @@ def _highlow2_path(ticker: str = DEFAULT_TICKER) -> Path:
     return highlow2_model.model_path(ticker)
 
 
-def _load_fastfurious(ticker: str = DEFAULT_TICKER) -> "dict | None":
-    """The Fast&Furious bundle for one ticker, imported late (LightGBM)."""
-    try:
-        from . import fastfurious_model
-    except ImportError:
-        return None
-    return fastfurious_model.load_bundle(ticker)
-
-
-def _fastfurious_path(ticker: str = DEFAULT_TICKER) -> Path:
-    try:
-        from . import fastfurious_model
-    except ImportError:
-        return Path(f"fastfurious_{(ticker or DEFAULT_TICKER).upper()}.joblib")
-    return fastfurious_model.model_path(ticker)
-
-
 def _load_goodmoments(ticker: str = DEFAULT_TICKER) -> "dict | None":
     """The GoodMoments bundle for one ticker (the saved model and its
     time-and-volatility twin), imported late (LightGBM, SciPy)."""
@@ -465,7 +431,6 @@ def _highlow_goodmoments_unavailable(ticker: str = DEFAULT_TICKER) -> str:
 
 HIGHLOW_KEY = "highlow"
 HIGHLOW2_KEY = "highlow2"
-FASTFURIOUS_KEY = "fastfurious"
 GOODMOMENTS_KEY = "goodmoments"
 GOODMOMENTS3_KEY = "goodmoments3"
 HIGHLOW_CHAIN_KEY = "highlow_chain"
@@ -597,40 +562,6 @@ MODELS: "dict[str, AppleModel]" = {
         path=_medianmove_path,
         unavailable=_medianmove_unavailable,
         rules_of=_medianmove_rules_of,
-    ),
-    FASTFURIOUS_KEY: AppleModel(
-        key=FASTFURIOUS_KEY,
-        label="Fast&Furious model",
-        summary=(
-            "FinNotebooks' Fast&Furious forecast of the average momentum of the next 30 "
-            "minutes, made at the close of every minute from 09:31 to 15:30 -- not a range "
-            "made once in the morning. AAPL runs the amended re-run of its feature selection "
-            "(since 21 Oct 2026): last night's option table measured from the live price "
-            "(call and put walls, dealer gamma there and at the close, the 1-day and 30-day "
-            "implied vol, the put/call volume), the analysts' consensus target and the days "
-            "since the last up- or downgrade, and today's session as a live trader on a "
-            "basic plan sees it (SIP to 15 minutes ago, IEX since): the gap, the opening "
-            "range, realised volatility and volume against their norms, the time of day and "
-            "this minute's recent history. LightGBM, Huber loss, three seeds; a second "
-            "LightGBM pair forecasts the next two hours' high and low for the stop. Its "
-            "ranking edge is small and did not hold -- a rank correlation of 0.047 with the "
-            "next half hour on April-December 2025, where its features were chosen, -0.002 "
-            "on 2026 and +0.02 on its 24-session test month. It drives its own rules: buy "
-            "when the forecast is in the top 10% of the last 20 sessions', a stop 2 × the "
-            "forecast 2-hour drop under the fill, out 30 minutes after the last signal. The "
-            "notebook's verdict on the re-run: it rescues nothing -- on 2026 it beat fewer "
-            "than half of its placebos, and holding AAPL made more."
-        ),
-        requires=(
-            "LightGBM, SciPy and joblib, Alpaca credentials for ~200 days of SIP and IEX "
-            "minute bars and today's live ones, last night's option tables (the contract "
-            "list, ~4 months of daily option bars and Yahoo's ^IRX), and Yahoo's analyst "
-            "notes (yfinance)"
-        ),
-        strategy=STRATEGY_MOMENTUM,
-        tickers=FASTFURIOUS_TICKERS,
-        load=_load_fastfurious,
-        path=_fastfurious_path,
     ),
     GOODMOMENTS_KEY: AppleModel(
         key=GOODMOMENTS_KEY,

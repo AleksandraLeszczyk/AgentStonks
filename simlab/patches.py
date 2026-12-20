@@ -58,19 +58,15 @@ SIP session closes, the contract list, the daily option bars and ^IRX) are all
 cut at the previous close of the session date they are handed, never the wall
 clock, and cached under ``data/option_positioning/``. A positioning row is only
 ever built for a close that is over on the real clock.
-And for ``fastfurious_model``, which forecasts at every bar: a replayed
-session's own SIP and IEX minute bars are read whole from its cache
-(``data/fastfurious/``) or Alpaca and cut, minute by minute, at SIP 15 bars
-back and IEX through the bar -- the live view of that minute -- so a replay of
-any dataset forecasts from the tape the model was fitted on, not the dataset's.
-Only a session that is today on the real clock is fetched live. Its option
-tables come from the shared option cache, each cut at the close before the
-session it serves, and Yahoo's analyst notes are filtered to those stamped
-before each bar's close, as for ``goodmoments_model`` below.
-``goodmoments_model`` reads the same two tapes the same way (sharing that
-cache), last night's option table from the shared option cache, cut at the
-previous close, and Yahoo's analyst table filtered to the notes stamped before
-each bar's close.
+And for the models that forecast at every bar (``goodmoments_model``,
+``goodmoments3_model``): a replayed session's own SIP and IEX minute bars are
+read whole from the shared cache (``minute_tapes``, ``data/minute_tapes/``) or
+Alpaca and cut, minute by minute, at SIP 15 bars back and IEX through the bar
+-- the live view of that minute -- so a replay of any dataset forecasts from
+the tape the model was fitted on, not the dataset's. Only a session that is
+today on the real clock is fetched live. Last night's option table comes from
+the shared option cache, cut at the previous close, and Yahoo's analyst table
+is filtered to the notes stamped before each bar's close.
 
 ``market_fall`` (Apple Trader's SPY circuit breaker) is not
 patched either: a past session is read whole from the same tape cache and cut

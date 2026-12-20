@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from agent_stonks import fastfurious_model as ff
+from agent_stonks import minute_tapes as tapes
 from agent_stonks import market_fall as mf
 from agent_stonks.market_hours import MARKET_TZ
 
@@ -192,8 +192,8 @@ class TestRead:
             inside = whole[(stamps >= first) & (stamps < before)]
             return {"sip": inside, "iex": inside}
 
-        monkeypatch.setattr(ff, "raw_history", raw_history)
-        monkeypatch.setattr(ff, "_today_et", lambda: DAY)
+        monkeypatch.setattr(tapes, "raw_history", raw_history)
+        monkeypatch.setattr(tapes, "today_et", lambda: DAY)
         return calls
 
     def test_a_replay_cannot_see_past_the_bar(self, monkeypatch):
@@ -222,9 +222,9 @@ class TestRead:
             asked.append((symbol, day, through, retries))
             return iex[:0], iex, settled
 
-        monkeypatch.setattr(ff, "raw_history", lambda *a, **k: {"sip": history, "iex": history})
-        monkeypatch.setattr(ff, "live_tapes", live_tapes)
-        monkeypatch.setattr(ff, "_today_et", lambda: DAY)
+        monkeypatch.setattr(tapes, "raw_history", lambda *a, **k: {"sip": history, "iex": history})
+        monkeypatch.setattr(tapes, "live_tapes", live_tapes)
+        monkeypatch.setattr(tapes, "today_et", lambda: DAY)
         return asked
 
     def test_today_is_fetched_at_the_bar_and_never_waited_for(self, monkeypatch):
@@ -246,8 +246,8 @@ class TestRead:
             asked.append(a)
             raise RuntimeError("HTTP 500")
 
-        monkeypatch.setattr(ff, "raw_history", refused)
-        monkeypatch.setattr(ff, "_today_et", lambda: DAY)
+        monkeypatch.setattr(tapes, "raw_history", refused)
+        monkeypatch.setattr(tapes, "today_et", lambda: DAY)
         for _ in range(2):
             with pytest.raises(mf.Unavailable, match="HTTP 500"):
                 mf.read(DAY, 10)

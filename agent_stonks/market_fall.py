@@ -22,8 +22,8 @@ its size, and 11-17's -1.4% then read as an unremarkable day.
 Each read is the tape the live app has at the close of that bar, in a replay as
 well: SIP's bars from 15 minutes back (the basic plan's delay) and IEX's up to
 the bar. The open is SIP's first bar once it can be had and IEX's before that;
-the price is IEX's newest bar. The tapes are `fastfurious_model`'s, so SPY's
-history is cached with the other symbols' under data/fastfurious/.
+the price is IEX's newest bar. The tapes are `minute_tapes`', so SPY's
+history is cached with the other symbols' under data/minute_tapes/.
 
 Nothing here reads the wall clock to decide what a replay may see: a past
 session is read whole from the cache and cut at the bar it is asked about.
@@ -102,11 +102,10 @@ class SpyMove:
         return self.drop_pct < 0 and -self.drop_pct > float(k) * self.usual_drop_pct
 
 
-def _ff():
-    # Late: the forecast module is heavy and only this rule needs it here.
-    from . import fastfurious_model
+def _tapes():
+    from . import minute_tapes
 
-    return fastfurious_model
+    return minute_tapes
 
 
 def minute_of(ts) -> int:
@@ -264,7 +263,7 @@ def _usual_for(day: date, key, secret) -> "tuple[np.ndarray, np.ndarray]":
     found = _usual.get(day)
     if found is None:
         first = day - timedelta(days=HISTORY_CALENDAR_DAYS)
-        sip = _ff().raw_history(SYMBOL, first, day, key, secret)["sip"]
+        sip = _tapes().raw_history(SYMBOL, first, day, key, secret)["sip"]
         found = (usual_moves(sip, day), usual_drops(sip, day))
         _remember(_usual, day, found)
     return found
@@ -272,14 +271,14 @@ def _usual_for(day: date, key, secret) -> "tuple[np.ndarray, np.ndarray]":
 
 def _past_tapes(day: date, minute: int, key, secret) -> "tuple[pd.DataFrame, pd.DataFrame]":
     """A past session's tapes as they stood at the close of bar `minute`."""
-    ff = _ff()
+    tapes = _tapes()
     whole = _sessions.get(day)
     if whole is None:
-        raw = ff.raw_history(SYMBOL, day, day + timedelta(days=1), key, secret)
+        raw = tapes.raw_history(SYMBOL, day, day + timedelta(days=1), key, secret)
         whole = (raw["sip"], raw["iex"])
         _remember(_sessions, day, whole)
     sip, iex = whole
-    return sip[_minutes(sip) <= minute - ff.L], iex[_minutes(iex) <= minute]
+    return sip[_minutes(sip) <= minute - tapes.L], iex[_minutes(iex) <= minute]
 
 
 def read(day: date, minute: int, key: "str | None" = None, secret: "str | None" = None) -> SpyMove:
@@ -299,9 +298,9 @@ def read(day: date, minute: int, key: "str | None" = None, secret: "str | None" 
             raise Unavailable(failed[1])
         try:
             usual, usual_drop = _usual_for(day, key, secret)
-            ff = _ff()
-            if day >= ff._today_et():
-                sip, iex, settled = ff.live_tapes(SYMBOL, day, minute, key, secret, retries=0)
+            tapes = _tapes()
+            if day >= tapes.today_et():
+                sip, iex, settled = tapes.live_tapes(SYMBOL, day, minute, key, secret, retries=0)
                 move = move_at(sip, iex, minute, usual, usual_drop)
                 if settled:
                     _remember(_live, memo, move)

@@ -1238,7 +1238,7 @@ def _agent_momentum(state, sym_state) -> "tuple[int, str]":
             running = (getattr(state, "apple_trader_levels", None) or {}) if state.agent_running else {}
             config = running.get("config") or getattr(state, "apple_trader_config", None)
         name = _personality_label(personality).split(" (")[0]
-        # Fast&Furious and GoodMoments read their own forecasts, not the tape's
+        # GoodMoments and GoodMoments3 read their own forecasts, not the tape's
         # N-bar momentum.
         day_range = getattr(config, "strategy", None) == apple_models.STRATEGY_DAYRANGE
         confirm = int(getattr(config, "momentum_confirmation_bars", 0) or 0) if day_range else 0
@@ -1438,10 +1438,9 @@ def _live_chart_controls() -> None:
                 "On 1Min bars the dark band at ± is the mean + 1σ of the absolute "
                 "one-minute move at that time of day over the last five sessions "
                 "(±5 minutes pooled), measured once a day on ▶ Start. With the "
-                "**Fast&Furious** model prediction selected, the yellow line is "
-                "its forecast of the next 30 minutes' average move, in bps per "
-                "minute on the right-hand axis, between its buy (green) and sell "
-                "(red) thresholds.\n"
+                "**GoodMoments** model prediction selected, the lime line is its "
+                "edge, in percentage points on the right-hand axis, with its "
+                "entry threshold.\n"
                 "- **Momentum Δ** — this bar's momentum minus the previous bar's: "
                 "above zero the move is speeding up (or a fall is easing), below "
                 "zero it is slowing (or a fall is steepening). Its dark band is the "
@@ -4014,21 +4013,6 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "The weak-trade breaker can instead hold the entries only until the forecast is "
             "revised — see the box below. A position held when one trips keeps its exits."
         ),
-        "momentum": (
-            "At the close of every bar from 09:31 to 15:30 the model forecasts the average "
-            "momentum of the **next 30 minutes**, and the rules act on it straight away — "
-            "no levels.\n\n"
-            "- **Buy** — when the forecast is in the top few percent of what it said over "
-            "the last 20 sessions (the threshold below), at market.\n"
-            "- **Hold** — for a fixed time after the last buy signal; a fresh one restarts "
-            "the clock.\n"
-            "- **Sell** — when the clock runs out, on a sell signal, at the stop, or at the "
-            "closing flatten.\n\n"
-            "Notebook 06's rules, long side only. Their record: +$2,092 on 2025 (where they "
-            "were chosen), +$116 on 2026 to 4 September, +$191 on the test month, at "
-            "$10,000 a trade after 1 bp a side — and in the notebook's own words, no edge "
-            "out of sample that luck does not also produce."
-        ),
         "probability": (
             "At the close of every bar the model says how likely it is that a later bar today "
             "trades **0.2 ADR above** this one's close, and the same trees say it again from the "
@@ -4104,59 +4088,6 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "nothing is bought after 09:35. A restart the same day votes with the forecast the "
             "earlier run made at 9:35, not a new one."
         ),
-        "model_fastfurious": (
-            "A different strategy from the range models: no levels, a signal every minute.\n\n"
-            "- AAPL runs the **amended** re-run of the notebook's feature selection: today's "
-            "session as the basic plan shows it (**SIP up to 15 minutes ago and IEX since**, "
-            "fetched from Alpaca every minute, whatever the stream's feed), last night's "
-            "option table (shared, under `data/option_positioning/`) and Yahoo's analyst "
-            "notes (refreshed hourly).\n"
-            "- Without last night's option table there is no forecast: the agent waits and "
-            "asks again every 5 minutes.\n"
-            "- The stop is sized by a second model's forecast of the next two hours' low.\n"
-            "- At ▶ Start it needs ~200 days of SIP and IEX minute bars (cached under "
-            "`data/fastfurious/`, tens of seconds the first time), the last 21 nights' option "
-            "tables, and forecasts the last 20 sessions to set today's threshold — in the "
-            "background when the agent is started before the open.\n"
-            "- A stop does **not** end the day here: the next buy waits until the forecast "
-            "has left the buy zone, as in the notebook.\n"
-            "- The defaults are the amended re-run's rules, never swept on this app's tape; "
-            "the threshold, the stop and the hold are axes on ML Lab's Tuning tab. The "
-            "notebook's verdict on the re-run: no edge on 2026 beyond luck."
-        ),
-        "ff_entry_quantile": (
-            "How extreme the forecast has to be to buy: the quantile of |forecast| over "
-            "every minute of the last 20 sessions.\n\n"
-            "- **0.90** (the amended re-run's pick) buys on the top 10% — about two trades "
-            "every three days. The original recipe's rules used 0.95.\n"
-            "- The forecast is shrunk toward zero, so its rank carries the information, "
-            "not its size: the threshold follows what the model has been saying lately.\n"
-            "- A forecast at or under minus the same threshold is a sell signal."
-        ),
-        "ff_hold_minutes": (
-            "How long a position is held after the last buy signal. Every fresh signal "
-            "while it is held restarts the clock.\n\n"
-            "- **30** is the forecast's own horizon and the notebook's rule."
-        ),
-        "ff_stop_k": (
-            "A stop under the fill, in multiples of the forecast drop over the next two "
-            "hours (from the bar the signal came on).\n\n"
-            "- **2** is the amended re-run's pick (chosen among 0.75, 1, 1.5 and 2 on "
-            "April–December 2025; on 2026 it made more than no stop). The original recipe's "
-            "rules used 1.5.\n"
-            "- Checked on each closed bar's low and sold at market after it — the "
-            "notebook's resting stop fills at the stop, so expect a worse fill here.\n"
-            "- After a stop, the next buy waits for the forecast to leave the buy zone.\n"
-            "- **0** switches it off."
-        ),
-        "ff_exit_on_sell_signal": (
-            "Close a long as soon as the forecast is at or under minus the entry "
-            "threshold.\n\n"
-            "- **Off** is the amended re-run's chosen system, long only: a long leaves on the "
-            "clock, the stop or the flatten.\n"
-            "- **On** is the original recipe's (it reverses into a short there; this ledger "
-            "only holds longs, so it closes)."
-        ),
         "model_goodmoments": (
             "A different strategy from the range models: no levels, a forecast every minute.\n\n"
             "- It reads today's session as the basic plan shows it: **SIP up to 15 minutes ago "
@@ -4169,9 +4100,9 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- **NVDA** also reads QQQ, SMH, AMD, AVGO, TSM and MU the same way, SIP's trade "
             "counts, Yahoo's earnings dates and the nearest expiry's pin; **MU** reads SMH. "
             "A forecast takes about 1.6 s on NVDA, 1 s elsewhere.\n"
-            "- At ▶ Start it needs ~130 days of SIP and IEX minute bars (shared with "
-            "Fast&Furious under `data/fastfurious/`) — fetched in the background when the "
-            "agent is started before the open.\n"
+            "- At ▶ Start it needs ~130 days of SIP and IEX minute bars (the shared minute "
+            "tapes under `data/minute_tapes/`) — fetched in the background when the agent is "
+            "started before the open.\n"
             "- A stop does **not** end the day: entries pause for 15 minutes, as in the "
             "notebook.\n"
             "- The edge is measured against a time-and-volatility model the notebook did not "
@@ -4265,7 +4196,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- It also reads last night's option table (the shared option cache) and, for AMD, "
             "Yahoo's analyst actions; MU's also reads LRCX's history and SMH's tapes, and the "
             "last 20 pre-markets. At ▶ Start it needs ~130 days of SIP and IEX minute bars "
-            "(shared with Fast&Furious under `data/fastfurious/`), fetched in the background "
+            "(the shared minute tapes under `data/minute_tapes/`), fetched in the background "
             "when the agent is started before the open; its own cache is `data/goodmoments3/`.\n"
             "- Not on half days: the model was fitted on full sessions."
         ),

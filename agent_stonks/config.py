@@ -954,48 +954,6 @@ APPLE_TRADER_BRIEFING_WAIT_BARS = 10
 # 5% of minutes, so 0.10 refuses most buys made while the price is still
 # sliding and waits for the fall to flatten out. Not swept either.
 APPLE_TRADER_MAX_FALL_K = 0.10
-# Fast&Furious (`apple_models.FASTFURIOUS_KEY`, `apple_trader.FastFuriousTrader`):
-# a forecast of the next 30 minutes' average momentum at the close of every
-# bar, and the rules the amended re-run picked for AAPL's model
-# (`fastfurious_AAPL_amended`, since 2026-10-21; `experiments/selection/
-# evaluate_amended.py`) -- the best Sharpe of daily P&L over April-December
-# 2025 among the same 64 candidates with at least 50 trades:
-#
-#   * enter when the forecast is at or above the ENTRY_QUANTILE of |forecast|
-#     over the previous 20 sessions' every minute (the threshold adapts to the
-#     scale of the model's output);
-#   * a stop STOP_K x the forecast 2-hour adverse excursion under the fill;
-#   * out HOLD_MINUTES after the last signal (a fresh one restarts the clock),
-#     at the close at the latest; long only, so a sell signal does not close
-#     the long (EXIT_ON_SELL_SIGNAL off).
-#
-# Long only is this ledger's own side, so these are the notebook's trades
-# exactly. $10,000 a trade, 1 bp a side:
-#
-#   window                 trades  win   net bps/trade  net P&L   beats placebos
-#   Apr-Dec 2025 (chosen)    110   69%       13.0       +1,426        94.5%
-#   2026 to 4 Sep            120   53%        2.8         +334        43.5%
-#   8 Sep - 9 Oct             14   57%       19.5         +273        91.5%
-#
-# The notebook's verdict on the re-run: it "rescues nothing" -- the momentum
-# IC fell to -0.002 on 2026 (the original recipe's held 0.030), the 2026 P&L
-# beats fewer than half of the placebos, and holding AAPL through every session
-# made more (+999 on 2026, +572 on the test month). 2026 and the test month had
-# been seen before the re-run, so they are a second look, not a clean test.
-#
-# The original recipe's rules (`fastfurious_AAPL`, notebook 06, chosen on all
-# of 2025, trading both sides -- a sell signal closed a long): q 0.95, stop
-# 1.5, sell-signal exit on; long trades +2,092 / +116 / +191 on the same three
-# windows (249 / 111 / 21 trades). Not tuned here.
-#
-# Which saved recipe a ticker runs when not the notebook's own
-# `fastfurious_<TICKER>` (`fastfurious_model.BUNDLE_NAMES`; here so the model
-# catalogue can name the file without importing LightGBM).
-FASTFURIOUS_BUNDLE_NAMES = {"AAPL": "fastfurious_AAPL_amended.joblib"}
-APPLE_TRADER_FF_ENTRY_QUANTILE = 0.90
-APPLE_TRADER_FF_STOP_K = 2.0
-APPLE_TRADER_FF_HOLD_MINUTES = 30
-APPLE_TRADER_FF_EXIT_ON_SELL_SIGNAL = False
 # GoodMoments (`apple_models.GOODMOMENTS_KEY`, `apple_trader.GoodMomentsTrader`):
 # at the close of every bar, the model's probability that a later bar of the
 # session trades 0.2 ADR above this close, beside the same trees' probability on
@@ -1196,20 +1154,12 @@ MODEL_OVERLAY_COLORS: dict[str, str] = {
     # And the stop under that buy: red, because it is the one line on the chart
     # that marks a loss rather than an order meant to make money.
     "trader_stop": "#f87171",
-    # Fast&Furious's 2-hour high/low band, its entry signals and its buy
-    # threshold: green, away from every day-range blue -- a different question
-    # (the next two hours from each minute's price, not the session's extremes).
-    "fastfurious": "#4ade80",
-    # Its momentum forecast line, drawn over the momentum panel's green and red
-    # bars, so neither: yellow.
-    "fastfurious_forecast": "#facc15",
     # GoodMoments' edge line, its entry threshold and its buy markers: lime,
-    # away from the day-range blues, Fast&Furious's green and yellow and the
-    # fuchsia of yesterday's profile lines.
+    # away from the day-range blues and the fuchsia of yesterday's profile
+    # lines.
     "goodmoments": "#bef264",
     # GoodMoments3's 2-hour high/low band and its buy markers: amber, away from
-    # Fast&Furious's green band (the same question asked by another model) and
-    # from the agent's orange orders.
+    # the agent's orange orders.
     "goodmoments3": "#fbbf24",
 }
 

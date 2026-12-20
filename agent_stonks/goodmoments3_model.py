@@ -64,8 +64,8 @@ row with no value, as the notebook's grid does), the session statistics from the
 
 What the live path has to supply
 --------------------------------
-* ~130 calendar days of SIP and IEX minute bars before the session (shared with Fast&Furious and
-  GoodMoments: `fastfurious_model.raw_history`): 22 sessions for the daily statistics and the
+* ~130 calendar days of SIP and IEX minute bars before the session (shared with
+  GoodMoments: `minute_tapes.raw_history`): 22 sessions for the daily statistics and the
   norms, and every option contract's 120-day window for the option row.
 * Last night's option row (the call wall within 15% of spot, dealer gamma on a price grid, the
   30-day implied volatility), as GoodMoments builds and caches it (`goodmoments_model.positioning`).
@@ -333,10 +333,10 @@ def _gm():
     return goodmoments_model
 
 
-def _ff():
-    from . import fastfurious_model
+def _tapes():
+    from . import minute_tapes
 
-    return fastfurious_model
+    return minute_tapes
 
 
 # --- features (mirrors goodmoments3.features) -----------------------------------------
@@ -709,7 +709,7 @@ def premarket_bars(symbol: str, day: pd.Timestamp, through: int, key: "str | Non
             if found is not None:
                 return (pd.DataFrame(found["sip"], columns=PM_COLS),
                         pd.DataFrame(found["iex"], columns=PM_COLS), True)
-    key, secret = _ff()._credentials(key, secret)
+    key, secret = _tapes().credentials(key, secret)
     sip_through = -1 if not live else min(int(through) - L, -1)
     sip, iex = _fetch_premarket(symbol, pd.Timestamp(day).date(), sip_through, key, secret)
     complete = sip_through >= -1
@@ -756,7 +756,7 @@ def fomc_rows_before(bundle: dict, symbol: str, day: pd.Timestamp, key: "str | N
                 cache = {"layout": CACHE_LAYOUT, "rows": {}}
             missing = [d for d in later if f"{d:%Y-%m-%d}" not in cache["rows"]]
             for d in missing:
-                raw = _ff().raw_history(symbol, (d - pd.Timedelta(days=FOMC_REACH_DAYS)).date(),
+                raw = _tapes().raw_history(symbol, (d - pd.Timedelta(days=FOMC_REACH_DAYS)).date(),
                                         (d + pd.Timedelta(days=1)).date(), key, secret)
                 minutes, report = _gm().clean_sessions(raw["sip"])
                 row = fomc_row(minutes, report, pd.Timestamp(d).as_unit("ns"))
@@ -832,7 +832,7 @@ def _session_day(bundle: dict, symbol: str, day: pd.Timestamp, key: "str | None"
     if found is not None:
         return found
     before = day.date()
-    raw = _ff().raw_history(symbol, before - timedelta(days=HISTORY_CALENDAR_DAYS), before, key, secret)
+    raw = _tapes().raw_history(symbol, before - timedelta(days=HISTORY_CALENDAR_DAYS), before, key, secret)
     minutes, report, daily = _gm().history_frames(raw["sip"])
     min_prior = int(bundle.get("min_prior") or MIN_PRIOR_SESSIONS)
     if len(daily) < min_prior:
@@ -856,13 +856,13 @@ def _session_day(bundle: dict, symbol: str, day: pd.Timestamp, key: "str | None"
                  k=_gm().iex_scale(raw["sip"], raw["iex"], report, day))
     if bundle.get("peer"):
         peer = bundle["peer"]
-        peer_raw = _ff().raw_history(peer, before - timedelta(days=HISTORY_CALENDAR_DAYS), before, key, secret)
+        peer_raw = _tapes().raw_history(peer, before - timedelta(days=HISTORY_CALENDAR_DAYS), before, key, secret)
         peer_minutes, _ = _gm().clean_sessions(peer_raw["sip"], min_bars=0)
         built.corr = peer_corr(daily, _gm().daily_candles(peer_minutes), day)
         if not np.isfinite(built.corr):
             raise ValueError(f"{peer}'s history before {day.date()} has gaps: no 20-session correlation.")
     for sym in bundle.get("context") or ():
-        ctx_raw = _ff().raw_history(sym, before - timedelta(days=HISTORY_CALENDAR_DAYS), before, key, secret)
+        ctx_raw = _tapes().raw_history(sym, before - timedelta(days=HISTORY_CALENDAR_DAYS), before, key, secret)
         ctx_minutes, _ = _gm().clean_sessions(ctx_raw["sip"], min_bars=0)
         ev = minute_norms(ctx_minutes, report, day)["ev"]
         if not np.isfinite(ev).all():
@@ -976,10 +976,10 @@ def session_forecasts(
 
     settled = True
     if live:
-        raw_sip, raw_iex, settled = _ff().live_tapes(symbol, day.date(), last, key, secret,
+        raw_sip, raw_iex, settled = _tapes().live_tapes(symbol, day.date(), last, key, secret,
                                                      retries=None if wait else 0)
     else:
-        raw = _ff().raw_history(symbol, day.date(), day.date() + timedelta(days=1), key, secret)
+        raw = _tapes().raw_history(symbol, day.date(), day.date() + timedelta(days=1), key, secret)
         raw_sip, raw_iex = raw["sip"], raw["iex"]
         if len(raw_sip) < _gm().MIN_SESSION_BARS:
             raise ValueError(
@@ -1011,9 +1011,9 @@ def _context_stats(sym: str, inputs: dict, day: pd.Timestamp, last: int, live: b
     bar `last` - 15 and IEX through `last` (not waiting for a bar IEX has not printed); a replay,
     the whole day from the shared cache, cut at the same seam."""
     if live:
-        raw_sip, raw_iex, _ = _ff().live_tapes(sym, day.date(), last, key, secret, retries=0)
+        raw_sip, raw_iex, _ = _tapes().live_tapes(sym, day.date(), last, key, secret, retries=0)
     else:
-        raw = _ff().raw_history(sym, day.date(), day.date() + timedelta(days=1), key, secret)
+        raw = _tapes().raw_history(sym, day.date(), day.date() + timedelta(days=1), key, secret)
         raw_sip, raw_iex = raw["sip"], raw["iex"]
     iex = _gm().session_tape(raw_iex)
     if iex is None:

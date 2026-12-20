@@ -337,9 +337,7 @@ def _render_apple_rules() -> None:
                         f"naming this model on {symbol} will fail until it is available."
                     )
                     continue
-                if bundle.get("kind") == "fastfurious":
-                    _render_fastfurious_bundle(bundle)
-                elif bundle.get("kind") == "goodmoments":
+                if bundle.get("kind") == "goodmoments":
                     _render_goodmoments_bundle(bundle)
                     # A hybrid's levels model rides along under its key.
                     if model.levels_of and bundle.get(model.levels_of):
@@ -347,26 +345,6 @@ def _render_apple_rules() -> None:
                         _render_range_bundle(bundle[model.levels_of])
                 else:
                     _render_range_bundle(bundle)
-
-
-def _render_fastfurious_bundle(bundle: dict) -> None:
-    """Fast&Furious's provenance: a ranking score per walk-forward year, no
-    dollar error -- it forecasts momentum, not a price."""
-    metadata = bundle.get("metadata") or {}
-    scores = metadata.get("walk_forward_scores") or {}
-    cols = st.columns(4)
-    cols[0].metric("Fitted through", str(metadata.get("fit_end", "?")))
-    cols[1].metric("IC 2025", f"{(scores.get('2025') or {}).get('ic', float('nan')):.3f}")
-    cols[2].metric("IC 2026", f"{(scores.get('2026') or {}).get('ic', float('nan')):.3f}")
-    cols[3].metric("Sign right 2026", f"{(scores.get('2026') or {}).get('hit', float('nan')):.1%}")
-    agent_note(
-        "IC is the rank correlation between the forecast and the next 30 minutes' return over "
-        "every minute of a year, from monthly walk-forward refits; on the 24-session test "
-        "month (8 Sep – 9 Oct 2026) it was -0.03 for the original recipe and +0.02 for the "
-        "amended re-run (`fastfurious_AAPL_amended`, chosen on April – December 2025)."
-    )
-    st.json({"walk_forward_scores": scores, "momentum_features": metadata.get("momentum_features"),
-             "range_features": metadata.get("range_features")}, expanded=False)
 
 
 def _render_goodmoments_bundle(bundle: dict) -> None:

@@ -11,9 +11,7 @@ Three rule sets. The range models (HighLow, HighLow2) drive the day-range
 rules of TimeToChange3's notebook 05 (`DayRangeTrader`): one forecast at 9:35
 of where the session's high and low
 will land, then two resting levels derived from it and nothing more asked of
-the model all day. Fast&Furious drives the momentum rules (`FastFuriousTrader`):
-a forecast of the next 30 minutes' momentum at every bar, bought when it is
-extreme. GoodMoments drives the probability rules (`GoodMomentsTrader`): at
+the model all day. GoodMoments drives the probability rules (`GoodMomentsTrader`): at
 every bar the chance of a +0.2 ADR rise before the close, bought when the model
 sees it likelier than the clock and volatility alone do, sold at +0.2 ADR, a
 stop or the close. GoodMoments3 drives the room rules (`GoodMoments3Trader`):
@@ -73,10 +71,6 @@ from .config import (
     APPLE_TRADER_BUY_K,
     APPLE_TRADER_CYCLE_SEC,
     APPLE_TRADER_BUY_STEP_K,
-    APPLE_TRADER_FF_ENTRY_QUANTILE,
-    APPLE_TRADER_FF_EXIT_ON_SELL_SIGNAL,
-    APPLE_TRADER_FF_HOLD_MINUTES,
-    APPLE_TRADER_FF_STOP_K,
     APPLE_TRADER_GM_COOLDOWN_BARS,
     APPLE_TRADER_GM_CONFIRM_BARS,
     APPLE_TRADER_GM_ENTER,
@@ -704,7 +698,7 @@ class AppleTraderConfig:
     # above its fill, whatever the gain; under the fill it is held for that
     # bar, the stop or the flatten (`DayRangeTrader._time_limit`). 0 is off,
     # which every record made before 2026-11-02 replays as. Read by the
-    # day-range and GoodMoments rules; Fast&Furious has its own clock.
+    # day-range and GoodMoments rules.
     time_limit_minutes: int = APPLE_TRADER_TIME_LIMIT_MINUTES
     # The gate the time above replaced (2026-09-29 to 2026-10-02), kept only so
     # a stored record replays and signs exactly as the run it describes: no take
@@ -875,24 +869,6 @@ class AppleTraderConfig:
     # nothing. Read by the day-range and GoodMoments rules; 0, what every
     # record made before 2026-12-03 replays as, holds whatever SPY does.
     sell_on_spy_drop_k: float = APPLE_TRADER_SELL_ON_SPY_DROP_K
-    # Fast&Furious's rules (`FastFuriousTrader`, the momentum strategy), read by
-    # no other model. Every day-range field above is ignored under it, and
-    # these are ignored under the day-range models. See the block in `config`.
-    #
-    # The entry threshold: the quantile of |forecast| over the previous 20
-    # sessions' every minute the forecast has to reach.
-    ff_entry_quantile: float = APPLE_TRADER_FF_ENTRY_QUANTILE
-    # The stop, in multiples of the forecast 2-hour drop from the signal bar's
-    # price (the range model's `down_hat`), hung under the fill. 0 switches it
-    # off -- and with it the need for last night's option table.
-    ff_stop_k: float = APPLE_TRADER_FF_STOP_K
-    # How long a position is held after the last buy signal; a fresh one
-    # restarts the clock. The notebook's 30 is its forecast horizon.
-    ff_hold_minutes: int = APPLE_TRADER_FF_HOLD_MINUTES
-    # Whether a forecast at or under minus the threshold closes a long -- the
-    # notebook system's reversal into a short, which this long-only ledger
-    # reads as a close. Off is its long-only variant.
-    ff_exit_on_sell_signal: bool = APPLE_TRADER_FF_EXIT_ON_SELL_SIGNAL
     # GoodMoments' rules (`GoodMomentsTrader`, the probability strategy), read
     # by no other model -- notebook 4's design 2 by default. See the block in
     # `config`.
@@ -1140,27 +1116,7 @@ class AppleTraderConfig:
                 f"below buy_k {self.buy_k!r} — both are distances *below* the predicted "
                 "high, so the smaller number is the higher price"
             )
-        # Fast&Furious's rules, checked whatever the model.
-        self.ff_entry_quantile = float(self.ff_entry_quantile)
-        if not 0.0 < self.ff_entry_quantile < 1.0:
-            raise ValueError(
-                f"ff_entry_quantile {self.ff_entry_quantile!r} is a quantile of the last 20 "
-                "sessions' forecasts and must be between 0 and 1"
-            )
-        self.ff_stop_k = float(self.ff_stop_k)
-        if self.ff_stop_k < 0:
-            raise ValueError(
-                f"ff_stop_k {self.ff_stop_k!r} is a distance under the fill and cannot be "
-                "negative (0 switches the stop off)"
-            )
-        if float(self.ff_hold_minutes) != int(self.ff_hold_minutes) or int(self.ff_hold_minutes) < 1:
-            raise ValueError(
-                f"ff_hold_minutes {self.ff_hold_minutes!r} is a whole number of minutes, at "
-                "least 1"
-            )
-        self.ff_hold_minutes = int(self.ff_hold_minutes)
-        self.ff_exit_on_sell_signal = bool(self.ff_exit_on_sell_signal)
-        # GoodMoments' rules, checked whatever the model, like Fast&Furious's.
+        # GoodMoments' rules, checked whatever the model.
         self.gm_enter = float(self.gm_enter)
         if not -1.0 < self.gm_enter < 1.0:
             raise ValueError(
@@ -1594,8 +1550,6 @@ def config_signature(config: "AppleTraderConfig | None" = None) -> str:
     filed under.
     """
     c = config or AppleTraderConfig()
-    if c.strategy == apple_models.STRATEGY_MOMENTUM:
-        return _momentum_signature(c)
     if c.strategy == apple_models.STRATEGY_PROBABILITY:
         return _probability_signature(c)
     if c.strategy == apple_models.STRATEGY_ROOM:
@@ -1728,19 +1682,6 @@ def config_signature(config: "AppleTraderConfig | None" = None) -> str:
         f"{c.model_key}_{c.ticker}(buy=H-{c.buy_k:g}{unit},sell={sell},"
         f"size={c.position_pct:g}%{adds}{exits}{breach})"
     )
-
-
-def _momentum_signature(c: AppleTraderConfig) -> str:
-    """`config_signature` for Fast&Furious's rules: only the fields they read.
-
-    `q` is the entry quantile, `stop=1.5dn` the stop in forecast 2-hour drops
-    under the fill (`stop=off` without one), `hold` the clock a signal starts,
-    `sellexit` the close on a sell signal. The day-range fields are not in it:
-    nothing under this model reads them, so two runs differing only there are
-    one configuration.
-    """
-    skip = ",skip=" + "+".join(event_days.TOKENS[e] for e in c.skip_events) if c.skip_events else ""
-    return f"{c.model_key}_{c.ticker}({_ff_rules(c)},size={c.position_pct:g}%{skip})"
 
 
 def _probability_signature(c: AppleTraderConfig) -> str:
@@ -1954,9 +1895,7 @@ def config_settings(config: "AppleTraderConfig | None" = None) -> "list[tuple[st
         ("Model", "Model", apple_models.get(c.model_key).label
          if c.model_key in apple_models.MODELS else c.model_key),
     ]
-    if c.strategy == apple_models.STRATEGY_MOMENTUM:
-        rows += _momentum_settings(c)
-    elif c.strategy == apple_models.STRATEGY_PROBABILITY:
+    if c.strategy == apple_models.STRATEGY_PROBABILITY:
         rows += _probability_settings(c)
     elif c.strategy == apple_models.STRATEGY_ROOM:
         rows += _room_settings(c)
@@ -1964,8 +1903,7 @@ def config_settings(config: "AppleTraderConfig | None" = None) -> "list[tuple[st
         rows += _dayrange_settings(c)
     days = ", ".join(event_days.LABELS[e] for e in c.skip_events) or "none"
     rows.append(("Days off", "Sit out these sessions", days))
-    if c.strategy != apple_models.STRATEGY_MOMENTUM:
-        rows.append(("Days off", DOWN_GAMMA_LABEL, _yes(c.no_buy_down_negative_gamma)))
+    rows.append(("Days off", DOWN_GAMMA_LABEL, _yes(c.no_buy_down_negative_gamma)))
     return rows
 
 
@@ -2092,20 +2030,6 @@ def _dayrange_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
     return rows
 
 
-def _momentum_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
-    signal = "Signal"
-    return [
-        (signal, "Entry threshold", f"quantile {c.ff_entry_quantile:g} of the last 20 sessions"),
-        (signal, "Hold after the last buy signal", f"{c.ff_hold_minutes} min"),
-        (signal, "Stop", (
-            f"{c.ff_stop_k:g} × the forecast 2-hour drop below the fill" if c.ff_stop_k
-            else "off"
-        )),
-        (signal, "Sell on a sell signal", _yes(c.ff_exit_on_sell_signal)),
-        (signal, "Position size", f"{c.position_pct:g}% of cash"),
-    ]
-
-
 def _room_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
     signal = "Signal"
     return [
@@ -2171,15 +2095,6 @@ def _probability_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
     return rows
 
 
-def _ff_rules(c: AppleTraderConfig) -> str:
-    """Fast&Furious's four rules in signature form, wherever they are traded."""
-    stop = f"{c.ff_stop_k:g}dn" if c.ff_stop_k else "off"
-    rules = f"q={c.ff_entry_quantile:g},stop={stop},hold={c.ff_hold_minutes}m"
-    if c.ff_exit_on_sell_signal:
-        rules += ",sellexit"
-    return rules
-
-
 def model_ticker_error(config: AppleTraderConfig) -> "str | None":
     """Why this model cannot trade this symbol, or None if it can.
 
@@ -2241,13 +2156,6 @@ def _highlow2():
     from . import highlow2_model
 
     return highlow2_model
-
-
-def _fastfurious():
-    """`agent_stonks.fastfurious_model`, imported on first use (LightGBM)."""
-    from . import fastfurious_model
-
-    return fastfurious_model
 
 
 def _chain():
@@ -2791,7 +2699,7 @@ class _SpyFallRule:
     def _spy_move(self, state: AppState, stamp) -> "market_fall.SpyMove | None":
         """SPY at the close of the bar at `stamp`, or None (said once a
         session) when it cannot be read."""
-        key, secret = ff_credentials(state)
+        key, secret = tape_credentials(state)
         try:
             return market_fall.read(stamp.date(), market_fall.minute_of(stamp), key, secret)
         except market_fall.Unavailable as exc:
@@ -3521,9 +3429,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         ts = frame.index[-1]
         new, bundle, refusal = None, None, None
         if apple_models.strategy(form.model_key) != config.strategy:
-            # Another rule set entirely (Fast&Furious trades a per-minute
-            # signal, not levels): not something a running day-range agent can
-            # turn into mid-session.
+            # Another rule set entirely (GoodMoments trades a per-minute edge,
+            # not levels): not something a running day-range agent can turn
+            # into mid-session.
             refusal = (
                 f"{apple_models.get(form.model_key).label} runs its own rules rather than the "
                 "day-range levels; switching to it needs ▶ Stop and ▶ Start"
@@ -4565,7 +4473,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         due = [m for m in chain.decisions() if m - 1 <= through and m not in windows and m not in refused]
         if not due or plan.get("windows_off"):
             return
-        key, secret = ff_credentials(state)
+        key, secret = tape_credentials(state)
         try:
             rows, problems = chain.window_forecasts(bundle, self.ticker, plan["date"], through, key, secret)
         except ValueError as exc:
@@ -4614,7 +4522,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             return
         plan["windows_warmed"] = True
         chain, ticker, day = _chain(), self.ticker, plan["date"]
-        key, secret = ff_credentials(state)
+        key, secret = tape_credentials(state)
 
         def work() -> None:
             try:
@@ -5872,8 +5780,8 @@ def _record_strategy(record: dict) -> str:
     """Which rule set wrote a published record (`TraderSlot`).
 
     A run continues an earlier run's record of the same day only when the same
-    rules wrote it: a day-range record's open position has no momentum clock,
-    and a Fast&Furious one has no levels, so either taken up by the other
+    rules wrote it: a day-range record's open position has no take or stop in
+    ADRs, and a GoodMoments one has no levels, so either taken up by the other
     would be read wrong -- a position the other rules then hold is adopted at
     the bar instead, as one left by a run that kept no record. A record whose
     configuration did not survive a restore is a day-range one, as every
@@ -6075,512 +5983,16 @@ def chain_windows(ticker: str, session) -> "dict[int, dict]":
     return rows
 
 
-# --- Fast&Furious's rules (`FastFuriousTrader`) -------------------------------
+# --- Alpaca keys for the minute tapes ------------------------------------------
 
 
-def ff_credentials(state: AppState) -> "tuple[str | None, str | None]":
+def tape_credentials(state: AppState) -> "tuple[str | None, str | None]":
     """The sidebar's Alpaca keys live; the environment's in a replay, whose
-    state carries placeholders (every dataset read is patched, Fast&Furious's
-    history is not)."""
+    state carries placeholders (every dataset read is patched, the minute-tape
+    history `minute_tapes` keeps is not)."""
     if getattr(state, "bar_tape_override", ""):
         return None, None
     return state.api_key or None, state.api_secret or None
-
-
-def ff_signal(config: AppleTraderConfig, forecast: "dict | None") -> int:
-    """A bar's signal as the rules read it: +1 buy, -1 sell (when a sell signal
-    closes a long, `ff_exit_on_sell_signal`), 0 nothing -- or no forecast."""
-    if forecast is None:
-        return 0
-    signal = int(forecast["signal"])
-    if signal < 0 and not config.ff_exit_on_sell_signal:
-        return 0
-    return signal
-
-
-def ff_stop(config: AppleTraderConfig, forecast: "dict | None", fill: float) -> "float | None":
-    """The stop under a fill: `ff_stop_k` x the forecast 2-hour drop, in the
-    forecast's own log units. None without a stop, or without the range
-    forecast to size one."""
-    if not config.ff_stop_k or forecast is None:
-        return None
-    down, s120 = forecast.get("down_hat"), forecast.get("s120")
-    if down is None or s120 is None or not (math.isfinite(down) and math.isfinite(s120)):
-        return None
-    return float(fill * math.exp(-config.ff_stop_k * float(down) * float(s120)))
-
-
-def ff_threshold_words(
-    config: AppleTraderConfig, theta: float, sessions: int, forecast: "dict | None"
-) -> str:
-    """The session's entry threshold in a log line's words."""
-    bps = (forecast or {}).get("theta_bps")
-    scale = f", {bps:.3f} bps a minute at this minute's scale" if bps is not None else ""
-    return (
-        f"entry threshold (y ±{theta:.4f}, the {config.ff_entry_quantile:.0%} quantile of "
-        f"the last {sessions} sessions' forecasts{scale})"
-    )
-
-
-class FastFuriousTrader(_ByHand, _SitsOut, BaseTrader):
-    """Fast&Furious's rules: a forecast of the next 30 minutes at every bar.
-
-    The model answers one question at the close of every bar from 09:31 to
-    15:30 -- what will the average 1-minute momentum be over the next 30
-    minutes? -- and the notebook's rules act on the answer directly (the
-    amended re-run's for AAPL's amended model, see `config`):
-
-    * **enter** when the forecast `y_hat` is at or above the threshold: the
-      `ff_entry_quantile` (0.90) of |y_hat| over every minute of the previous
-      20 sessions. A threshold rather than a number because the model's output
-      is shrunk toward zero and only its rank carries information, so "the top
-      10% of what it has been saying" is the claim;
-    * **stop**: `ff_stop_k` (2.0) x the forecast 2-hour drop from the signal
-      bar's price (`down_hat` x `s120`), hung under the fill. After a stop the
-      next buy waits for the forecast to leave the buy zone first, so a stop is
-      not undone by buying the next minute;
-    * **out** `ff_hold_minutes` (30) after the last buy signal -- a fresh one
-      restarts the clock -- at the flatten at the latest; with
-      `ff_exit_on_sell_signal` (off: the amended rules are long only) also at
-      once on a sell signal (a forecast at or under minus the threshold).
-
-    In that order on every bar, as the notebook's `trading._session` does: the
-    stop against the bar, then the bar's own signal.
-
-    Against the notebook
-    --------------------
-    * **Long only.** The amended rules are long only, as this ledger is. The
-      original recipe's traded both sides; there a sell signal closes rather
-      than reverses (`ff_exit_on_sell_signal` on), so its long trades are
-      these trades exactly, on the same forecasts and fills.
-    * **The threshold** reads the saved model's own forecasts of the previous
-      20 sessions. The notebook's test month read the walk-forward models'
-      for the sessions before it; for every session from 2 October 2026 on the
-      two are the same forecasts.
-    * **Fills.** The notebook fills an entry or a time exit at the next bar's
-      open and a stop at the stop (or a worse open); here every order is a
-      market order sent once the bar has closed, so a stop fills wherever the
-      price is after the bar that touched it -- usually worse.
-    * **The flatten** closes `flatten_before_close_min` before the bell rather
-      than at the 15:59 close.
-    * **No stand-down.** A stop does not stop the run or the session, unlike
-      the day-range rules': at around one trade a day and a stop on a quarter
-      of them, it is part of the system rather than a verdict on the day.
-    """
-
-    ENTRY_TRIGGER_TEXT = "Momentum forecast over the entry threshold"
-
-    #: Which rule closed a position -- carried on the log entry.
-    EXIT_STOP = "stop"
-    EXIT_TIME = "time"
-    EXIT_SELL_SIGNAL = "sell_signal"
-    EXIT_FLATTEN = "flatten"
-
-    def __init__(self, config: "AppleTraderConfig | None" = None) -> None:
-        super().__init__(config or AppleTraderConfig(model_key=apple_models.FASTFURIOUS_KEY))
-        # The session's threshold, whether the buy side is blocked after a
-        # stop, and the chart's record of what was read each bar; None before
-        # the first forecast.
-        self.session: "dict | None" = None
-        # The newest bar's forecast (`fastfurious_model.forecast_at`), or None.
-        self.forecast: "dict | None" = None
-        self._sit_out_noted: "dict" = {}
-        # Never set: a stop is not a reason to stop (see the docstring). Kept
-        # because the live loop reads it off every trader.
-        self.halt: "str | None" = None
-        self.rearm_after_stop = True
-        self.slot: TraderSlot = SINGLE_SLOT
-        self.quiet_read = False
-        self.last_close: "float | None" = None
-        # The last forecast failure reported, so a feed that is down is said
-        # once rather than every minute.
-        self._forecast_note: "str | None" = None
-        self._prewarmed = None
-
-    def activity(self, outcome: str, tracker: DecisionTracker) -> "tuple[str, str]":
-        if outcome != rule_agent.CLOSED and (self.blocked or {}).get("sit_out"):
-            labels = ", ".join(event_days.LABELS[c] for c in self.blocked["sit_out"])
-            return rule_agent.WAITING, f"Agent sits today out ({labels})"
-        if outcome == rule_agent.WARMING_UP and self.session is None and self.blocked is None:
-            return rule_agent.WAITING, "Agent waiting for the first forecast"
-        if outcome != rule_agent.CLOSED and self.hand_stopped and tracker.position_for(self.ticker) <= 0:
-            return rule_agent.WAITING, f"Agent stopped trading {self.ticker} by hand"
-        return super().activity(outcome, tracker)
-
-    # --- one cycle --------------------------------------------------------
-
-    def run_cycle(self, bundle: dict, state: AppState, tracker: DecisionTracker) -> str:
-        """Read the newest closed bar's forecast and act on it."""
-        self._prewarm(bundle, state)
-        sym_state, refused = self.preflight(state)
-        if refused is not None:
-            return refused
-        today = pd.Timestamp(clock.now().astimezone(market_hours.MARKET_TZ).date())
-        self._roll_session(today)
-
-        frame = momentum_regime.minute_frame(sym_state)
-        if not len(frame):
-            _log(state, {"type": "status", "text": f"No {self.ticker} bars yet today."})
-            return rule_agent.NO_DATA
-        if self._by_hand(state, tracker, today):
-            return rule_agent.SOLD
-        if self.blocked is not None:
-            return rule_agent.NO_DATA
-        if self.session is None:
-            if self._sit_out(state, frame, today, 1):
-                return rule_agent.NO_DATA if self.blocked is not None else rule_agent.WARMING_UP
-            if not self._plan_session(bundle, state, today):
-                return rule_agent.NO_DATA
-
-        last = frame.iloc[-1]
-        ts = frame.index[-1]
-        self.last_close = float(last["close"])
-        minute = int(round(float(last["minutes_from_open"])))
-        position = tracker.position_for(self.ticker)
-        if position > 0 and self.entry is None:
-            # A position without a remembered entry (a restart onto an existing
-            # ledger): adopted at this bar, with no stop -- the forecast it was
-            # bought on is not known -- and a fresh clock.
-            self.entry = {"price": float(last["close"]), "bars": 0, "ts": ts,
-                          "due": minute + self.config.ff_hold_minutes, "stop": None}
-        if position <= 0:
-            self.entry = None
-        if ts == self.last_bar_ts:
-            return rule_agent.HOLD
-        self.last_bar_ts = ts
-        if self.entry is not None:
-            self.entry["bars"] = int(self.entry.get("bars") or 0) + 1
-
-        self.forecast = self._forecast_for(bundle, state, today, minute)
-        self._record(state, ts, last)
-        if not self.quiet_read:
-            _log(state, {"type": "analysis", "text": self._read_summary(last, ts, position)})
-
-        want = self._want()
-        # 1. The stop, against this bar: it rested from the fill on.
-        stop = (self.entry or {}).get("stop")
-        if position > 0 and stop is not None and float(last["low"]) <= float(stop):
-            self._sell(state, tracker, position, self.EXIT_STOP, (
-                f"The {ts:%H:%M} bar traded down to ${float(last['low']):,.2f}, through the "
-                f"${float(stop):,.2f} stop ({self.config.ff_stop_k:g} × the forecast 2-hour drop "
-                "under the fill). The next buy waits for the forecast to leave the buy zone."
-            ))
-            self.session["blocked"] = True
-            self._unblock(want)
-            return rule_agent.SOLD
-        # 2. The flatten: nothing is held into the close, and nothing bought.
-        if self.closing_soon():
-            if position > 0:
-                self._sell(state, tracker, position, self.EXIT_FLATTEN, (
-                    f"Inside the last {self.config.flatten_before_close_min} min of the "
-                    "session: flattening before the close."
-                ))
-                return rule_agent.SOLD
-            return rule_agent.HOLD
-        # 3. The bar's own signal (`trading._session`'s close-of-bar step).
-        want = self._unblock(want)
-        if position > 0:
-            if want == 1:
-                self.entry["due"] = minute + self.config.ff_hold_minutes
-                return rule_agent.HOLD
-            if want == -1:
-                self._sell(state, tracker, position, self.EXIT_SELL_SIGNAL, (
-                    f"The forecast turned: {self.forecast['mom_bps']:+.3f} bps a minute over the "
-                    f"next 30, at or under minus the {self._threshold_words()} — a sell signal "
-                    "closes the long."
-                ))
-                return rule_agent.SOLD
-            if minute >= int(self.entry.get("due") or 0):
-                self._sell(state, tracker, position, self.EXIT_TIME, (
-                    f"{self.config.ff_hold_minutes} minutes since the last buy signal and no "
-                    "fresh one: the forecast the position was bought on has run its course."
-                ))
-                return rule_agent.SOLD
-            return rule_agent.HOLD
-        if want != 1:
-            return rule_agent.HOLD
-        if self._stopped_by_hand(state, today):
-            return rule_agent.HOLD
-        if self.entry_refused(state, ts):
-            return rule_agent.HOLD
-        return rule_agent.BOUGHT if self._buy(state, tracker, last, ts, minute) else rule_agent.HOLD
-
-    def _want(self) -> int:
-        """The bar's signal as the rules read it (`ff_signal`)."""
-        return ff_signal(self.config, self.forecast)
-
-    def _unblock(self, want: int) -> int:
-        """The notebook's re-arm after a stop: the buy side stays blocked while
-        the forecast is still in the buy zone, and clears as soon as it is not.
-        Returns the signal the rules may act on."""
-        if not self.session.get("blocked"):
-            return want
-        if want != 1:
-            self.session["blocked"] = False
-            return want
-        return 0
-
-    # --- the session ------------------------------------------------------
-
-    def _roll_session(self, today) -> None:
-        if self.session is not None and self.session["date"] != today:
-            self.session = None
-            self.entry = None
-            self.last_bar_ts = None
-            self.forecast = None
-            self._forecast_note = None
-        if self.blocked is not None and self.blocked["date"] != today:
-            self.blocked = None
-
-    def _credentials(self, state: AppState) -> "tuple[str | None, str | None]":
-        return ff_credentials(state)
-
-    def _prewarm(self, bundle: dict, state: AppState) -> None:
-        """Fill the first forecast's caches in the background, once a session:
-        ~200 days of SIP and IEX minute bars, the threshold's 20 sessions of
-        forecasts and last night's option table -- tens of seconds cold, which
-        would otherwise hold the 09:31 forecast. Live only; a failure is not
-        reported, the first forecast makes the same reads and reports its own."""
-        if getattr(state, "bar_tape_override", ""):
-            return
-        today = pd.Timestamp(clock.now().astimezone(market_hours.MARKET_TZ).date())
-        if self._prewarmed == today or not len(_fastfurious().nyse_sessions([today])):
-            return
-        self._prewarmed = today
-        module, ticker = _fastfurious(), self.ticker
-        key, secret = self._credentials(state)
-
-        def work() -> None:
-            try:
-                module.warm(bundle, ticker, today, key, secret)
-            except Exception:  # noqa: BLE001 -- the first forecast retries and reports
-                pass
-
-        threading.Thread(target=clock.inherit(work), name=f"fastfurious-warm-{ticker}", daemon=True).start()
-
-    def _plan_session(self, bundle: dict, state: AppState, today) -> bool:
-        """The session's entry threshold, once. False -- and the session
-        blocked, reported once -- when there is none to be had."""
-        module = _fastfurious()
-        key, secret = self._credentials(state)
-        try:
-            if module.is_half_day(today):
-                raise ValueError(
-                    "today closes at 13:00, and the model was fitted on full sessions only"
-                )
-            theta, sessions = module.threshold(
-                bundle, self.ticker, today, self.config.ff_entry_quantile, key, secret
-            )
-            if not math.isfinite(theta):
-                raise ValueError(
-                    f"only {sessions} earlier sessions have forecasts; the entry threshold "
-                    f"needs at least {module.THRESHOLD_MIN_SESSIONS}"
-                )
-        except module.InputsPending as exc:
-            # The option table or the analyst notes the forecast reads: asked
-            # for again on a later bar (the option build itself waits 5 min).
-            note = str(exc)
-            if note != self._forecast_note:
-                self._forecast_note = note
-                _log(state, {"type": "error", "text": (
-                    f"No Fast&Furious threshold for {self.ticker} yet, trying again: {note}"
-                )})
-            return False
-        except Exception as exc:  # noqa: BLE001 -- fatal for the session, not the run
-            self.blocked = {"date": today, "reason": str(exc)}
-            _log(state, {"type": "error", "text": (
-                f"Apple Trader cannot read Fast&Furious's forecasts for {self.ticker} today, so "
-                f"it will not trade this session: {exc}"
-            )})
-            return False
-        self.session = {"date": today, "theta": float(theta), "sessions": int(sessions),
-                        "blocked": False, "history": []}
-        prior = self.slot.levels(state) or {}
-        if (
-            prior.get("rows")
-            and prior.get("ticker") == self.ticker
-            and pd.Timestamp(prior.get("date")) == pd.Timestamp(today)
-            and _record_strategy(prior) == self.config.strategy
-        ):
-            # A restart mid-session: the earlier run's record stays on the
-            # chart, and its open position's stop and clock are taken back.
-            self.session["history"] = list(prior["rows"])
-            self._resume(state, prior.get("memory"))
-        _log(state, {"type": "analysis", "text": (
-            f"{self.ticker} entry threshold for today: a forecast y of ±{theta:.4f} — the "
-            f"{self.config.ff_entry_quantile:.0%} quantile of |y| over every minute of the last "
-            f"{sessions} sessions' forecasts (y is the next 30 minutes' log return in units of "
-            "its expected size at that minute). Buy at or above it"
-            + (", sell a long at or under minus it" if self.config.ff_exit_on_sell_signal else "")
-            + "."
-        )})
-        return True
-
-    def _forecast_for(self, bundle: dict, state: AppState, today, minute: int) -> "dict | None":
-        """This bar's forecast, or None (after 15:30, or when it cannot be
-        made -- said once per distinct reason)."""
-        if minute > _fastfurious().LAST_ORIGIN:
-            return None
-        key, secret = self._credentials(state)
-        try:
-            found = _fastfurious().forecast_at(
-                bundle, self.ticker, today, minute, self.config.ff_entry_quantile, key, secret
-            )
-        except Exception as exc:  # noqa: BLE001 -- one bar without a forecast is not the day
-            note = str(exc)
-            if note != self._forecast_note:
-                self._forecast_note = note
-                _log(state, {"type": "error", "text": (
-                    f"No Fast&Furious forecast for {self.ticker} at bar {minute}: {note}"
-                )})
-            return None
-        self._forecast_note = None
-        return found
-
-    # --- orders -----------------------------------------------------------
-
-    def _stop_for(self, fill: float) -> "float | None":
-        """The stop under a fill (`ff_stop`)."""
-        return ff_stop(self.config, self.forecast, fill)
-
-    def _buy(self, state: AppState, tracker: DecisionTracker, bar, ts, minute: int) -> bool:
-        fc = self.forecast
-        if self.config.ff_stop_k and not math.isfinite(fc.get("down_hat", float("nan"))):
-            note = fc.get("range_problem") or "the 2-hour range forecast is missing"
-            _log(state, {"type": "status", "text": (
-                f"{self.ticker}: a buy signal at {ts:%H:%M}, but there is no 2-hour range "
-                f"forecast to size the stop with ({note}), so it is not taken."
-            )})
-            return False
-        drop = 1 - math.exp(-self.config.ff_stop_k * fc["down_hat"] * fc["s120"]) if self.config.ff_stop_k else 0.0
-        exits = [f"out at {(ts + pd.Timedelta(minutes=self.config.ff_hold_minutes + 1)):%H:%M} unless a "
-                 "fresh signal renews it"]
-        if self.config.ff_stop_k:
-            exits.insert(0, f"a stop {drop:.2%} under the fill ({self.config.ff_stop_k:g} × the "
-                            "forecast 2-hour drop)")
-        if self.config.ff_exit_on_sell_signal:
-            exits.append("at once on a sell signal")
-        reasoning = (
-            f"The forecast of the next 30 minutes' average momentum is {fc['mom_bps']:+.3f} bps a "
-            f"minute (y {fc['y_hat']:+.4f}), at or above the {self._threshold_words()}. Buying; "
-            f"{', '.join(exits)}, or the closing flatten."
-        )
-        bought = self.buy(state, tracker, float(bar["close"]), reasoning)
-        if bought:
-            fill = float(self.entry["price"])
-            self.entry.update({
-                "ts": ts,
-                "signal_minute": minute,
-                "due": minute + self.config.ff_hold_minutes,
-                "stop": self._stop_for(fill),
-                "y_hat": float(fc["y_hat"]),
-            })
-            self._record(state, ts, bar)
-        return bought
-
-    def _sell(self, state: AppState, tracker: DecisionTracker, quantity: float, kind: str,
-              reasoning: str) -> None:
-        entry = dict(self.entry or {})
-        decision = self.sell(state, tracker, quantity, reasoning, log_extra={"exit": kind})
-        if decision.status == "filled" and self.entry is None and tracker.position_for(self.ticker) > 0:
-            # Partly filled: what is left is the same position, same stop.
-            self.entry = entry
-
-    def _resume(self, state: AppState, memory: "dict | None") -> None:
-        """Take back an earlier run's open position (its stop and its clock) and
-        a blocked buy side, on a restart the same day. The entry is only a
-        candidate: `run_cycle` drops it if the ledger is flat."""
-        if not memory:
-            return
-        self.session["blocked"] = bool(memory.get("blocked"))
-        entry = memory.get("entry")
-        if entry and self.entry is None:
-            self.entry = dict(entry)
-            _log(state, {"type": "status", "text": (
-                f"{self.ticker}: continuing today's earlier run's position — "
-                + (f"stop ${float(entry['stop']):,.2f}, " if entry.get("stop") else "")
-                + f"out at bar {entry.get('due')} unless renewed."
-            )})
-
-    # --- the record and the log -------------------------------------------
-
-    def memory(self) -> dict:
-        return {
-            "entry": dict(self.entry) if self.entry is not None else None,
-            "blocked": bool((self.session or {}).get("blocked")),
-        }
-
-    def publish_memory(self, state: AppState) -> None:
-        levels = self.slot.levels(state)
-        if (
-            not levels
-            or self.session is None
-            or levels.get("ticker") != self.ticker
-            or pd.Timestamp(levels.get("date")) != pd.Timestamp(self.session["date"])
-        ):
-            return
-        self.slot.publish(state, {**levels, "memory": self.memory()})
-
-    def _record(self, state: AppState, ts, bar) -> None:
-        """This bar's forecast and the position's stop, added to the session's
-        record and published: what the chart draws while the run is live."""
-        fc = self.forecast or {}
-        row = {
-            "t": ts,
-            "model_key": self.config.model_key,
-            "price": float(bar["close"]),
-            "mom_bps": fc.get("mom_bps"),
-            "theta_bps": fc.get("theta_bps"),
-            "signal": fc.get("signal"),
-            "pred_high": fc.get("pred_high"),
-            "pred_low": fc.get("pred_low"),
-            "stop": (self.entry or {}).get("stop"),
-        }
-        history = self.session.setdefault("history", [])
-        if history and history[-1]["t"] == row["t"]:
-            history[-1] = row
-        else:
-            history.append(row)
-        self.slot.publish(state, {
-            "ticker": self.ticker,
-            "date": self.session["date"],
-            "config": self.config,
-            "rows": history,
-            "memory": self.memory(),
-            "seed": None,
-        })
-
-    def _threshold_words(self) -> str:
-        return ff_threshold_words(
-            self.config, self.session["theta"], self.session["sessions"], self.forecast
-        )
-
-    def _read_summary(self, bar, ts, position: float) -> str:
-        price = float(bar["close"])
-        parts = [f"{self.ticker} {ts:%H:%M} ${price:,.2f}"]
-        fc = self.forecast
-        if fc is not None:
-            share = fc["y_hat"] / self.session["theta"] if self.session["theta"] else 0.0
-            parts.append(
-                f"next 30 min {fc['mom_bps']:+.3f} bps/min ({share:+.0%} of the entry threshold)"
-            )
-            if fc["signal"]:
-                parts.append("buy signal" if fc["signal"] > 0 else "sell signal")
-        else:
-            parts.append("no forecast")
-        if position > 0 and self.entry:
-            entry_price = float(self.entry["price"])
-            pnl = (price / entry_price - 1) * 100 if entry_price else 0.0
-            parts.append(f"long {position:g} sh @ ${entry_price:,.2f} ({pnl:+.2f}%)")
-            if self.entry.get("stop"):
-                parts.append(f"stop ${float(self.entry['stop']):,.2f}")
-            due = self.entry.get("due")
-            if due is not None:
-                out = pd.Timestamp(ts).normalize() + pd.Timedelta(hours=9, minutes=30 + int(due) + 1)
-                parts.append(f"out {out:%H:%M} unless renewed")
-        elif (self.session or {}).get("blocked"):
-            parts.append("stopped out — buys wait for the forecast to leave the buy zone")
-        return " · ".join(parts)
 
 
 # --- GoodMoments' rules ------------------------------------------------------
@@ -7106,7 +6518,7 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
             self.blocked = None
 
     def _credentials(self, state: AppState) -> "tuple[str | None, str | None]":
-        return ff_credentials(state)
+        return tape_credentials(state)
 
     def _prewarm(self, bundle: dict, state: AppState) -> None:
         """Fill the first forecast's caches in the background, once a session:
@@ -7736,7 +7148,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
             self.blocked = None
 
     def _credentials(self, state: AppState) -> "tuple[str | None, str | None]":
-        return ff_credentials(state)
+        return tape_credentials(state)
 
     def _prewarm(self, bundle: dict, state: AppState) -> None:
         """Fill the first forecast's caches in the background, once a session: ~130 days
@@ -8288,8 +7700,6 @@ def build_trader(config: AppleTraderConfig, bundle: "dict | None" = None):
     entry points were remembered. The returned object exposes
     `run_cycle(bundle, state, tracker)` and nothing else a caller needs.
     """
-    if config.strategy == apple_models.STRATEGY_MOMENTUM:
-        return FastFuriousTrader(config)
     if config.model_key in HYBRID_TRADERS:
         return HYBRID_TRADERS[config.model_key](config)
     if config.strategy == apple_models.STRATEGY_PROBABILITY:
@@ -8308,30 +7718,6 @@ def _breach_side(config: AppleTraderConfig) -> str:
     ):
         return "both sides of it"
     return "the breached side"
-
-
-def _momentum_armed_summary(config: AppleTraderConfig, model, bundle: dict) -> str:
-    """`_armed_summary` for Fast&Furious's rules."""
-    scores = ((bundle.get("metadata") or {}).get("walk_forward_scores") or {}).get("2026") or {}
-    quality = f", rank correlation {scores['ic']:.3f} on its 2026 walk-forward" if scores.get("ic") else ""
-    exits = [
-        f"{config.ff_hold_minutes} minutes after the last buy signal (a fresh one restarts the clock)"
-    ]
-    if config.ff_exit_on_sell_signal:
-        exits.append("at once on a forecast at or under minus that threshold")
-    if config.ff_stop_k:
-        exits.append(
-            f"at a stop {config.ff_stop_k:g} × the forecast 2-hour drop under the fill, after which "
-            "it buys again only once the forecast has left the buy zone"
-        )
-    exits.append("at the closing flatten")
-    return (
-        f"Apple Trader armed on {model.label} (fitted {bundle.get('trained_at') or 'unknown'}"
-        f"{quality}): at the close of every bar from 09:31 to 15:30 it forecasts {config.ticker}'s "
-        "average momentum over the next 30 minutes, and buys when that forecast is at or above "
-        f"the {config.ff_entry_quantile:.0%} quantile of the last 20 sessions' forecasts. It "
-        f"sells {', '.join(exits[:-1])}, or {exits[-1]}."
-    )
 
 
 def _probability_armed_summary(config: AppleTraderConfig, model, bundle: dict) -> str:
@@ -8424,8 +7810,6 @@ def _armed_summary(
     """The one line the log opens a run with: which model, and what it will do.
     `stops_agent` off says a stop-out stands only this trader down for the day
     -- an Orchestra pair's, when the others trade on."""
-    if config.strategy == apple_models.STRATEGY_MOMENTUM:
-        return _momentum_armed_summary(config, model, bundle)
     if config.strategy == apple_models.STRATEGY_PROBABILITY:
         return _probability_armed_summary(config, model, bundle)
     if config.strategy == apple_models.STRATEGY_ROOM:

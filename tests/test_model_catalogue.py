@@ -47,12 +47,10 @@ def test_highlow_path_mirrors_the_real_one(ticker):
     assert by_role["metadata"] == real.with_suffix(".json")
 
 
-@pytest.mark.parametrize("ticker", ["AAPL", "NVDA"])
-def test_fastfurious_path_mirrors_the_real_one(ticker):
-    """AAPL's card names the amended re-run's file, as the module reads it."""
-    fastfurious = pytest.importorskip("agent_stonks.fastfurious_model")
-    spec = mc.spec(apple_models.FASTFURIOUS_KEY, ticker)
-    assert {f.role: f.path for f in spec.files}["bundle"] == fastfurious.model_path(ticker)
+def test_a_removed_model_has_no_card():
+    """Fast&Furious was removed on 2026-12-20: no card, rather than the
+    default model's under its name."""
+    assert mc.spec("fastfurious", "AAPL") is None
 
 
 def test_per_ticker_env_override_does_not_answer_for_other_symbols(monkeypatch, tmp_path):

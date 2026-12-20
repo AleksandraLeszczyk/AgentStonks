@@ -1803,8 +1803,9 @@ class TestDefaultPairsSet:
         ]
 
     def test_a_pair_orchestra_does_not_offer_is_dropped(self):
-        """A removed model, or Fast&Furious, which drives its own rules."""
-        orchestra_defaults.set_pairs(["MU:highlow", "BE:highlow", "AAPL:fastfurious"])
+        """A removed model (HighLow's BE bundle, Fast&Furious), or GoodMoments3,
+        which drives its own rules."""
+        orchestra_defaults.set_pairs(["MU:highlow", "BE:highlow", "AAPL:fastfurious", "MU:goodmoments3"])
         assert ar.default_pairs() == ["MU:highlow"]
 
     def test_with_none_left_the_tuned_pairs_are_back(self):

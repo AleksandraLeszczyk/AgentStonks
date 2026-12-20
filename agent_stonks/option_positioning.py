@@ -10,15 +10,17 @@ yield. This module does the same, from Alpaca's daily option bars cached per
 expiration (`_options_dir`).
 
 It was HighLow_3m's (`highlow3m_model`) until that model was removed from the
-app on 2026-10-20. What it kept is what the two models still reading the chain
+app on 2026-10-20. What it kept is what the models still reading the chain
 need:
 
-* `fastfurious_model` -- the stop's range model reads the 1-day implied move,
-  the 7-day put wall and the put gamma wall off `positioning_rows`. Its
-  notebook's tables are identical to this one's on all 686 closes both cover
-  (same contracts, same open-interest calibration, same dividend yield).
 * `goodmoments_model` -- prices the same contracts its own notebook's way, from
   the cached contract list and daily bars (`option_history`).
+* `highlow2_options` (HighLow Chain's HighLow_4h) -- reuses these caches and
+  pricing functions for HighLow2_5m's own tables.
+
+Fast&Furious's stop read `positioning_rows` directly until that model was
+removed on 2026-12-20; the tables stay pinned to HighLow_3m's notebook by
+`tests/test_option_positioning.py`.
 
 The mirror contract
 -------------------

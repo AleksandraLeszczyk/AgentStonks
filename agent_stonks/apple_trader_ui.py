@@ -159,8 +159,6 @@ def params(
     if template is not None and (template.model_key, template.ticker.upper()) == (model_key, ticker):
         defaults = template
     copy = replace(copy, suffix=pair_suffix(model_key, ticker))
-    if apple_models.strategy(model_key) == apple_models.STRATEGY_MOMENTUM:
-        return momentum_params(defaults, model_key, ticker, copy)
     if apple_models.strategy(model_key) == apple_models.STRATEGY_PROBABILITY:
         return probability_params(defaults, model_key, ticker, copy)
     if apple_models.strategy(model_key) == apple_models.STRATEGY_ROOM:
@@ -194,7 +192,8 @@ def probability_params(
     fading edge -- notebook 4's pick by default -- and the circuit breakers:
     the raise of the edge a buy needs after every stop, and SPY's.
 
-    Keyed by model and instrument like Fast&Furious's, and read once, at
+    Keyed by model and instrument, since an edge and a take picked on one
+    symbol's forecasts say nothing about another's, and read once, at
     ▶ Start. The size is the day-range form's own widget, so one number is the
     position size whichever model is picked.
     """
@@ -428,64 +427,6 @@ def hybrid_levels_params(
         **held_params(defaults, breach_update, copy),
         **extension_params(defaults, breach_update, copy),
     }
-
-
-def momentum_params(
-    defaults: AppleTraderConfig, model_key: str, ticker: str, copy: FormCopy,
-) -> AppleTraderConfig:
-    """Fast&Furious's rules: the entry threshold, the clock, the stop and the
-    sell signal -- notebook 06's pick by default.
-
-    Keyed by instrument like the levels, since a threshold and a stop picked on
-    one symbol's forecasts say nothing about another's. Read once, at ▶ Start:
-    nothing here is adopted by a running agent, so there is no running
-    configuration to seed from. The size is the day-range form's own widget,
-    so one number is the position size whichever model is picked.
-    """
-    section("Signal", copy.sections.get("momentum"))
-    col_a, col_b = st.columns(2)
-    quantile = col_a.number_input(
-        "Entry threshold (quantile of the last 20 sessions)",
-        min_value=0.50, max_value=0.995, value=float(defaults.ff_entry_quantile), step=0.01,
-        format="%.3f", key=copy.key(f"ff_entry_quantile_{model_key}_{ticker}"),
-        help=copy.help.get("ff_entry_quantile"),
-    )
-    hold = col_b.number_input(
-        "Hold after the last buy signal (min)",
-        min_value=1, max_value=120, value=int(defaults.ff_hold_minutes), step=1,
-        key=copy.key(f"ff_hold_minutes_{model_key}_{ticker}"),
-        help=copy.help.get("ff_hold_minutes"),
-    )
-    position_pct = col_a.number_input(
-        "Position size (% of cash)",
-        min_value=1.0, max_value=100.0, value=defaults.position_pct, step=5.0,
-        key=copy.key("dayrange_size"),
-        help=copy.help.get("position_pct"),
-    )
-    stop_k = col_b.number_input(
-        "Stop (× the forecast 2-hour drop, 0 = off)",
-        min_value=0.0, max_value=5.0, value=float(defaults.ff_stop_k), step=0.25, format="%.2f",
-        key=copy.key(f"ff_stop_k_{model_key}_{ticker}"),
-        help=copy.help.get("ff_stop_k"),
-    )
-    exit_on_sell = st.checkbox(
-        "Sell on a sell signal",
-        value=bool(defaults.ff_exit_on_sell_signal),
-        key=copy.key(f"ff_exit_on_sell_signal_{model_key}_{ticker}"),
-        help=copy.help.get("ff_exit_on_sell_signal"),
-    )
-    skip_events = skip_param(defaults, copy)
-    return replace(
-        defaults,
-        model_key=model_key,
-        ticker=ticker,
-        position_pct=float(position_pct),
-        ff_entry_quantile=float(quantile),
-        ff_hold_minutes=int(hold),
-        ff_stop_k=float(stop_k),
-        ff_exit_on_sell_signal=bool(exit_on_sell),
-        skip_events=skip_events,
-    )
 
 
 def instrument_row(

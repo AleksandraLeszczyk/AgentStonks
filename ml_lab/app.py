@@ -3358,7 +3358,7 @@ def _keep_tuning_breach_switch(key: str) -> None:
 def _tuning_breach_rows(job: dict) -> "list[dict] | None":
     """One row per session of the job: what the tape did to its morning
     forecast (`special_days.forecast_breach`), or None for a model that makes
-    no range forecast -- Fast&Furious, GoodMoments -- where nothing can be
+    no range forecast -- GoodMoments, GoodMoments3 -- where nothing can be
     breached. A hybrid's is its levels model's, which its buy level hangs off.
     Each session's forecast is `_tuning_forecast`'s, cached as the session
     chart caches it."""
@@ -4117,10 +4117,10 @@ _ML_WINDOWS = {
 # model keeps its colour whatever the window or the ranking. A model added to
 # the registry needs one added here, or it shares the first model's; a model
 # removed takes its colour with it (HighLow2 + GoodMoments' #818cf8, after
-# #facc15, 2026-12-20), so the ones after it keep theirs.
+# #facc15, and Fast&Furious's #f472b6, after #a78bfa, both 2026-12-20), so
+# the ones after it keep theirs.
 _ML_MODEL_COLORS = [
-    "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#f472b6", "#facc15", "#b45309",
-    "#22d3ee",
+    "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#facc15", "#b45309", "#22d3ee",
 ]
 
 
@@ -4680,7 +4680,7 @@ def _render_ml_orchestra(keys: "list[str]", ticked: "list[int]", window: str) ->
     if left_out:
         st.caption(
             f":material/warning: {', '.join(racer_label(k) for k in left_out)} cannot race "
-            "in Orchestra — Fast&Furious drives its own rules — so Set Orchestra leaves "
+            "in Orchestra — GoodMoments3 drives its own rules — so Set Orchestra leaves "
             f"{'it' if len(left_out) == 1 else 'them'} out."
         )
     done = st.session_state.pop(_ML_ORCHESTRA_DONE, None)

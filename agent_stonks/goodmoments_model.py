@@ -26,8 +26,8 @@ and lives beside it as `goodmoments_<TICKER>_timevol.joblib`.
 The live tape
 -------------
 The notebook's features read the SIP bar at its close; on Alpaca's basic plan
-SIP runs 15 minutes late. Here today's session is read as Fast&Furious reads it
-(`fastfurious_model`): at the close of bar t, SIP through bar t-15 and **IEX
+SIP runs 15 minutes late. Here today's session is read as the shared minute
+tapes give it (`minute_tapes`): at the close of bar t, SIP through bar t-15 and **IEX
 for the last 15 bars**, IEX's volume put on SIP's scale by the trailing SIP/IEX
 volume ratio of the last 20 sessions. Every session statistic -- the high and
 low so far, VWAP, the realised variance, the 15-minute volume, the signed-flow
@@ -50,9 +50,9 @@ order. If `goodmoments` changes, retrain **and** update this module.
 
 What the live path has to supply
 --------------------------------
-* ~130 calendar days of SIP and IEX minute bars before the session (shared with
-  Fast&Furious: `fastfurious_model.raw_history`, cached under
-  `data/fastfurious/`): 61 sessions for the 60-session momentum, 20 for the
+* ~130 calendar days of SIP and IEX minute bars before the session (the shared
+  tape cache: `minute_tapes.raw_history`, cached under
+  `data/minute_tapes/`): 61 sessions for the 60-session momentum, 20 for the
   same-minute norms, and the option contracts' 120-day windows.
 * Last night's option positioning (put/call volume, the 30-day implied move,
   dealer gamma on a price grid), built from the shared cached contract list and
@@ -1177,10 +1177,10 @@ _FORECAST_MEMO_MAX = 256
 _POSITIONING_RETRY_SEC = 300.0
 
 
-def _ff():
-    from . import fastfurious_model
+def _tapes():
+    from . import minute_tapes
 
-    return fastfurious_model
+    return minute_tapes
 
 
 def history_frames(raw_sip: pd.DataFrame):
@@ -1210,7 +1210,7 @@ def _session_day(bundle: dict, symbol: str, day: pd.Timestamp,
         return found
     before = day.date()
     first = before - timedelta(days=HISTORY_CALENDAR_DAYS)
-    raw = dict(_ff().raw_history(symbol, first, before, key, secret))
+    raw = dict(_tapes().raw_history(symbol, first, before, key, secret))
     need = bundle.get("needs") or _context().Needs()
     if need.trades:
         raw["sip"] = _context().with_trades(raw["sip"], _context().trade_history(symbol, first, before, key, secret))
@@ -1319,11 +1319,11 @@ def session_forecasts(
                                key, secret, L) if ctx.own is not None else None)
         settled = True
         if live:
-            raw_sip, raw_iex, settled = _ff().live_tapes(
+            raw_sip, raw_iex, settled = _tapes().live_tapes(
                 symbol, day.date(), last, key, secret, retries=None if wait else 0
             )
         else:
-            raw = _ff().raw_history(symbol, day.date(), day.date() + timedelta(days=1), key, secret)
+            raw = _tapes().raw_history(symbol, day.date(), day.date() + timedelta(days=1), key, secret)
             raw_sip, raw_iex = raw["sip"], raw["iex"]
             if len(raw_sip) < MIN_SESSION_BARS:
                 raise ValueError(

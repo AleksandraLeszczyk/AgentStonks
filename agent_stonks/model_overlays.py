@@ -39,17 +39,6 @@ Ten overlays
                      move of the last 60 sessions -- the baseline the HighLow
                      ranges are measured against, drawn the same way. See
                      `medianmove_model`.
-`fastfurious_signal` Fast&Furious's forecast of the next 30 minutes' average
-                     momentum, read at the close of every bar: a line in bps
-                     per minute on the momentum panel, drawn 30 minutes
-                     later over the bars it forecast, with the entry
-                     threshold either side of zero, and a marker on the
-                     candles at the bar where it crosses one (▲ a buy
-                     signal, ▼ a sell signal). See `fastfurious_model`.
-`fastfurious_range`  The next two hours' predicted high and low from each
-                     bar's price, as a band: the second model in the bundle,
-                     which only sizes the stop. Its own key so that it is off
-                     unless asked for.
 `goodmoments_signal` GoodMoments' edge, read at the close of every bar: its
                      probability that a later bar of the session trades 0.2 ADR
                      above this bar's close, less the same trees' probability
@@ -63,9 +52,8 @@ Ten overlays
                      draws what a *model* said, this one draws what an *agent*
                      would do about it, so it takes a configuration and asks
                      `apple_trader.session_levels` rather than deriving the
-                     levels itself. Under Fast&Furious, which rests no levels,
-                     it is the running agent's stop; under GoodMoments its take
-                     and its stop. Live, minutes no running agent rested them
+                     levels itself. Under GoodMoments and GoodMoments3, which
+                     rest no levels, it is the running agent's take and stop. Live, minutes no running agent rested them
                      (before ▶ Start, since ▶ Stop) are drawn gray.
 
 Both envelopes are widest at 09:30, narrow to roughly a fifth of that by
@@ -141,8 +129,6 @@ HIGHLOW_RANGE_KEY = "highlow_range"
 HIGHLOW2_RANGE_KEY = "highlow2_range"
 HIGHLOW_CHAIN_RANGE_KEY = "highlow_chain_range"
 MEDIANMOVE_RANGE_KEY = "medianmove_range"
-FASTFURIOUS_SIGNAL_KEY = "fastfurious_signal"
-FASTFURIOUS_RANGE_KEY = "fastfurious_range"
 GOODMOMENTS_SIGNAL_KEY = "goodmoments_signal"
 GOODMOMENTS3_RANGE_KEY = "goodmoments3_range"
 
@@ -269,40 +255,6 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
         requires="HighLow's module (PyTorch) and Alpaca SIP minute history",
         tickers=apple_models.MEDIANMOVE_TICKERS,
         models=(apple_models.MEDIANMOVE_KEY,),
-    ),
-    FASTFURIOUS_SIGNAL_KEY: ModelOverlay(
-        key=FASTFURIOUS_SIGNAL_KEY,
-        label="Fast&Furious 30-min momentum forecast (buy/sell signals)",
-        name="Fast&Furious",
-        summary=(
-            "Fast&Furious's forecast of the next 30 minutes' average momentum, made at the "
-            "close of every bar from 09:31 to 15:30: a yellow line in bps per minute on the "
-            "momentum panel (right axis), drawn 30 minutes after it was made — over the bars it "
-            "forecast — with the entry threshold above and below zero, and a marker on the "
-            "candles at the bar where it crosses one — ▲ a buy signal, ▼ a sell signal."
-        ),
-        requires="LightGBM, the Fast&Furious bundle, and Alpaca SIP and IEX minute bars",
-        tickers=apple_models.FASTFURIOUS_TICKERS,
-        models=(apple_models.FASTFURIOUS_KEY,),
-    ),
-    FASTFURIOUS_RANGE_KEY: ModelOverlay(
-        key=FASTFURIOUS_RANGE_KEY,
-        label="Fast&Furious 2-hour range (the stop's forecast)",
-        name="Fast&Furious 2-hour range",
-        summary=(
-            "The second model in the Fast&Furious bundle: the next two hours' high and low "
-            "from each bar's price, as a band. Not the momentum forecast the trades are made "
-            "on — the agent only hangs its stop off the predicted low."
-        ),
-        requires=(
-            "LightGBM, the Fast&Furious bundle, Alpaca SIP and IEX minute bars, and "
-            "last night's option tables"
-        ),
-        tickers=apple_models.FASTFURIOUS_TICKERS,
-        # Deliberately not `models=(FASTFURIOUS_KEY,)`: `for_models` pre-selects
-        # what a run's model said, and drawn by default this band reads as the
-        # model's forecast when it is only the stop's input.
-        models=(),
     ),
     GOODMOMENTS_SIGNAL_KEY: ModelOverlay(
         key=GOODMOMENTS_SIGNAL_KEY,
@@ -602,9 +554,9 @@ def _series(key: str, label_: str, ts, values, color: str, unit: str,
     """A forecast that is not a price, through the session.
 
     Drawn as a line on the momentum panel against a value axis of its own,
-    labelled `unit`, rather than on the price axis: Fast&Furious's momentum
-    forecast is a few hundredths of a bp per minute, which on the candles' axis
-    -- or the momentum bars' dollars -- is a flat line at zero. The renderer
+    labelled `unit`, rather than on the price axis: GoodMoments' edge is a
+    few percentage points, which on the candles' axis -- or the momentum bars'
+    dollars -- is a flat line at zero. The renderer
     centres that axis on zero with the bars', so above zero is above zero on
     both. Every series of a chart shares the one axis and the first one's
     `unit`. `text` is a hover line per timestamp. A chart without a momentum
@@ -718,13 +670,6 @@ def compute(
         if model_key not in memo:
             memo[model_key] = _highlow_forecast(symbol, session, day, credentials, model_key)
         return memo[model_key]
-
-    def fastfurious_forecast() -> dict:
-        if "fastfurious" not in memo:
-            memo["fastfurious"] = _fastfurious_forecast(
-                symbol, session, day, credentials, trader_config
-            )
-        return memo["fastfurious"]
 
     def goodmoments_forecast() -> dict:
         if "goodmoments" not in memo:
@@ -844,8 +789,6 @@ def compute(
         MEDIANMOVE_RANGE_KEY: lambda: range_items(
             MEDIANMOVE_RANGE_KEY, lambda: highlow_forecast(apple_models.MEDIANMOVE_KEY)
         ),
-        FASTFURIOUS_SIGNAL_KEY: lambda: _fastfurious_signal_items(fastfurious_forecast()),
-        FASTFURIOUS_RANGE_KEY: lambda: _fastfurious_range_items(fastfurious_forecast()),
         GOODMOMENTS_SIGNAL_KEY: lambda: _goodmoments_signal_items(
             goodmoments_forecast(),
             # A live run on GoodMoments' rules: the entry its circuit breaker
@@ -932,14 +875,13 @@ def session_forecast(
         # Its forecast is made every minute and is not a range of the day.
         label = apple_models.get(model_key).label
         what = {
-            apple_models.STRATEGY_MOMENTUM: "the next 30 minutes",
             apple_models.STRATEGY_ROOM: "the next two hours' high and low",
         }.get(apple_models.strategy(model_key), "the chance of a +0.2 ADR rise before the close")
         result = {"forecast": None, "made_at": None, "problem": (
             f"{label} makes no morning forecast of the day's range: it forecasts {what} at "
             "every bar."
         )}
-        overlay = _SIGNAL_OVERLAYS.get(model_key, FASTFURIOUS_SIGNAL_KEY)
+        overlay = _SIGNAL_OVERLAYS.get(model_key, GOODMOMENTS_SIGNAL_KEY)
     elif session is None:
         result = {"forecast": None, "made_at": None, "problem": problem}
     else:
@@ -1540,179 +1482,11 @@ def _resting_items(
     )]
 
 
-# --- Fast&Furious -----------------------------------------------------------
-
-
-def _fastfurious_forecast(
-    symbol: str,
-    session: pd.DataFrame,
-    day: pd.Timestamp,
-    credentials: "tuple[str, str] | None",
-    config=None,
-) -> dict:
-    """Every minute's Fast&Furious forecast of the session so far, for the two
-    overlays that draw it.
-
-    Each minute's forecast is the one made at that bar's close, read from the
-    model's own tape (SIP to 15 minutes back, IEX since), so a past session is
-    drawn with what the model said at each minute and a live one with what it
-    has said so far. The threshold is the configured run's quantile when the
-    chart's configuration is a Fast&Furious one, the notebook's otherwise.
-
-    Returns `{"fc", "stamps", "horizon", "theta", "sessions", "quantile",
-    "problem", "threshold_problem"}`: `stamps` are the bars each forecast was
-    made at, `horizon` how many minutes the momentum forecast looks ahead,
-    `problem` says why there is no forecast at all, `threshold_problem` why
-    there is no threshold -- which only the signals need, so the range is still
-    drawn without one.
-    """
-    model_key = apple_models.FASTFURIOUS_KEY
-    from .config import APPLE_TRADER_FF_ENTRY_QUANTILE
-
-    quantile = APPLE_TRADER_FF_ENTRY_QUANTILE
-    named = getattr(config, "model_key", None) if config is not None else None
-    if named == model_key:
-        # A run on Fast&Furious: that run's own.
-        quantile = float(config.ff_entry_quantile)
-    out = {"fc": None, "stamps": [], "horizon": 0, "theta": float("nan"), "sessions": 0,
-           "quantile": quantile, "problem": "", "threshold_problem": ""}
-    try:
-        bundle = apple_models.load(model_key, symbol)
-        if bundle is None:
-            return {**out, "problem": apple_models.unavailable_reason(model_key, symbol)}
-        module = importlib.import_module(".fastfurious_model", __package__)
-        # Closed bars only: a live buffer's newest row can be the minute still
-        # trading, whose forecast does not exist yet.
-        closed = session[session.index + pd.Timedelta(minutes=1) <= pd.Timestamp(clock.now())]
-        if not len(closed):
-            return {**out, "problem": "no bar of the session has closed yet."}
-        last = int(round(float(closed["minutes_from_open"].iloc[-1])))
-        key, secret = credentials or (None, None)
-        fc = module.session_forecasts(bundle, symbol, day, last, key, secret, wait=False)
-    except Exception as exc:  # a decoration must never take the chart down
-        return {**out, "problem": str(exc)}
-    if not len(fc):
-        return {**out, "problem": "no forecast yet — IEX has not printed this session."}
-    try:
-        theta, sessions = module.threshold(bundle, symbol, day, quantile, key, secret)
-        problem = "" if np.isfinite(theta) else f"no entry threshold ({sessions} earlier sessions)."
-    except Exception as exc:
-        theta, sessions, problem = float("nan"), 0, f"no entry threshold ({exc})."
-    open_ts = pd.Timestamp(day).tz_localize(market_hours.MARKET_TZ) + pd.Timedelta(
-        hours=market_hours.MARKET_OPEN.hour, minutes=market_hours.MARKET_OPEN.minute
-    )
-    return {
-        **out,
-        "fc": fc,
-        "stamps": [open_ts + pd.Timedelta(minutes=int(m)) for m in fc.index],
-        "horizon": int(module.HORIZON),
-        "theta": float(theta),
-        "sessions": int(sessions),
-        "threshold_problem": problem,
-    }
-
-
-def _fastfurious_signal_items(result: dict) -> "tuple[list[dict], str]":
-    """The momentum forecast the trades are made on, and its signals.
-
-    The forecast is drawn in bps per minute (`mom_bps`) on the momentum panel,
-    with the entry threshold either side of zero in the same unit. The model
-    compares `y_hat` with a fixed threshold in units of `s30`, the usual size
-    of a 30-minute move at that time of day, so in bps per minute the threshold
-    is a curve: wide at the open and into the close, narrow at midday. The
-    line crosses it exactly where `y_hat` crosses the fixed one, which is where
-    a ▲ or ▼ goes on the candles.
-
-    The line and the thresholds are drawn `horizon` (30) minutes after the bar
-    each forecast was made at -- at the end of the window it is about -- so it
-    sits over the momentum bars it was a forecast of, and the newest half hour
-    of forecasts is not drawn until that time comes. The markers stay at the
-    bar the forecast was made at, which is when the trader acts on it, so a
-    marker is `horizon` minutes left of where the line crosses a threshold.
-    """
-    overlay = OVERLAYS[FASTFURIOUS_SIGNAL_KEY]
-    if result["problem"]:
-        return [], f"{overlay.label}: {result['problem']}"
-    fc, stamps = result["fc"], result["stamps"]
-    theta, sessions, quantile = result["theta"], result["sessions"], result["quantile"]
-    horizon = pd.Timedelta(minutes=result["horizon"])
-    due = [stamp + horizon for stamp in stamps]
-    color = MODEL_OVERLAY_COLORS["fastfurious"]
-    sell_color = MODEL_OVERLAY_COLORS["trader_stop"]
-    has_theta = np.isfinite(theta)
-    # bps per minute for one unit of y: what turns y_hat into `mom_bps`.
-    per_y = fc["s30"] / 30 * 1e4
-    text = [f"made at the {stamp:%H:%M} bar · y {y:+.4f}" for stamp, y in zip(stamps, fc["y_hat"])]
-    if has_theta:
-        text = [f"{t} · {y / theta:+.0%} of the threshold" for t, y in zip(text, fc["y_hat"])]
-    items: "list[dict]" = [_series(
-        FASTFURIOUS_SIGNAL_KEY, "30-min momentum forecast", due, fc["mom_bps"],
-        MODEL_OVERLAY_COLORS["fastfurious_forecast"], unit="bps/min",
-        note="the average 1-minute move forecast at a bar's close for the next 30 minutes, "
-             "drawn at the end of them",
-        text=text,
-    )]
-    if not has_theta:
-        return items, f"{overlay.label}: {result['threshold_problem']}"
-    edge = (theta * per_y).tolist()
-    where = (
-        f"±{theta:.4f} in y, the {quantile:.0%} quantile of the last {sessions} sessions' "
-        "forecasts"
-    )
-    items += [
-        _series(FASTFURIOUS_SIGNAL_KEY, "Buy threshold", due, edge, color,
-                unit="bps/min", dash="dash", width=1.0, note=where),
-        _series(FASTFURIOUS_SIGNAL_KEY, "Sell threshold", due, [-v for v in edge],
-                sell_color, unit="bps/min", dash="dash", width=1.0, note=where),
-    ]
-    sign = np.where(fc["y_hat"] >= theta, 1, np.where(fc["y_hat"] <= -theta, -1, 0))
-    # The first bar of each run of the same signal: the trader acts on
-    # every one of them, but forty markers in a row say nothing more.
-    previous = np.r_[0, sign[:-1]]
-    for stamp, (minute, row), s, before in zip(stamps, fc.iterrows(), sign, previous):
-        if not s or s == before:
-            continue
-        items.append(_event(
-            FASTFURIOUS_SIGNAL_KEY,
-            f"{'Buy' if s > 0 else 'Sell'} signal: {row['mom_bps']:+.3f} bps/min",
-            stamp,
-            color if s > 0 else sell_color,
-            icon="▲" if s > 0 else "▼",
-            price=float(row["p"]),
-            line=False,
-            note=(
-                f"forecast y {row['y_hat']:+.4f} against a threshold of ±{theta:.4f} (the "
-                f"{quantile:.0%} quantile of the last {sessions} sessions' forecasts)"
-            ),
-        ))
-    return items, ""
-
-
-def _fastfurious_range_items(result: dict) -> "tuple[list[dict], str]":
-    """The next two hours' predicted high and low from each bar's price -- the
-    range model the stop hangs off, not the forecast the trades are made on."""
-    overlay = OVERLAYS[FASTFURIOUS_RANGE_KEY]
-    if result["problem"]:
-        return [], f"{overlay.label}: {result['problem']}"
-    fc, stamps = result["fc"], result["stamps"]
-    ranged = fc["pred_high"].notna()
-    if not ranged.any():
-        problem = fc.attrs.get("range_problem") or "no option table"
-        return [], f"{overlay.label}: no 2-hour range ({problem})."
-    return [_band(
-        FASTFURIOUS_RANGE_KEY, "2-hour range",
-        [s for s, ok in zip(stamps, ranged) if ok],
-        fc.loc[ranged, "pred_low"], fc.loc[ranged, "pred_high"],
-        MODEL_OVERLAY_COLORS["fastfurious"],
-        lower_label="Forecast 2-hour low", upper_label="Forecast 2-hour high",
-        note="where the next two hours' high and low are forecast to land, from each "
-             "bar's price at its close",
-    )], ""
+# --- per-minute models -----------------------------------------------------
 
 
 # The overlay that draws each per-minute model's signals.
 _SIGNAL_OVERLAYS = {
-    apple_models.FASTFURIOUS_KEY: FASTFURIOUS_SIGNAL_KEY,
     apple_models.GOODMOMENTS_KEY: GOODMOMENTS_SIGNAL_KEY,
     apple_models.GOODMOMENTS3_KEY: GOODMOMENTS3_RANGE_KEY,
 }
@@ -1768,9 +1542,8 @@ def _signal_trader_items(
     symbol: str, recorded: "tuple[list[dict], object] | None", model_key: str,
     walked: "list[dict] | str | None" = None, idle: bool = False,
 ) -> "tuple[list[dict], str]":
-    """`trader_levels` under a per-minute model (Fast&Furious, GoodMoments,
-    GoodMoments3): the running agent's stop -- and GoodMoments' and
-    GoodMoments3's take -- while it holds a position. It rests no buy or sell; its entries are the signals its own
+    """`trader_levels` under a per-minute model (GoodMoments, GoodMoments3):
+    the running agent's take and stop while it holds a position. It rests no buy or sell; its entries are the signals its own
     overlay draws.
 
     A hybrid (`apple_models.levels_of`) also draws the buy level a buy after
@@ -1789,7 +1562,7 @@ def _signal_trader_items(
     if recorded is None:
         if isinstance(vote, str):
             return [], f"{overlay.label}: {vote}"
-        signals = OVERLAYS[_SIGNAL_OVERLAYS.get(model.signal_of or model.key, FASTFURIOUS_SIGNAL_KEY)].name
+        signals = OVERLAYS[_SIGNAL_OVERLAYS.get(model.signal_of or model.key, GOODMOMENTS_SIGNAL_KEY)].name
         drawn = "take and stop are" if gm_rules or room_rules else "stop is"
         return vote, "" if vote else (
             f"{overlay.label}: {model.label.replace(' model', '')} rests no levels — its buys "
@@ -1816,7 +1589,7 @@ def _signal_trader_items(
                 note=take_note,
             ))
         stop_note = f"Apple Trader's stop, {getattr(config, 'gm_stop_k', 0):g} ADR under the fill"
-    elif room_rules:
+    else:  # room rules
         takes = [row.get("take") for row in rows]
         if any(v is not None for v in takes):
             items.append(_path(
@@ -1830,11 +1603,6 @@ def _signal_trader_items(
         stop_note = (
             f"Apple Trader's stop, {getattr(config, 'gm3_stop_k', 0):g} × the forecast room "
             "down under the decision bar's close"
-        )
-    else:
-        stop_note = (
-            f"Apple Trader's stop, {getattr(config, 'ff_stop_k', 0):g} × the forecast 2-hour "
-            "drop under the fill"
         )
     stops = [row.get("stop") for row in rows]
     if any(v is not None for v in stops):

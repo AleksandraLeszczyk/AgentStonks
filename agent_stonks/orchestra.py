@@ -72,7 +72,7 @@ period (`DAYRANGE_PAIR_FIELDS`). A GoodMoments pair keeps its own configuration 
 its pair's base, or the shipped defaults -- and Orchestra sets only the
 numbers that matter most (`SIGNAL_PAIR_FIELDS`): the edge a buy needs, the
 take, the stop and its momentum confirmation, and on the hybrid HighLow's
-buy distance. Fast&Furious is not offered: neither the race nor the 09:34
+buy distance. GoodMoments3 is not offered: neither the race nor the 09:34
 selection is written for its rules.
 
 Split: every pair at once, each on its own share
@@ -236,7 +236,6 @@ SHORT_MODEL_NAMES = {
     "highlow2": "HighLow2",
     "highlow_chain": "HighLow Chain",
     "medianmove": "MedianMove",
-    "fastfurious": "Fast&Furious",
     "goodmoments": "GoodMoments",
     "highlow_goodmoments": "HighLow + GoodMoments",
 }
@@ -260,9 +259,9 @@ def racer_label(config_or_key) -> str:
 def all_pairs() -> "list[str]":
     """Every (ticker, model) pair Orchestra can be given, as racer keys: each
     symbol some model covers, with each day-range and GoodMoments model it
-    has, in picker order. Fast&Furious drives its own rules (a forecast of the
-    next half hour's momentum and a clock), which neither the race nor the
-    09:34 selection is written for."""
+    has, in picker order. GoodMoments3 drives its own rules (takes and stops
+    off a 2-hour room forecast), which neither the race nor the 09:34
+    selection is written for."""
     return [
         f"{ticker}:{key}"
         for ticker in apple_models.tickers()

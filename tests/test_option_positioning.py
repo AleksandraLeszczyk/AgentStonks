@@ -325,14 +325,6 @@ class TestOptionTables:
         P.positioning_rows("SYN", ["2026-09-16"])
         assert len(chain.contract_asks) == 2
 
-    def test_every_option_reading_model_has_the_notebooks_settings(self):
-        """Fast&Furious's stop reads these tables; a ticker it covers without
-        an entry here would lose its stop to a refusal."""
-        from agent_stonks import apple_models
-
-        for ticker in apple_models.FASTFURIOUS_TICKERS:
-            assert ticker in P.NOTEBOOK_OPTIONS
-
     def test_a_dropped_connection_is_retried(self, monkeypatch):
         import requests
 

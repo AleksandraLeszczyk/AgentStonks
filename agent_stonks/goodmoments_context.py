@@ -203,7 +203,7 @@ def smh_daily_values(daily: pd.DataFrame, smh: pd.DataFrame, day: pd.Timestamp) 
 def sessions_around(day: pd.Timestamp, back_days: int = 140, ahead_days: int = EARN_LOOKAHEAD_DAYS) -> pd.DatetimeIndex:
     """NYSE sessions (half days included) from `back_days` before `day` to
     `ahead_days` after it: the session clock the earnings features count on."""
-    from .fastfurious_model import nyse_sessions
+    from .minute_tapes import nyse_sessions
 
     span = pd.date_range(day - pd.Timedelta(days=back_days), day + pd.Timedelta(days=ahead_days), freq="D")
     return pd.DatetimeIndex(nyse_sessions(span)).as_unit("ns")
@@ -326,9 +326,9 @@ def trade_history(symbol: str, first: date, before: date,
     """SIP's trade counts per minute for the calendar days in [first,
     before), cached under `data/goodmoments/trades/`. The cache keeps one
     contiguous stretch and fetches only what lies outside it, as the shared
-    tape cache does (`fastfurious_model.raw_history`); a split does not change
+    tape cache does (`minute_tapes.raw_history`); a split does not change
     a count, so nothing is ever rebuilt."""
-    from .fastfurious_model import _credentials
+    from .minute_tapes import credentials as _credentials
 
     symbol = symbol.upper()
     last_wanted = before - timedelta(days=1)
@@ -381,7 +381,7 @@ def live_trades(symbol: str, day: date, through: int,
                 key: "str | None" = None, secret: "str | None" = None) -> pd.Series:
     """Today's SIP trade counts through bar `through - 15`, the SIP part of
     the live tape (none before bar 15)."""
-    from .fastfurious_model import L, _bar_time, _credentials
+    from .minute_tapes import L, bar_time as _bar_time, credentials as _credentials
 
     if through - L < 0:
         return _empty_trades()
@@ -529,7 +529,7 @@ def _context_history(symbol: str, ticker: str, day: pd.Timestamp, kept: pd.Datet
                      key, secret) -> ContextDay:
     G = _gm()
     before = day.date()
-    raw = G._ff().raw_history(symbol, before - timedelta(days=G.HISTORY_CALENDAR_DAYS), before, key, secret)
+    raw = G._tapes().raw_history(symbol, before - timedelta(days=G.HISTORY_CALENDAR_DAYS), before, key, secret)
     minutes, report = G.clean_sessions(raw["sip"], min_bars=CONTEXT_MIN_BARS.get(ticker, 0))
     if not len(minutes):
         raise ValueError(f"no SIP history for {symbol} before {day.date()} (a {ticker} GoodMoments input).")
@@ -570,13 +570,13 @@ def session_context(own: "OwnDay | None", day: pd.Timestamp, last: int, live: bo
     if own is None:
         return None
     G = _gm()
-    ff = G._ff()
+    tapes = G._tapes()
 
     def one(sym):
         if live:
-            raw_sip, raw_iex, _ = ff.live_tapes(sym, day.date(), last, key, secret, retries=0)
+            raw_sip, raw_iex, _ = tapes.live_tapes(sym, day.date(), last, key, secret, retries=0)
         else:
-            raw = ff.raw_history(sym, day.date(), day.date() + timedelta(days=1), key, secret)
+            raw = tapes.raw_history(sym, day.date(), day.date() + timedelta(days=1), key, secret)
             raw_sip, raw_iex = raw["sip"], raw["iex"]
         iex = G.session_tape(raw_iex)
         if iex is None:

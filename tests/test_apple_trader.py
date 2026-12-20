@@ -1411,10 +1411,12 @@ class TestRemovedModelsAreRefused:
     """A stored record naming a model since removed -- TimeToChange3's
     day-range forecast (2026-10-25), Day Range × Intraday Volatility,
     Fast&Furious + HighLow and HighLow_3m (2026-10-20), the persistence
-    classifier before them -- is refused, not replayed on a model that is left."""
+    classifier before them, Fast&Furious itself (2026-12-20) -- is refused, not
+    replayed on a model that is left."""
 
     @pytest.mark.parametrize(
-        "key", ["dayrange", "dayrange_intraday", "ff_highlow", "highlow3m", "persistence"]
+        "key",
+        ["dayrange", "dayrange_intraday", "ff_highlow", "highlow3m", "persistence", "fastfurious"],
     )
     def test_a_record_naming_one_is_refused(self, key):
         from simlab.rule_agents import _apple_from_record
@@ -3785,14 +3787,14 @@ class TestPredictedRangeUnit:
 class TestInstrument:
     def test_the_symbols_on_offer_are_the_ones_a_model_covers(self):
         # HighLow_5m has been run on AAPL and INTC among others; HighLow2_5m
-        # (its INTC bundle removed 2026-10-20) and Fast&Furious on AAPL alone,
-        # GoodMoments on AAPL and AMD (HighLow2 + GoodMoments removed 2026-12-20);
+        # on AAPL (its INTC bundle removed 2026-10-20), GoodMoments on AAPL and
+        # AMD (Fast&Furious and HighLow2 + GoodMoments removed 2026-12-20);
         # HighLow Chain where HighLow2 and both window models are (AAPL);
         # MedianMove, which fits nothing, wherever a HighLow model trades;
         # HighLow + GoodMoments wherever HighLow and GoodMoments both are.
         assert apple_models.keys_for(TICKER) == [
-            "highlow", "highlow2", "highlow_chain", "medianmove", "fastfurious",
-            "goodmoments", "highlow_goodmoments",
+            "highlow", "highlow2", "highlow_chain", "medianmove", "goodmoments",
+            "highlow_goodmoments",
         ]
         assert apple_models.keys_for(NON_AAPL) == ["highlow", "medianmove"]
         # GoodMoments3 on AMD and MU (2026-12-18).
@@ -5945,8 +5947,6 @@ class TestConfigSettings:
     def test_each_model_reads_only_its_own_rules(self):
         gm = self.as_dict(AppleTraderConfig(model_key="goodmoments", gm_take_min_k=None))
         assert "Entry: edge at least" in gm and "Buy distance" not in gm
-        ff = self.as_dict(AppleTraderConfig(model_key="fastfurious"))
-        assert "Entry threshold" in ff and "Buy distance" not in ff
 
 
 class TestBreakerHold:
@@ -6196,7 +6196,7 @@ def _down_gamma_form() -> None:
 
 class TestDownNegativeGammaForm:
     """The box under the days off, in the form both apps render: the day-range
-    rules and GoodMoments write it, Fast&Furious has none."""
+    rules and GoodMoments write it."""
 
     @pytest.fixture
     def app(self, monkeypatch):
@@ -6220,11 +6220,6 @@ class TestDownNegativeGammaForm:
         box.uncheck().run()
         assert not app.exception, app.exception
         assert app.session_state["out"].no_buy_down_negative_gamma is False
-
-    def test_fast_and_furious_has_no_box(self, app):
-        app.selectbox(key="t_model_AAPL").select(apple_models.FASTFURIOUS_KEY).run()
-        assert not app.exception, app.exception
-        assert self._box(app) == []
 
 
 class TestSpyBreaker:
@@ -6391,8 +6386,7 @@ class TestSpyBreaker:
 
 class TestSpyBreakerForm:
     """The box and the number in the Circuit breaker section: the day-range
-    rules and GoodMoments write it, Fast&Furious has none. On at the default
-    3; unticked is 0."""
+    rules and GoodMoments write it. On at the default 3; unticked is 0."""
 
     @pytest.fixture
     def app(self, monkeypatch):
@@ -6431,11 +6425,6 @@ class TestSpyBreakerForm:
         labels = [b.label for b in app.checkbox]
         assert labels.index(at.SPY_FALL_LABEL) > labels.index("Stand down after a weak trade")
         assert labels.index(at.SPY_FALL_LABEL) > labels.index(at.DOWN_GAMMA_LABEL)
-
-    def test_fast_and_furious_has_none(self, app):
-        app.selectbox(key="t_model_AAPL").select(apple_models.FASTFURIOUS_KEY).run()
-        assert not app.exception, app.exception
-        assert self._boxes(app) == [] and self._numbers(app) == []
 
 
 
@@ -6582,8 +6571,7 @@ class TestSpyDrop:
 
 class TestSpyDropForm:
     """The box and the number last in the Exits (the day-range rules) and
-    after the time limit (GoodMoments); Fast&Furious has none. On at the
-    default 10; unticked is 0."""
+    after the time limit (GoodMoments). On at the default 10; unticked is 0."""
 
     @pytest.fixture
     def app(self, monkeypatch):
@@ -6623,11 +6611,6 @@ class TestSpyDropForm:
         labels = [n.label for n in app.number_input]
         drop = labels.index(self._numbers(app)[0].label)
         assert drop > labels.index("Time limit: sell in profit after (min, 0 = off)")
-
-    def test_fast_and_furious_has_none(self, app):
-        app.selectbox(key="t_model_AAPL").select(apple_models.FASTFURIOUS_KEY).run()
-        assert not app.exception, app.exception
-        assert self._boxes(app) == [] and self._numbers(app) == []
 
 
 class TestByHand:
