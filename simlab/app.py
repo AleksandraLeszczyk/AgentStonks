@@ -46,6 +46,9 @@ from agent_stonks.orchestra import MODE_RACE as ORCHESTRA_MODE_RACE
 from agent_stonks.orchestra import ORCHESTRA_KEY
 from agent_stonks.orchestra import default_pairs as default_orchestra_pairs
 from agent_stonks.orchestra import pairs_widget as orchestra_pairs_widget
+from agent_stonks import pear_model, pear_trader_ui
+from agent_stonks.pear_trader import PAIR as PEAR_PAIR
+from agent_stonks.pear_trader import PEAR_TRADER_KEY
 from agent_stonks.state import agent_log_text, collapse_held_statuses
 from ml_lab import tuning as sim_tuning
 
@@ -181,6 +184,37 @@ def _render_rule_agent(personality: str) -> None:
         ":material/function: Rule-based — no LLM, no prompt, no tools. The same tape "
         "always produces the same trades."
     )
+    if personality == PEAR_TRADER_KEY:
+        pack = pear_model.load()
+        st.markdown(
+            "PerfectPair's **AMD–MU divergence** rule. At every 15-minute close it scores how "
+            "far the two stocks moved together — each move in its own typical-move units "
+            "(its mean move in that slot over the previous 20 sessions), C = 2ab/(a²+b²+1). "
+            "When C is under the fit period's 10th percentile it buys the stock that is lower "
+            "than the other implies, and sells it once C **since the divergence** is back at "
+            "the median (the gap has healed), after 3 hours, or at the closing flatten. One "
+            "position at a time; no buy after 15:45."
+        )
+        if pack is None:
+            st.error(pear_model.unavailable_reason())
+        else:
+            test = (pack.get("results") or {}).get("test") or {}
+            st.caption(
+                f"Model fitted {pack['fit']['from']} – {pack['fit']['through']} "
+                f"({pack['fit']['sessions']} sessions, SIP). "
+                + (
+                    f"Test {test['from']} – {test['through']}: {test['mean_bps']:+.1f} bps a "
+                    f"trade over {int(test['trades'])} trades after 1 bp a side, "
+                    f"t = {test['t_stat']:.2f}."
+                    if test.get("mean_bps") is not None else ""
+                )
+            )
+        agent_note(
+            ":material/database: A dataset must carry both AMD and MU. The typical moves are "
+            "read from Alpaca SIP minute history of the sessions before each replayed day "
+            "(ALPACA_API_KEY / ALPACA_SECRET), cached under data/pear_trader/."
+        )
+        return
     if personality == ORCHESTRA_KEY:
         st.markdown(
             "Apple Trader's rules on several **(ticker, model) pairs** at once, from one "
@@ -1292,7 +1326,10 @@ def _configured_rule_tickers(personalities: list[str]) -> dict[str, list[str]]:
             continue
         found = []
         for slot in _rule_slots(personality):
-            if personality == ORCHESTRA_KEY:
+            if personality == PEAR_TRADER_KEY:
+                # The model's pair, whatever the setup's other settings.
+                symbols = list(PEAR_PAIR)
+            elif personality == ORCHESTRA_KEY:
                 pairs = st.session_state.get(
                     f"sim_rule_{personality}_{slot}_{orchestra_pairs_widget()}"
                 )
@@ -1547,6 +1584,7 @@ def _render_rule_params(
     renderers = {
         APPLE_TRADER_KEY: _render_apple_setup,
         ORCHESTRA_KEY: _render_orchestra_setup,
+        PEAR_TRADER_KEY: _render_pear_setup,
     }
     return {
         key: _render_agent_setups(key, symbols, renderers[key])
@@ -1808,6 +1846,20 @@ def _render_apple_setup(
     back; a sweep inside a sweep is not a thing.
     """
     return _render_apple_sweep(render_apple_params(symbols, prefix), prefix)
+
+
+def _render_pear_setup(symbols: list[str], prefix: str) -> list:
+    """One Pear Trader setup in the Simulate tab: the live form's settings.
+    Not swept: a few setups side by side are the comparison worth making on
+    three numbers."""
+    missing = [t for t in PEAR_PAIR if t not in symbols]
+    if missing:
+        st.caption(
+            f":material/warning: Pear Trader trades {' and '.join(PEAR_PAIR)}; the selected "
+            f"datasets carry no {', '.join(missing)}."
+        )
+    config = pear_trader_ui.params(f"{prefix}_")
+    return [] if config is None else [config]
 
 
 def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:

@@ -208,6 +208,24 @@ def _orchestra_record(race: "dict | None") -> "dict | None":
     }
 
 
+def _pear_record(record: "dict | None") -> "dict | None":
+    """What a restart needs of Pear Trader: today's date, the open position
+    and the divergence it was bought on. Its reads are kept for the Portfolio
+    tab; the next cycle replaces them."""
+    if not record or not record.get("date"):
+        return None
+    return {
+        "date": record.get("date"),
+        "pair": list(record.get("pair") or []),
+        "config": record.get("config"),
+        "entry_level": record.get("entry_level"),
+        "exit_level": record.get("exit_level"),
+        "entry": record.get("entry"),
+        "reads": list(record.get("reads") or []),
+        "used": dict(record.get("used") or {}),
+    }
+
+
 def is_streaming(state) -> bool:
     """Whether `state`'s live stream is running: started, and not stopped."""
     event = getattr(state, "bars_fallback_stop_event", None)
@@ -266,6 +284,7 @@ def capture(state) -> dict:
         "apple_trader_levels": _levels_record(getattr(state, "apple_trader_levels", None)),
         "orchestra_levels": _orchestra_levels_record(getattr(state, "orchestra_levels", None)),
         "orchestra": _orchestra_record(getattr(state, "orchestra", None)),
+        "pear_trader": _pear_record(getattr(state, "pear_trader", None)),
         "hand_stops": dict(getattr(state, "hand_stops", None) or {}),
         "run": _run_record(state),
     }
@@ -431,6 +450,9 @@ def restore(state, record: "dict | None" = None) -> "dict | None":
     if record.get("orchestra"):
         # Not running: only ▶ Start (or the restart resume) runs it again.
         state.orchestra = {**record["orchestra"], "running": False}
+    if record.get("pear_trader"):
+        # Likewise; a new Pear Trader continues the position it names.
+        state.pear_trader = {**record["pear_trader"], "running": False}
     # A pair stopped by hand stays stopped (`apple_trader.stop_by_hand`): its
     # trader says so again, being a new one.
     state.hand_stops = {
@@ -524,6 +546,8 @@ def _signature(state) -> tuple:
         tuple(race.get("holders") or ()),
         repr(race.get("budget")),
         (race.get("selection") or {}).get("date"),
+        # Pear Trader's position and the divergence it was bought on.
+        repr((getattr(state, "pear_trader", None) or {}).get("entry")),
         # A stop by hand, like the agent's, must not wait for a fill to be saved.
         tuple(sorted(getattr(state, "hand_stops", None) or {})),
         # A stop has to reach the file promptly, or a crash right after it

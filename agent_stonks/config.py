@@ -1076,6 +1076,44 @@ APPLE_TRADER_GM_COOLDOWN_BARS = 15
 # signals as marginal as the ones that stopped out. Not swept. 0 switches it off, which is what every
 # SimLab record made before it replays as (`simlab.rule_agents._APPLE_LEGACY`).
 APPLE_TRADER_GM_STOP_RAISE = 0.05
+# GoodMoments3 (`apple_models.GOODMOMENTS3_KEY`, `apple_trader.GoodMoments3Trader`,
+# 2026-12-18): at the close of every bar from 09:34 to 13:59, AMD's highest high
+# and lowest low over the next 120 minutes, two independent forecasts as room up
+# U and room down D in log price. Notebook 5's rule, chosen on July-December 2025
+# among 180 rule sets (all with a stop) by Sharpe averaged with its grid
+# neighbours, at least 40 trades:
+#
+#   * buy when U >= RR x D (more room up than down), at the decision bar's
+#     close -- long only: shorts lost in almost every rule set on validation;
+#   * a take at close x exp(TAKE_K x U) and a stop at close x exp(-STOP_K x D),
+#     from the decision bar's close (a bar touching both is a stop);
+#   * otherwise out HOLD_MINUTES after the decision (the forecasts' horizon),
+#     and decide again at the exit bar's close.
+#
+# Notebook 5, $10,000 a trade, 2 bps a side, conservative fills:
+#
+#   window                        trades  win   net bps/trade  net P&L  Sharpe
+#   1 Jan - 16 Oct 2026 (test)       68   69%       +15.4      +1,049    1.52
+#   same, no stop                    66   70%       +16.8      +1,108    1.62
+#   hold AMD 09:35-16:00            199   49%       +10.9      +2,164    0.63
+#
+# Its verdict: the trades beat 90% of placebos that trade the same rules on
+# another session's forecasts (p ~0.10) -- suggestive, not conclusive. Stops at
+# 1.5-3x the forecast fall cost little against none; tight ones (<= 1x) cut it.
+APPLE_TRADER_GM3_RR = 1.1
+APPLE_TRADER_GM3_TAKE_K = 0.75
+APPLE_TRADER_GM3_STOP_K = 3.0
+APPLE_TRADER_GM3_HOLD_MINUTES = 120
+# Where a stock's notebook gives other room rules than AMD's (`apple_trader.gm_rules_for`),
+# what a new GoodMoments3 run on it starts from. MU (2026-12-18): MU notebook 5 picked rr 1.15
+# with kappa 1 and a 1.5 stop on both sides -- 415 of its 429 test trades short, -$5,009 --
+# which this long-only agent cannot run. Its long-only rule is the notebook's extra check, rr
+# on MU's own ratio (U/D sits at 0.86-0.98: the high is the clock alone), chosen on validation
+# AFTER the headline test result had been seen: 420 test trades, 61% winners, +2.1 bps a trade,
+# +$884 at $10,000 a trade (Sharpe 0.31) against +$3,803 holding MU; beats 79% of placebos.
+APPLE_TRADER_GM3_RULES_BY_TICKER = {
+    "MU": {"gm3_rr": 0.933, "gm3_take_k": 1.0},
+}
 # Flatten this many minutes before the close: the day-range forecast is a
 # statement about one session, and the momentum regime does not survive the
 # overnight gap either.
@@ -1169,6 +1207,10 @@ MODEL_OVERLAY_COLORS: dict[str, str] = {
     # away from the day-range blues, Fast&Furious's green and yellow and the
     # fuchsia of yesterday's profile lines.
     "goodmoments": "#bef264",
+    # GoodMoments3's 2-hour high/low band and its buy markers: amber, away from
+    # Fast&Furious's green band (the same question asked by another model) and
+    # from the agent's orange orders.
+    "goodmoments3": "#fbbf24",
 }
 
 # Alpha for the semi-transparent backgrounds overlays paint behind the candles.

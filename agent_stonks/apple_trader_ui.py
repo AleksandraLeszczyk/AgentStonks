@@ -163,6 +163,8 @@ def params(
         return momentum_params(defaults, model_key, ticker, copy)
     if apple_models.strategy(model_key) == apple_models.STRATEGY_PROBABILITY:
         return probability_params(defaults, model_key, ticker, copy)
+    if apple_models.strategy(model_key) == apple_models.STRATEGY_ROOM:
+        return room_params(defaults, model_key, ticker, copy)
     return dayrange_params(defaults, model_key, ticker, copy, seed)
 
 
@@ -305,6 +307,71 @@ def probability_params(
         no_buy_down_negative_gamma=down_gamma,
         no_buy_spy_fall_k=spy_fall,
         **levels,
+    )
+
+
+def room_params(
+    defaults: AppleTraderConfig, model_key: str, ticker: str, copy: FormCopy,
+) -> AppleTraderConfig:
+    """GoodMoments3's rules: how much more room up than down a buy needs, the take
+    and the stop as multiples of the two forecasts, the clock -- notebook 5's pick
+    by default -- and the circuit breakers every rule set shares (SPY's, the
+    falling negative-gamma day, the days off).
+
+    Keyed by model and instrument like GoodMoments', and read once, at ▶ Start.
+    The size is the day-range form's own widget, so one number is the position
+    size whichever model is picked.
+    """
+    section("Signal", copy.sections.get("room"))
+    col_a, col_b = st.columns(2)
+    rr = col_a.number_input(
+        "Entry: room up at least (× the room down)",
+        min_value=0.5, max_value=3.0, value=float(defaults.gm3_rr), step=0.01, format="%.3f",
+        key=copy.key(f"gm3_rr_{model_key}_{ticker}"),
+        help=copy.help.get("gm3_rr"),
+    )
+    position_pct = col_b.number_input(
+        "Position size (% of cash)",
+        min_value=1.0, max_value=100.0, value=defaults.position_pct, step=5.0,
+        key=copy.key("dayrange_size"),
+        help=copy.help.get("position_pct"),
+    )
+    take_k = col_a.number_input(
+        "Take-profit (× the room up, 0 = off)",
+        min_value=0.0, max_value=2.0, value=float(defaults.gm3_take_k), step=0.05, format="%.2f",
+        key=copy.key(f"gm3_take_k_{model_key}_{ticker}"),
+        help=copy.help.get("gm3_take_k"),
+    )
+    stop_k = col_b.number_input(
+        "Stop (× the room down, 0 = off)",
+        min_value=0.0, max_value=6.0, value=float(defaults.gm3_stop_k), step=0.25, format="%.2f",
+        key=copy.key(f"gm3_stop_k_{model_key}_{ticker}"),
+        help=copy.help.get("gm3_stop_k"),
+    )
+    hold = col_a.number_input(
+        "Out after (min from the decision)",
+        min_value=1, max_value=390, value=int(defaults.gm3_hold_minutes), step=5,
+        key=copy.key(f"gm3_hold_minutes_{model_key}_{ticker}"),
+        help=copy.help.get("gm3_hold_minutes"),
+    )
+    spy_drop = spy_drop_param(defaults, copy)
+    section("Circuit breaker", copy.sections.get("spy_breaker"))
+    spy_fall = spy_fall_param(defaults, copy)
+    skip_events = skip_param(defaults, copy)
+    down_gamma = down_gamma_param(defaults, copy)
+    return replace(
+        defaults,
+        model_key=model_key,
+        ticker=ticker,
+        position_pct=float(position_pct),
+        gm3_rr=float(rr),
+        gm3_take_k=float(take_k),
+        gm3_stop_k=float(stop_k),
+        gm3_hold_minutes=int(hold),
+        sell_on_spy_drop_k=spy_drop,
+        skip_events=skip_events,
+        no_buy_down_negative_gamma=down_gamma,
+        no_buy_spy_fall_k=spy_fall,
     )
 
 

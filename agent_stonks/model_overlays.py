@@ -144,6 +144,7 @@ MEDIANMOVE_RANGE_KEY = "medianmove_range"
 FASTFURIOUS_SIGNAL_KEY = "fastfurious_signal"
 FASTFURIOUS_RANGE_KEY = "fastfurious_range"
 GOODMOMENTS_SIGNAL_KEY = "goodmoments_signal"
+GOODMOMENTS3_RANGE_KEY = "goodmoments3_range"
 
 
 @dataclass(frozen=True)
@@ -324,6 +325,23 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
             apple_models.GOODMOMENTS_KEY, apple_models.HIGHLOW2_GOODMOMENTS_KEY,
             apple_models.HIGHLOW_GOODMOMENTS_KEY,
         ),
+    ),
+    GOODMOMENTS3_RANGE_KEY: ModelOverlay(
+        key=GOODMOMENTS3_RANGE_KEY,
+        label="GoodMoments3 2-hour high and low (buy signals)",
+        name="GoodMoments3",
+        summary=(
+            "GoodMoments3's two forecasts, made at the close of every bar from 09:34 to 13:59: "
+            "the highest high and the lowest low of the next two hours, from that bar's price, "
+            "as a band -- and a ▲ on the candles at the bar where the room up first reaches the "
+            "entry's multiple of the room down; its hover shows both rooms."
+        ),
+        requires=(
+            "LightGBM, SciPy, the GoodMoments3 pack, Alpaca SIP and IEX minute bars (with the "
+            "pre-market), the shared option cache and Yahoo's analyst actions"
+        ),
+        tickers=apple_models.GOODMOMENTS3_TICKERS,
+        models=(apple_models.GOODMOMENTS3_KEY,),
     ),
     TRADER_LEVELS_KEY: ModelOverlay(
         key=TRADER_LEVELS_KEY,
@@ -717,6 +735,13 @@ def compute(
             )
         return memo["goodmoments"]
 
+    def goodmoments3_forecast() -> dict:
+        if "goodmoments3" not in memo:
+            memo["goodmoments3"] = _goodmoments3_forecast(
+                symbol, session, day, credentials, trader_config
+            )
+        return memo["goodmoments3"]
+
     def trader_forecast() -> dict:
         model_key = trader_model(trader_config, symbol)
         if model_key in _HIGHLOW_MODULES:
@@ -831,6 +856,7 @@ def compute(
                 getattr(recorded[1], "model_key", None)
             ) == apple_models.STRATEGY_PROBABILITY else None,
         ),
+        GOODMOMENTS3_RANGE_KEY: lambda: _goodmoments3_range_items(goodmoments3_forecast()),
         TRADER_LEVELS_KEY: trader_items,
     }
 
@@ -907,10 +933,10 @@ def session_forecast(
     elif apple_models.strategy(model_key) != apple_models.STRATEGY_DAYRANGE:
         # Its forecast is made every minute and is not a range of the day.
         label = apple_models.get(model_key).label
-        what = (
-            "the next 30 minutes" if apple_models.strategy(model_key) == apple_models.STRATEGY_MOMENTUM
-            else "the chance of a +0.2 ADR rise before the close"
-        )
+        what = {
+            apple_models.STRATEGY_MOMENTUM: "the next 30 minutes",
+            apple_models.STRATEGY_ROOM: "the next two hours' high and low",
+        }.get(apple_models.strategy(model_key), "the chance of a +0.2 ADR rise before the close")
         result = {"forecast": None, "made_at": None, "problem": (
             f"{label} makes no morning forecast of the day's range: it forecasts {what} at "
             "every bar."
@@ -1690,6 +1716,7 @@ def _fastfurious_range_items(result: dict) -> "tuple[list[dict], str]":
 _SIGNAL_OVERLAYS = {
     apple_models.FASTFURIOUS_KEY: FASTFURIOUS_SIGNAL_KEY,
     apple_models.GOODMOMENTS_KEY: GOODMOMENTS_SIGNAL_KEY,
+    apple_models.GOODMOMENTS3_KEY: GOODMOMENTS3_RANGE_KEY,
 }
 
 
@@ -1743,9 +1770,9 @@ def _signal_trader_items(
     symbol: str, recorded: "tuple[list[dict], object] | None", model_key: str,
     walked: "list[dict] | str | None" = None, idle: bool = False,
 ) -> "tuple[list[dict], str]":
-    """`trader_levels` under a per-minute model (Fast&Furious, GoodMoments):
-    the running agent's stop -- and GoodMoments' take -- while it holds a
-    position. It rests no buy or sell; its entries are the signals its own
+    """`trader_levels` under a per-minute model (Fast&Furious, GoodMoments,
+    GoodMoments3): the running agent's stop -- and GoodMoments' and
+    GoodMoments3's take -- while it holds a position. It rests no buy or sell; its entries are the signals its own
     overlay draws.
 
     A hybrid (`apple_models.levels_of`) also draws the buy level a buy after
@@ -1756,6 +1783,7 @@ def _signal_trader_items(
     overlay = OVERLAYS[TRADER_LEVELS_KEY]
     model = apple_models.get(model_key)
     gm_rules = model.strategy == apple_models.STRATEGY_PROBABILITY
+    room_rules = model.strategy == apple_models.STRATEGY_ROOM
     vote = _hybrid_buy_items(
         model, recorded[0] if recorded is not None else walked,
         idle=idle and recorded is None,
@@ -1764,7 +1792,7 @@ def _signal_trader_items(
         if isinstance(vote, str):
             return [], f"{overlay.label}: {vote}"
         signals = OVERLAYS[_SIGNAL_OVERLAYS.get(model.signal_of or model.key, FASTFURIOUS_SIGNAL_KEY)].name
-        drawn = "take and stop are" if gm_rules else "stop is"
+        drawn = "take and stop are" if gm_rules or room_rules else "stop is"
         return vote, "" if vote else (
             f"{overlay.label}: {model.label.replace(' model', '')} rests no levels — its buys "
             f"are signals (the {signals} overlay); a running agent's {drawn} drawn here."
@@ -1790,6 +1818,21 @@ def _signal_trader_items(
                 note=take_note,
             ))
         stop_note = f"Apple Trader's stop, {getattr(config, 'gm_stop_k', 0):g} ADR under the fill"
+    elif room_rules:
+        takes = [row.get("take") for row in rows]
+        if any(v is not None for v in takes):
+            items.append(_path(
+                TRADER_LEVELS_KEY, "Take-profit", stamps, takes,
+                MODEL_OVERLAY_COLORS["trader_levels"], step=True,
+                note=(
+                    f"Apple Trader's take, {getattr(config, 'gm3_take_k', 0):g} × the forecast "
+                    "room up over the decision bar's close"
+                ),
+            ))
+        stop_note = (
+            f"Apple Trader's stop, {getattr(config, 'gm3_stop_k', 0):g} × the forecast room "
+            "down under the decision bar's close"
+        )
     else:
         stop_note = (
             f"Apple Trader's stop, {getattr(config, 'ff_stop_k', 0):g} × the forecast 2-hour "
@@ -1949,6 +1992,97 @@ def _goodmoments_signal_items(
             note=(
                 f"P(+0.2 ADR by the close) {row['p']:.1%} against {row['p_tv']:.1%} on time and "
                 f"volatility — at or over the {needed:+g} entry"
+            ),
+        ))
+    return items, ""
+
+
+# --- GoodMoments3 -----------------------------------------------------------
+
+
+def _goodmoments3_forecast(
+    symbol: str,
+    session: pd.DataFrame,
+    day: pd.Timestamp,
+    credentials: "tuple[str, str] | None",
+    config=None,
+) -> dict:
+    """Every decision minute's GoodMoments3 forecasts of the session so far.
+
+    Each minute's is the one made at that bar's close from the model's own tape
+    (SIP to 15 minutes back, IEX since), so a past session is drawn with what
+    the model said at each minute and a live one with what it has said so far.
+    The entry is the configured run's when the chart's configuration is a
+    GoodMoments3 one on this symbol, the symbol's notebook rule otherwise
+    (AMD's 1.1, MU's 0.933: `apple_trader.gm_rules_for`).
+
+    Returns `{"fc", "stamps", "rr", "problem"}`.
+    """
+    from .apple_trader import gm_rules_for
+    from .config import APPLE_TRADER_GM3_RR
+
+    model_key = apple_models.GOODMOMENTS3_KEY
+    rr = float(gm_rules_for(symbol, model_key).get("gm3_rr", APPLE_TRADER_GM3_RR))
+    if (config is not None and getattr(config, "model_key", None) == model_key
+            and str(getattr(config, "ticker", symbol)).upper() == str(symbol).upper()):
+        rr = float(config.gm3_rr)
+    out = {"fc": None, "stamps": [], "rr": rr, "problem": ""}
+    try:
+        bundle = apple_models.load(model_key, symbol)
+        if bundle is None:
+            return {**out, "problem": apple_models.unavailable_reason(model_key, symbol)}
+        module = importlib.import_module(".goodmoments3_model", __package__)
+        # Closed bars only: a live buffer's newest row can be the minute still
+        # trading, whose forecast does not exist yet.
+        closed = session[session.index + pd.Timedelta(minutes=1) <= pd.Timestamp(clock.now())]
+        if not len(closed):
+            return {**out, "problem": "no bar of the session has closed yet."}
+        last = int(round(float(closed["minutes_from_open"].iloc[-1])))
+        if last < module.FIRST_DECISION:
+            return {**out, "problem": "the first forecast is made at the 09:34 bar's close."}
+        key, secret = credentials or (None, None)
+        fc = module.session_forecasts(bundle, symbol, day, last, key, secret, wait=False)
+    except Exception as exc:  # a decoration must never take the chart down
+        return {**out, "problem": str(exc)}
+    if not len(fc):
+        return {**out, "problem": "no forecast yet — IEX has not printed this session."}
+    open_ts = pd.Timestamp(day).tz_localize(market_hours.MARKET_TZ) + pd.Timedelta(
+        hours=market_hours.MARKET_OPEN.hour, minutes=market_hours.MARKET_OPEN.minute
+    )
+    return {**out, "fc": fc, "stamps": [open_ts + pd.Timedelta(minutes=int(m)) for m in fc.index]}
+
+
+def _goodmoments3_range_items(result: dict) -> "tuple[list[dict], str]":
+    """The next two hours' forecast high and low from each bar's price, and a ▲ at
+    the first bar of each run where the room up is at least the entry's multiple
+    of the room down -- where a flat run buys (a held one waits for its exit)."""
+    overlay = OVERLAYS[GOODMOMENTS3_RANGE_KEY]
+    if result["problem"]:
+        return [], f"{overlay.label}: {result['problem']}"
+    fc, stamps, rr = result["fc"], result["stamps"], float(result["rr"])
+    color = MODEL_OVERLAY_COLORS["goodmoments3"]
+    items: "list[dict]" = [_band(
+        GOODMOMENTS3_RANGE_KEY, "2-hour high and low", stamps,
+        fc["pred_low"], fc["pred_high"], color,
+        lower_label="Forecast 2-hour low", upper_label="Forecast 2-hour high",
+        note="where the next two hours' high and low are forecast to land, from each "
+             "bar's price at its close",
+    )]
+    up, down = fc["U"].to_numpy(float), fc["D"].to_numpy(float)
+    with np.errstate(invalid="ignore"):
+        on = (up > 0) & (down > 0) & (up >= rr * down)
+    before = np.r_[False, on[:-1]]
+    for stamp, (minute, row), now, was in zip(stamps, fc.iterrows(), on, before):
+        if not now or was:
+            continue
+        items.append(_event(
+            GOODMOMENTS3_RANGE_KEY,
+            f"Buy signal: room up {row['ratio']:.2f} × the room down",
+            stamp, color, icon="▲", price=float(row["price"]), line=False,
+            note=(
+                f"next two hours: high ${row['pred_high']:,.2f}, low ${row['pred_low']:,.2f} — "
+                f"room up {row['U'] * 1e4:.0f} bps, down {row['D'] * 1e4:.0f} bps, at or over "
+                f"the {rr:g} entry"
             ),
         ))
     return items, ""

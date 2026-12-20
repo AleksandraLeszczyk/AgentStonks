@@ -1799,7 +1799,7 @@ class TestRuleAgentRegistry:
     rule agent, so adding one cannot half-wire it."""
 
     def test_every_rule_agent_is_replayable(self):
-        assert set(RULE_AGENTS) == {APPLE_TRADER_KEY, "orchestra"}
+        assert set(RULE_AGENTS) == {APPLE_TRADER_KEY, "orchestra", "pear_trader"}
         for key, agent in RULE_AGENTS.items():
             assert agent.key == key
             assert agent.default_ticker and agent.label

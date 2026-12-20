@@ -99,7 +99,7 @@ KEYS = frozenset({
     "portfolio_chart_window",
 })
 # Keys built from the instrument, the model or the provider on screen.
-PREFIXES = ("apple_trader_", "orchestra_", "agent_llm_model_", "premarket_model_")
+PREFIXES = ("apple_trader_", "orchestra_", "pear_trader_", "agent_llm_model_", "premarket_model_")
 
 # Session-state key of the value this session last saw under each kept key.
 _SEEN = "_last_setup_seen"

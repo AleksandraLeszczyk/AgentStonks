@@ -349,6 +349,19 @@ APPLE_TRADER_COPY = dict(
             "- The defaults are notebook 4's design 2, chosen on July–December 2025: +$496 on "
             "199 test sessions at $10,000 a trade, inside the placebo spread."
         ),
+        "room": (
+            "GoodMoments3's rules: at every bar from 09:34 to 13:59 a forecast of the next two "
+            "hours' high and low — the room up and the room down — bought when there is enough "
+            "more room up.\n\n"
+            "- **Entry** — the room up at least this × the room down; **take** — this share of "
+            "the room up over the decision bar's close; **stop** — this many rooms down under "
+            "it; **out after** — minutes from the decision (the forecasts' own two hours).\n"
+            "- In the signature as `rr=1.1,take=0.75U,stop=3D,hold=120m`; the day-range "
+            "fields are not, since nothing reads them under this model.\n"
+            "- The defaults are notebook 5's pick on July–December 2025, long only: +$1,049 on "
+            "2026 to 16 October at $10,000 a trade (68 trades, Sharpe 1.52), beating 90% of "
+            "placebos — suggestive, not conclusive."
+        ),
         "probability_breaker": (
             "Each stop raises the edge a buy needs for the rest of the session, on top of "
             "the 15-minute pause. In the signature as `raise=0.05/stop` while it is on; a "
@@ -431,6 +444,21 @@ APPLE_TRADER_COPY = dict(
             "- The trades are the dataset's tape and fills, the forecast the model's own tape: "
             "on a yfinance dataset the take and the stop are checked on yfinance's bars.\n"
             "- A stop does not end the session: entries pause 15 minutes, as in the notebook."
+        ),
+        "model_goodmoments3": (
+            "Its own rules, not the day-range levels: buy when the forecast room up over the "
+            "next two hours is at least 1.1 × the room down, a take at 0.75 × the room up, a "
+            "stop at 3 × the room down, otherwise out after the two hours (AMD's notebook 5 "
+            "pick; MU's long-only rule is 0.933, 1 and 3).\n\n"
+            "- Reads every input from Alpaca, whatever the dataset's tape: ~130 days of SIP and "
+            "IEX minute bars before each replayed day and the day's own, cut at each minute to "
+            "SIP 15 minutes back and IEX since, and the morning's pre-market the same way "
+            "(`data/fastfurious/`, `data/goodmoments3/`); last night's option table from the "
+            "shared option cache; for AMD Yahoo's analyst actions as stamped before each bar; "
+            "for MU LRCX's history, SMH's tapes and the 20 pre-markets before the day.\n"
+            "- The trades are the dataset's tape and fills, the forecast the model's own "
+            "tape: on a yfinance dataset the take and the stop are checked on yfinance's bars.\n"
+            "- Half days are not traded: the model was fitted on full sessions."
         ),
         "model_highlow": (
             "The day-range rules on HighLow's predicted high and range. The shipped "

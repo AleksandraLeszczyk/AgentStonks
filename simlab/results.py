@@ -278,6 +278,11 @@ def ml_model_key(record: dict) -> str:
         provider = str(config.get("provider") or "?").strip() or "?"
         return f"{LLM_MODEL_PREFIX}{provider}"
 
+    rule_config = config.get("rule_config") or {}
+    if rule_config.get("pair") and "entry_pct" in rule_config:
+        # Pear Trader (`agent_stonks.pear_trader`): PerfectPair's pair model,
+        # not one of `apple_models`, and no overlay to draw for it.
+        return "PerfectPair " + "–".join(str(t) for t in rule_config["pair"])
     models = ml_models(record)
     # An unreadable configuration is still a run that happened; losing it from
     # the breakdown would be worse than filing it as unknown.

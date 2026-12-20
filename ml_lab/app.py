@@ -4118,6 +4118,7 @@ _ML_WINDOWS = {
 # the registry needs one added here, or it shares the first model's.
 _ML_MODEL_COLORS = [
     "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#f472b6", "#facc15", "#818cf8", "#b45309",
+    "#22d3ee",
 ]
 
 

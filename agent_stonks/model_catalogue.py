@@ -152,16 +152,19 @@ class ModelSpec:
 
 # --- reading the files ------------------------------------------------------
 
-def _saved_path(env_prefix: str, pattern: str, ticker: str) -> Path:
+def _saved_path(env_prefix: str, pattern: str, ticker: str, default: "str | None" = None) -> Path:
     """Where one ticker's file lives, mirroring the model modules' own lookup.
 
     `<ENV>_<TICKER>` relocates one ticker's file; the bare `<ENV>` names a
-    single file and so can only answer for the default ticker. Pinned against
-    the real `model_path` functions by `tests/test_model_catalogue.py`.
+    single file and so can only answer for the default ticker -- the app's,
+    or `default` for a model whose store has its own (GoodMoments3's AMD).
+    Pinned against the real `model_path` functions by
+    `tests/test_model_catalogue.py`.
     """
-    symbol = (ticker or apple_models.DEFAULT_TICKER).upper()
+    default = (default or apple_models.DEFAULT_TICKER).upper()
+    symbol = (ticker or default).upper()
     override = os.environ.get(f"{env_prefix}_{symbol}")
-    if not override and symbol == apple_models.DEFAULT_TICKER:
+    if not override and symbol == default:
         override = os.environ.get(env_prefix)
     return Path(override or MODEL_DIR / pattern.format(ticker=symbol))
 
@@ -1005,6 +1008,142 @@ def _goodmoments_spec(ticker: str) -> ModelSpec:
     )
 
 
+_GOODMOMENTS3_CAVEATS = {
+    "AMD": (
+        "The forecasts beat the volatility clock alone by only 1-1.4% on the 2026 test (each "
+        "misses by about 59 bps): most of what can be known about the next two hours is the "
+        "time of day and how volatile today has been. The rules' test — 68 trades, +$1,049 "
+        "at $10,000 a trade, Sharpe 1.52 — beat 90% of placebo runs (p ≈ 0.10): suggestive, "
+        "not conclusive. Only 48% of the 180 rule sets made money on validation, and holding "
+        "AMD over the same hours made +$2,164."
+    ),
+    "MU": (
+        "The forecasts beat the per-minute median of past targets clearly (high −4.8%, low "
+        "−3.6% on the 2026 test) but the low model's trees are no better than the clock alone "
+        "there. MU's forecasts almost never show more room up than down, so the notebook's "
+        "headline rule sold short into a stock that nearly tripled (−$5,009). The long-only rule "
+        "run here was added after that result had been seen: 420 test trades, +$884 at $10,000 "
+        "a trade (Sharpe 0.31), beating 79% of placebos (p ≈ 0.21) — no edge beyond luck after "
+        "3 bps a side, and far behind holding MU (+$3,803). Only 24% of its rule sets made "
+        "money on validation."
+    ),
+}
+
+
+def _goodmoments3_spec(ticker: str) -> ModelSpec:
+    """GoodMoments3: one JSON pack carrying both sides, the rules and the check rows."""
+    path = _saved_path("APPLE_GOODMOMENTS3_MODEL", "goodmoments3_{ticker}.json", ticker, default="AMD")
+    files = (ModelFile("pack", path),)
+    pack = _read_json(path)
+    high, low = pack.get("high") or {}, pack.get("low") or {}
+
+    def library(side: dict) -> "str | None":
+        return side.get("library") or ("lgb" if side.get("booster") else None) if side.get("features") else None
+
+    libs = {library(high), library(low)} - {None}
+    available, reason = _availability(files, *(["lightgbm"] if "lgb" in libs else []), "scipy")
+    hmeta, lmeta = high.get("meta") or {}, low.get("meta") or {}
+    rules, test = pack.get("rules") or {}, pack.get("test") or {}
+    metrics: "dict[str, object]" = {}
+    for side, meta in (("high", hmeta), ("low", lmeta)):
+        for window in ("validation", "test"):
+            for name, value in (meta.get(window) or {}).items():
+                if isinstance(value, (int, float)):
+                    metrics[f"{side} · {window} · {name}"] = value
+    for name in ("trades", "win rate", "net bps / trade", "P&L", "Sharpe", "max drawdown", "stopped"):
+        if test.get(name) is not None:
+            metrics[f"rules · test · {name}"] = test[name]
+    trained = hmeta.get("trained_on") or []
+    model = apple_models.get(apple_models.GOODMOMENTS3_KEY)
+    test_high = (hmeta.get("test") or {}).get("MAE (bps)")
+
+    def described(side: dict, meta: dict) -> str:
+        k = f"k = {float(side.get('k') or float('nan')):.4f}"
+        lib, params = library(side), meta.get("params") or {}
+        if lib == "lgb":
+            return (f"LightGBM, {str(meta.get('objective', '?')).upper()} loss, on "
+                    f"{len(side['features'])} features, {params.get('num_leaves', '?')} leaves, "
+                    f"{side.get('n_trees', '?')} trees, leaves of at least "
+                    f"{params.get('min_child_samples', '?')} rows, learning rate "
+                    f"{params.get('learning_rate', '?')}, {k}")
+        if lib == "xgb":
+            return (f"XGBoost, {str(meta.get('objective', '?')).upper()} loss, on "
+                    f"{len(side['features'])} features, depth {params.get('max_depth', '?')}, "
+                    f"{side.get('n_trees', '?')} trees, child weight at least "
+                    f"{params.get('min_child_weight', '?')}, learning rate "
+                    f"{params.get('learning_rate', '?')}, {k}")
+        return f"the clock alone, {k} (no tree model beat it on validation)"
+
+    lib_names = {"lgb": "LightGBM", "xgb": "XGBoost"}
+    with_trees = [(name, lib_names[library(side)]) for name, side in (("high", high), ("low", low))
+                  if library(side) in lib_names]
+    headline_rule = (rules.get("headline") or {})
+    return ModelSpec(
+        key=apple_models.GOODMOMENTS3_KEY,
+        label=model.label,
+        summary=model.summary,
+        ticker=ticker,
+        project="GoodMoments3, mirrors `goodmoments3`",
+        predicts=(
+            "At the close of every bar from 09:34 to 13:59, **how far the price reaches up and "
+            "down over the next two hours**: the highest high and the lowest low of the next 120 "
+            "bars, as log distances from the bar's close in ADRs (the mean log high-to-low range "
+            "of the previous 14 sessions). The trader buys when the room up is enough more than "
+            "the room down."
+        ),
+        target=(
+            f"up = {(pack.get('question') or {}).get('up', 'log(max high[m+1..m+120] / close[m]) / ADR')}; "
+            f"dn = {(pack.get('question') or {}).get('dn', 'log(close[m] / min low[m+1..m+120]) / ADR')}"
+        ),
+        algorithm=(
+            f"Both: k × the volatility clock × what a model adds. High: {described(high, hmeta)}. "
+            f"Low: {described(low, lmeta)}."
+        ),
+        family="Volatility clock" + "".join(f" + {lib} ({name})" for name, lib in with_trees),
+        consumers=(
+            "Apple Trader — room strategy (GoodMoments3 rules)",
+            "Chart overlay — GoodMoments3 2-hour high and low, buy signals",
+        ),
+        features=tuple(dict.fromkeys([*(high.get("features") or []), *(low.get("features") or [])])),
+        inputs=(
+            "Today's session as the basic plan shows it at each bar's close — SIP to 15 minutes "
+            "back, IEX since (IEX volume scaled to SIP's) — and this morning's pre-market the same "
+            "way; ~130 days of SIP minute bars (the 14-day range, yesterday's volatility, the "
+            "same-minute variance and volume norms over 20 sessions, past FOMC afternoons' "
+            "scaling); last night's option positioning (the call wall, dealer gamma re-read at "
+            "the live price), from Alpaca's daily option bars; Yahoo's analyst actions of the "
+            "past week"
+        ),
+        metrics=metrics,
+        headline=("high MAE, test", f"{float(test_high):.1f} bps") if test_high is not None else None,
+        ticker_note=(
+            f"Rule: long when the room up ≥ {rules.get('rr', '?')} × the room down, take "
+            f"{rules.get('kappa', '?')} × the room up, stop {rules.get('lam', '?')} × the room down "
+            f"({rules.get('sides', '?')}). Its notebook's headline pick was rr {headline_rule.get('rr')}, "
+            f"take {headline_rule.get('kappa')}, stop {headline_rule.get('lam')} on "
+            f"{headline_rule.get('sides')} sides: {headline_rule.get('note', '')}."
+            if headline_rule else ""
+        ),
+        files=files,
+        trained_at=str(trained[-1]) if trained else "",
+        data_note=(
+            f"Fitted {' – '.join(trained)} · rules chosen on {rules.get('chosen_on', '?')} · "
+            f"tested {test.get('from', '?')} – {test.get('through', '?')} "
+            f"({test.get('sessions', '?')} sessions)"
+            if trained else ""
+        ),
+        versions={},
+        threshold=None,
+        requires=model.requires,
+        available=available,
+        unavailable_reason=reason,
+        caveat=_GOODMOMENTS3_CAVEATS.get(ticker.upper(), (
+            "Most of what can be known about the next two hours is the time of day and how "
+            "volatile today has been: the models beat the volatility clock alone by little."
+        )),
+    )
+
+
 def _highlow_chain_spec(ticker: str) -> ModelSpec:
     """HighLow Chain: HighLow2's card is its own; this one describes the two
     window models it hands the forecast to and how the three are strung."""
@@ -1180,6 +1319,7 @@ _BUILDERS = {
     apple_models.MEDIANMOVE_KEY: _medianmove_spec,
     apple_models.FASTFURIOUS_KEY: _fastfurious_spec,
     apple_models.GOODMOMENTS_KEY: _goodmoments_spec,
+    apple_models.GOODMOMENTS3_KEY: _goodmoments3_spec,
     INTRADAY_VOL_KEY: _intraday_vol_spec,
 }
 

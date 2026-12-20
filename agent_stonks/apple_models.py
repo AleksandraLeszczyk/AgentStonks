@@ -45,6 +45,17 @@ them:
                      `kind="goodmoments"` and the forecasts come from
                      `goodmoments_model` (NVDA's and MU's own features from
                      `goodmoments_context`).
+`goodmoments3`       GoodMoments3 (2026-12-18, AMD and MU): two forecasts at the
+                     close of every bar from 09:34 to 13:59 -- the highest high
+                     and the lowest low of the next two hours -- each the
+                     volatility clock (the variance usually still to come,
+                     scaled by today's pace) times what a model adds. It drives
+                     its own rule set (`STRATEGY_ROOM`): buy when the room up is
+                     at least `gm3_rr` times the room down (AMD 1.1, MU 0.933),
+                     a take at 0.75 (MU 1) of the room up, a stop at 3 times the
+                     room down, out after the two hours (`apple_trader.gm_rules_for`).
+                     Its bundle carries `kind="goodmoments3"` and the forecasts
+                     come from `goodmoments3_model`.
 `highlow_chain`      HighLow Chain (2026-11-04): HighLow2's forecast at 9:35,
                      then re-made every five minutes by the model whose hour it
                      is -- HighLow_1h from 10:30 (the high and low from now to
@@ -99,8 +110,10 @@ in `Code/Models`) is the whole change needed to offer it.
 `AppleModel.strategy` names which rule set a model drives, and
 `apple_trader.build_trader` turns it into a state machine: the two range
 models drive the day-range rules (two resting levels), Fast&Furious the
-momentum rules (a per-minute signal) and GoodMoments the probability rules (a
-per-minute edge, a take and a stop in ADRs). A caller written for one of them
+momentum rules (a per-minute signal), GoodMoments the probability rules (a
+per-minute edge, a take and a stop in ADRs) and GoodMoments3 the room rules (a
+per-minute forecast of the next two hours' high and low, bought when there is
+more room up than down). A caller written for one of them
 -- Orchestra, the day-range levels on the chart, a tuning axis -- asks
 `strategy(key)` rather than assuming.
 
@@ -122,6 +135,7 @@ from .config import APPLE_TRADER_MODEL
 STRATEGY_DAYRANGE = "dayrange"
 STRATEGY_MOMENTUM = "momentum"
 STRATEGY_PROBABILITY = "probability"
+STRATEGY_ROOM = "room"
 
 # The symbol everything here defaults to, and what a config or a stored record
 # arriving without one means.
@@ -190,6 +204,14 @@ FASTFURIOUS_TICKERS = (DEFAULT_TICKER,)
 # ticker's own in `goodmoments_context.OWN_FEATURES` (`_build_bundle` refuses
 # one that is not).
 GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "AMD", "NVDA", "MU")
+
+# Which symbols GoodMoments3 has a pack for (`goodmoments3_<TICKER>.json`, written
+# by `GoodMoments3/scripts/export_app_model.py` from the notebooks' two saved
+# models): AMD and MU (each fitted through 2025-12-31, scored on 1 Jan - 16 Oct
+# 2026, saved 2026-12-18). Adding one is this tuple plus its pack in
+# `Code/Models` -- and a check that both sides read only
+# `goodmoments3_model.mirrored(peer)` (`_build_bundle` refuses one that does not).
+GOODMOMENTS3_TICKERS = ("AMD", "MU")
 
 # HighLow2 + GoodMoments: wherever both are fitted.
 HIGHLOW2_GOODMOMENTS_TICKERS = tuple(t for t in GOODMOMENTS_TICKERS if t in HIGHLOW2_TICKERS)
@@ -347,6 +369,31 @@ def _goodmoments_unavailable(ticker: str = DEFAULT_TICKER) -> str:
     return goodmoments_model.unavailable_reason(ticker)
 
 
+def _load_goodmoments3(ticker: str = DEFAULT_TICKER) -> "dict | None":
+    """The GoodMoments3 pack for one ticker, imported late (LightGBM)."""
+    try:
+        from . import goodmoments3_model
+    except ImportError:
+        return None
+    return goodmoments3_model.load_bundle(ticker)
+
+
+def _goodmoments3_path(ticker: str = DEFAULT_TICKER) -> Path:
+    try:
+        from . import goodmoments3_model
+    except ImportError:
+        return Path(f"goodmoments3_{(ticker or DEFAULT_TICKER).upper()}.json")
+    return goodmoments3_model.model_path(ticker)
+
+
+def _goodmoments3_unavailable(ticker: str = DEFAULT_TICKER) -> str:
+    try:
+        from . import goodmoments3_model
+    except ImportError:
+        return "GoodMoments3 needs LightGBM and SciPy, which are not installed."
+    return goodmoments3_model.unavailable_reason(ticker)
+
+
 def _load_highlow_chain(ticker: str = DEFAULT_TICKER) -> "dict | None":
     """HighLow2's bundle and the two window models', imported late (LightGBM)."""
     try:
@@ -449,6 +496,7 @@ HIGHLOW_KEY = "highlow"
 HIGHLOW2_KEY = "highlow2"
 FASTFURIOUS_KEY = "fastfurious"
 GOODMOMENTS_KEY = "goodmoments"
+GOODMOMENTS3_KEY = "goodmoments3"
 HIGHLOW_CHAIN_KEY = "highlow_chain"
 MEDIANMOVE_KEY = "medianmove"
 HIGHLOW2_GOODMOMENTS_KEY = "highlow2_goodmoments"
@@ -718,6 +766,47 @@ MODELS: "dict[str, AppleModel]" = {
         unavailable=_highlow_goodmoments_unavailable,
         signal_of=GOODMOMENTS_KEY,
         levels_of=HIGHLOW_KEY,
+    ),
+    # Last, so the models before it keep their places -- and ML Lab its
+    # colours, which go by position (`ml_lab.app._ml_model_color`).
+    GOODMOMENTS3_KEY: AppleModel(
+        key=GOODMOMENTS3_KEY,
+        label="GoodMoments3 model",
+        summary=(
+            "FinNotebooks' GoodMoments3 forecasts, made at the close of every minute from 09:34 to "
+            "13:59 so each window ends by the close: how far the stock will reach up (the highest "
+            "high) and down (the lowest low) over the next two hours, in units of the 14-session "
+            "average range. Both start from the volatility clock -- the variance usually still to "
+            "come over those two hours at this time of day, scaled by today's pace (the "
+            "session's, the last hour's and yesterday's volatility against their norms; on an "
+            "FOMC day by how past FOMC afternoons moved) -- which on its own cuts the error of "
+            "the per-minute median by 3.4-4.6%. Each stock has its own models, chosen on "
+            "validation. AMD: the high adds LightGBM on eight more features (the session's "
+            "volatility and volume, the distance to the low and to last night's call wall, dealer "
+            "gamma, yesterday's volatility, the pre-market's range, the week's analyst actions), "
+            "the low is the clock alone; each misses by about 59 bps on the 2026 test. MU: the "
+            "mirror image -- the high is the clock alone, the low adds XGBoost on seven more "
+            "(implied volatility, the 60-day and yesterday's moves, pre-market volume, the "
+            "correlation with LRCX, SMH's move today, the volatility still to come); each misses "
+            "by 71-76 bps. It drives its own rules: buy when the room up is at least a set "
+            "multiple of the room down, a take at a share of the room up, a stop at a multiple of "
+            "the room down, otherwise out after the two hours. AMD (1.1, 0.75, 3): 68 test "
+            "trades, +$1,049 at $10,000 a trade (Sharpe 1.52) against +$2,164 holding AMD. MU "
+            "(0.933, 1, 3 -- long only, picked after its headline rule's test, which sold short): "
+            "420 trades, +$884 (Sharpe 0.31) against +$3,803 holding MU, no edge beyond luck."
+        ),
+        requires=(
+            "The exported pack (goodmoments3_<TICKER>.json; LightGBM for AMD's, SciPy for both), "
+            "Alpaca credentials for ~130 days of SIP and IEX minute bars (MU: LRCX's and SMH's "
+            "too), today's live ones and this morning's pre-market (MU: the 20 sessions' before), "
+            "the shared option cache (the contract list and daily option bars) and, for AMD, "
+            "Yahoo's analyst actions"
+        ),
+        strategy=STRATEGY_ROOM,
+        tickers=GOODMOMENTS3_TICKERS,
+        load=_load_goodmoments3,
+        path=_goodmoments3_path,
+        unavailable=_goodmoments3_unavailable,
     ),
 }
 

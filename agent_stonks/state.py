@@ -247,6 +247,7 @@ _DEFAULTS: dict[str, object] = {
     "orchestra_form": None,
     "orchestra_levels": {},
     "orchestra": None,
+    "pear_trader": None,
     "api_key": "",
     "api_secret": "",
     "status": "Idle",
@@ -385,6 +386,10 @@ class AppState:
         # holds the position, and one board row per racer -- written by the
         # coordinator every cycle, read by the Portfolio tab and the session file.
         self.orchestra: "dict | None" = None
+        # Pear Trader (agent_stonks.pear_trader), written every cycle: the open
+        # position and the divergence it was bought on -- what a restart
+        # continues -- and today's 15-minute reads. Kept in the session file.
+        self.pear_trader: "dict | None" = None
         # A circuit breaker the Portfolio tab asked to lift, per pair
         # ("MU:highlow" -> {"day", "at"}), until the pair's trader takes the
         # ask on its next bar (`apple_trader.ask_breaker_lift`).

@@ -3795,9 +3795,11 @@ class TestInstrument:
             "goodmoments", "highlow2_goodmoments", "highlow_goodmoments",
         ]
         assert apple_models.keys_for(NON_AAPL) == ["highlow", "medianmove"]
+        # GoodMoments3 on AMD and MU (2026-12-18).
         assert apple_models.keys_for("AMD") == [
-            "highlow", "medianmove", "goodmoments", "highlow_goodmoments",
+            "highlow", "medianmove", "goodmoments", "highlow_goodmoments", "goodmoments3",
         ]
+        assert apple_models.keys_for("MU")[-1] == "goodmoments3"
         assert apple_models.keys_for(UNMODELLED) == []
 
     def test_a_model_cannot_be_pointed_at_a_symbol_it_was_not_fitted_on(

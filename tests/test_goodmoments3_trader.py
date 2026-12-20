@@ -1,0 +1,548 @@
+"""Apple Trader on GoodMoments3: the room rules, driven by a scripted forecast.
+
+These pin the RULES -- notebook 5's pick, `trading._run` -- without the saved
+model or market data: when a forecast is a buy (room up at least `gm3_rr` ×
+the room down), the take and the stop hung off the decision bar's close, the
+stop before the take, the two-hour clock, the decision again on the exit bar
+-- plus how the strategy is kept apart from the others (the signature, the
+settings, Orchestra, the tuning axes, a restart). `TestNotebookParity` drives
+the trader through each stock's 199 test sessions on its notebook's own
+forecasts and bars and asks for the rule's test trades back (AMD's 68, MU's
+420). The forecast itself is pinned by `tests/test_goodmoments3_model.py`.
+"""
+
+import json
+import math
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from agent_stonks import apple_models, clock, orchestra
+from agent_stonks import apple_trader as at
+from agent_stonks.apple_trader import AppleTraderConfig, config_signature
+from agent_stonks.broker import Broker
+from agent_stonks.decisions import DecisionTracker
+from agent_stonks.state import AppState
+from ml_lab import tuning
+
+TICKER = "AMD"
+# 10:30 ET on a Tuesday.
+MIDSESSION = datetime(2026, 7, 21, 14, 30, tzinfo=timezone.utc)
+ADR = 0.03
+BUNDLE = {"kind": "goodmoments3", "path": "stub"}
+RR, KAPPA, LAM, HOLD = 1.1, 0.75, 3.0, 120
+
+
+class FakeBroker(Broker):
+    def __init__(self, price: float = 100.0):
+        self.price = price
+
+    def get_current_price(self, symbol, key, secret, feed="iex") -> float:
+        return self.price
+
+    def submit_order(self, symbol, side, quantity, price) -> dict:
+        return {"status": "filled", "filled_qty": quantity, "filled_price": price}
+
+
+@pytest.fixture
+def state() -> AppState:
+    s = AppState()
+    s.set_symbols([TICKER])
+    s.api_key, s.api_secret, s.feed = "k", "s", "iex"
+    return s
+
+
+@pytest.fixture(autouse=True)
+def market_open():
+    clock.set_simulated(MIDSESSION)
+    yield
+    clock.clear()
+
+
+def _forecast(minute: int, price: float, up: float, down: float) -> dict:
+    """A `goodmoments3_model.forecast_at` answer for rooms `up` and `down` (log)."""
+    return {
+        "minute": minute, "price": price, "adr": ADR, "vol_clock": 1.0,
+        "up": up / ADR, "dn": down / ADR, "U": up, "D": down,
+        "pred_high": price * math.exp(up), "pred_low": price * math.exp(-down),
+        "ratio": up / down if down else float("nan"),
+    }
+
+
+def fake_module(forecasts: dict, adr=ADR) -> SimpleNamespace:
+    """`goodmoments3_model` as the trader reads it, answering from `forecasts`
+    (minute -> forecast dict or exception)."""
+
+    def forecast_at(bundle, ticker, day, minute, key=None, secret=None):
+        found = forecasts.get(minute)
+        if isinstance(found, Exception):
+            raise found
+        if found is None:
+            raise ValueError(f"no forecast at {minute}")
+        return found
+
+    def session_adr(bundle, ticker, day, key=None, secret=None):
+        if isinstance(adr, Exception):
+            raise adr
+        return adr
+
+    return SimpleNamespace(
+        forecast_at=forecast_at, session_adr=session_adr, FIRST_DECISION=4, LAST_DECISION=269,
+        is_fomc_scaled=lambda *a, **k: False, is_half_day=lambda day: False,
+        is_session=lambda day: True, warm=lambda *a, **k: None,
+    )
+
+
+class Tape:
+    """Today's closed bars and the rooms scripted for each of them:
+    `append(close, up=..., down=..., low=..., high=...)`, minute 60 (10:30) onwards."""
+
+    OPEN = pd.Timestamp("2026-07-21 09:30", tz="America/New_York")
+
+    def __init__(self, monkeypatch, broker: FakeBroker):
+        self.broker = broker
+        self.rows: "list[dict]" = []
+        self.index: "list[pd.Timestamp]" = []
+        self.forecasts: "dict[int, dict | Exception]" = {}
+        self.module = fake_module(self.forecasts)
+        monkeypatch.setattr(at, "_goodmoments3", lambda: self.module)
+        monkeypatch.setattr(at.momentum_regime, "minute_frame", lambda *a, **k: self.frame())
+
+    def append(self, close: float, up: float = 0.0, down: float = 0.01, low=None, high=None,
+               error: "Exception | None" = None, minute=None) -> int:
+        minute = 60 + len(self.rows) if minute is None else minute
+        self.index.append(self.OPEN + pd.Timedelta(minutes=minute))
+        self.rows.append({"open": close, "high": close if high is None else high,
+                          "low": close if low is None else low, "close": close, "volume": 1e5})
+        if error is not None:
+            self.forecasts[minute] = error
+        elif 4 <= minute <= 269:
+            self.forecasts[minute] = _forecast(minute, close, up, down)
+        self.broker.price = close
+        return minute
+
+    def frame(self) -> pd.DataFrame:
+        return at.momentum_regime.add_session_columns(
+            pd.DataFrame(self.rows, index=pd.DatetimeIndex(self.index))
+        )
+
+
+def gm3_config(**kwargs) -> AppleTraderConfig:
+    """Notebook 5's pick; no days off and none of the circuit breakers, which
+    the notebook does not have."""
+    kwargs.setdefault("skip_events", ())
+    kwargs.setdefault("no_buy_spy_fall_k", 0.0)
+    kwargs.setdefault("sell_on_spy_drop_k", 0.0)
+    kwargs.setdefault("no_buy_down_negative_gamma", False)
+    kwargs.setdefault("ticker", TICKER)
+    return AppleTraderConfig(model_key=apple_models.GOODMOMENTS3_KEY, **kwargs)
+
+
+def _setup(monkeypatch, state, **config):
+    broker = FakeBroker(100.0)
+    tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
+    tape = Tape(monkeypatch, broker)
+    trader = at.build_trader(gm3_config(**config), BUNDLE)
+    assert isinstance(trader, at.GoodMoments3Trader)
+    return trader, tracker, tape
+
+
+def cycle(trader, state, tracker) -> str:
+    """One cycle as the live loop runs it: the rules, then the memory published."""
+    outcome = trader.run_cycle(BUNDLE, state, tracker)
+    trader.publish_memory(state)
+    return outcome
+
+
+def _exits(state) -> "list[str]":
+    return [e.get("exit") for e in state.agent_log if e.get("type") == "decision" and e.get("action") == "sell"]
+
+
+UP, DOWN = 0.012, 0.010          # ratio 1.2: a buy at rr 1.1
+TAKE = 100.0 * math.exp(KAPPA * UP)
+STOP = 100.0 * math.exp(-LAM * DOWN)
+
+
+class TestEntry:
+    def test_more_room_up_than_the_entry_asks_buys_with_a_take_and_a_stop(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        assert cycle(trader, state, tracker) == "bought"
+        assert tracker.position_for(TICKER) > 0
+        assert trader.entry["take"] == pytest.approx(TAKE)
+        assert trader.entry["stop"] == pytest.approx(STOP)
+        assert trader.entry["due"] == 60 + HOLD
+
+    @pytest.mark.parametrize("up, down", [
+        (0.0109, 0.010),         # under 1.1 ×
+        (0.012, 0.0),            # no room down: the notebook skips it
+        (0.0, -0.01),            # no room up
+        (float("nan"), 0.01),
+    ])
+    def test_no_buy_without_enough_room_up(self, monkeypatch, state, up, down):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=up, down=down)
+        assert cycle(trader, state, tracker) == "hold"
+        assert tracker.position_for(TICKER) == 0
+
+    def test_exactly_the_entry_ratio_buys(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=RR * 0.01, down=0.01)
+        assert cycle(trader, state, tracker) == "bought"
+
+    def test_the_take_and_stop_hang_off_the_decision_close_not_the_fill(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        tape.broker.price = 100.5           # the fill is worse than the decision bar's close
+        cycle(trader, state, tracker)
+        assert trader.entry["price"] == pytest.approx(100.5)
+        assert trader.entry["take"] == pytest.approx(TAKE)
+
+    def test_no_forecast_outside_09_34_to_13_59(self, monkeypatch, state):
+        for minute in (3, 270):
+            trader, tracker, tape = _setup(monkeypatch, state)
+            tape.forecasts[minute] = _forecast(minute, 100.0, UP, DOWN)
+            tape.append(100.0, minute=minute)
+            assert cycle(trader, state, tracker) == "hold"
+            assert tracker.position_for(TICKER) == 0
+
+    def test_a_forecast_that_fails_is_said_once(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        for _ in range(3):
+            tape.append(100.0, error=ValueError("no option positioning"))
+            assert cycle(trader, state, tracker) == "hold"
+        errors = [e for e in state.agent_log if e.get("type") == "error"]
+        assert len(errors) == 1 and "no option positioning" in errors[0]["text"]
+
+    def test_no_adr_no_session(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.module.session_adr = lambda *a, **k: (_ for _ in ()).throw(ValueError("too little history"))
+        tape.append(100.0, up=UP, down=DOWN)
+        assert cycle(trader, state, tracker) == "no_data"
+        assert trader.blocked is not None
+
+    def test_a_bar_read_twice_is_acted_on_once(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        held = tracker.position_for(TICKER)
+        assert cycle(trader, state, tracker) == "hold"
+        assert tracker.position_for(TICKER) == held
+
+    def test_held_it_buys_no_more(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        held = tracker.position_for(TICKER)
+        tape.append(100.0, up=UP * 2, down=DOWN)
+        assert cycle(trader, state, tracker) == "hold"
+        assert tracker.position_for(TICKER) == held
+
+
+class TestExits:
+    def test_the_take(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        tape.append(TAKE, high=TAKE)
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == ["take"]
+
+    def test_the_stop(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        tape.append(STOP, low=STOP)
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == ["stop"]
+
+    def test_a_bar_touching_both_is_a_stop(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        tape.append(100.0, low=STOP - 0.01, high=TAKE + 0.01)
+        cycle(trader, state, tracker)
+        assert _exits(state) == ["stop"]
+
+    def test_out_after_the_hold(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state, gm3_hold_minutes=3)
+        tape.append(100.0, up=UP, down=DOWN)        # decided at 60, due at 63
+        cycle(trader, state, tracker)
+        for _ in range(2):
+            tape.append(100.0)
+            assert cycle(trader, state, tracker) == "hold"
+        tape.append(100.0)
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == ["time"]
+
+    def test_a_take_or_stop_switched_off_never_sells(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state, gm3_take_k=0.0, gm3_stop_k=0.0)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        assert trader.entry["take"] is None and trader.entry["stop"] is None
+        tape.append(100.0, low=90.0, high=110.0)
+        assert cycle(trader, state, tracker) == "hold"
+
+    def test_it_decides_again_on_the_exit_bar(self, monkeypatch, state):
+        """`trading._run`: `m = j` -- the exit bar's own forecast can buy."""
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        tape.append(TAKE, high=TAKE, up=UP, down=DOWN)
+        assert cycle(trader, state, tracker) == "bought"
+        assert _exits(state) == ["take"]
+        assert trader.entry["decided"] == 61
+        assert trader.entry["take"] == pytest.approx(TAKE * math.exp(KAPPA * UP))
+
+    def test_the_flatten(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        monkeypatch.setattr(trader, "closing_soon", lambda: True)
+        tape.append(100.0)
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == ["flatten"]
+
+    def test_an_adopted_position_takes_this_bars_forecast(self, monkeypatch, state):
+        """A position the ledger holds and no run remembers (a restart): its
+        clock starts at this bar, its levels hang off this bar's forecast."""
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=0.0, down=DOWN)
+        tracker.record_trade(TICKER, "buy", 10, "earlier run", "k", "s", "iex")
+        cycle(trader, state, tracker)
+        assert trader.entry["due"] == 60 + HOLD
+        assert trader.entry["take"] is None            # no room up to hang a take off
+        assert trader.entry["stop"] == pytest.approx(STOP)
+
+
+class TestRestart:
+    def test_a_restart_takes_back_the_position_its_levels_and_clock(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        before = dict(trader.entry)
+        again = at.build_trader(gm3_config(), BUNDLE)
+        tape.append(100.0)
+        cycle(again, state, tracker)
+        for name in ("take", "stop", "due", "decided"):
+            assert again.entry[name] == before[name]
+
+
+class TestStrategy:
+    def test_the_signature_carries_only_its_own_rules(self):
+        c = gm3_config(position_pct=50.0)
+        assert config_signature(c) == (
+            "goodmoments3_AMD(rr=1.1,take=0.75U,stop=3D,hold=120m,size=50%)"
+        )
+        assert config_signature(gm3_config(gm3_take_k=0, gm3_stop_k=0)).startswith(
+            "goodmoments3_AMD(rr=1.1,take=off,stop=off,"
+        )
+        # A day-range field changes nothing under these rules.
+        assert config_signature(gm3_config(buy_k=0.9)) == config_signature(gm3_config())
+
+    def test_its_settings_rows(self):
+        rows = {(group, name): value for group, name, value in at.config_settings(gm3_config())}
+        assert rows[("Signal", "Entry: room up at least")] == "1.1 × the room down"
+        assert rows[("Signal", "Out after")] == "120 min"
+
+    @pytest.mark.parametrize("field, value", [
+        ("gm3_rr", 0.0), ("gm3_take_k", -0.1), ("gm3_stop_k", -1.0),
+        ("gm3_hold_minutes", 0), ("gm3_hold_minutes", 2.5),
+    ])
+    def test_bad_numbers_are_refused(self, field, value):
+        with pytest.raises(ValueError):
+            gm3_config(**{field: value})
+
+    def test_the_model_is_amds_and_mus_and_runs_its_own_rules(self):
+        assert apple_models.strategy(apple_models.GOODMOMENTS3_KEY) == apple_models.STRATEGY_ROOM
+        assert apple_models.GOODMOMENTS3_KEY in apple_models.keys_for("AMD")
+        assert apple_models.GOODMOMENTS3_KEY in apple_models.keys_for("MU")
+        assert apple_models.GOODMOMENTS3_KEY not in apple_models.keys_for("AAPL")
+
+    def test_a_new_mu_run_starts_on_mus_long_only_rule(self):
+        """MU's notebook picked a rule that mostly sells short; a new run starts on its
+        long-only rule on MU's own ratio (`config.APPLE_TRADER_GM3_RULES_BY_TICKER`)."""
+        assert at.gm_rules_for("MU", apple_models.GOODMOMENTS3_KEY) == {"gm3_rr": 0.933, "gm3_take_k": 1.0}
+        assert at.gm_rules_for("AMD", apple_models.GOODMOMENTS3_KEY) == {}
+        assert at.gm_rules_for("MU", apple_models.GOODMOMENTS_KEY) == {"gm_enter": 0.08, "gm_exit": -0.02}
+        c = at.shipped_config("MU", apple_models.GOODMOMENTS3_KEY)
+        assert (c.gm3_rr, c.gm3_take_k, c.gm3_stop_k, c.gm3_hold_minutes) == (0.933, 1.0, 3.0, 120)
+        assert config_signature(c).startswith("goodmoments3_MU(rr=0.933,take=1U,stop=3D,hold=120m,")
+
+    def test_orchestra_does_not_race_it(self):
+        assert apple_models.STRATEGY_ROOM not in orchestra.STRATEGIES
+
+    def test_tuning_offers_only_its_own_axes(self):
+        key = apple_models.GOODMOMENTS3_KEY
+        assert tuning.axes_for(key, ["buy_k", "gm_enter", "gm3_rr", "gm3_stop_k", "position_pct"]) == [
+            "gm3_rr", "gm3_stop_k", "position_pct",
+        ]
+        assert tuning.default_axes(key) == ("gm3_rr", "gm3_stop_k")
+        assert "gm3_rr" not in tuning.axes_for(apple_models.HIGHLOW_KEY, ["gm3_rr", "buy_k"])
+
+
+class TestForm:
+    """The Apple Trader form's GoodMoments3 section: notebook 5's numbers, read into
+    the configuration, and none of the other rule sets' knobs."""
+
+    @staticmethod
+    def _form() -> None:
+        import streamlit as st
+
+        from agent_stonks import apple_trader_ui
+
+        copy = apple_trader_ui.FormCopy(
+            prefix="t", unavailable_suffix="", instrument_help="", model_help=""
+        )
+        st.session_state["out"] = apple_trader_ui.params(["AMD"], copy)
+
+    @pytest.fixture
+    def app(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        monkeypatch.setattr(apple_models, "load", lambda *a, **k: {"model": "stub"})
+        app = AppTest.from_function(self._form, default_timeout=30)
+        app.run()
+        app.selectbox(key="t_ticker").select("AMD").run()
+        app.selectbox(key="t_model_AMD").select(apple_models.GOODMOMENTS3_KEY).run()
+        assert not app.exception, app.exception
+        return app
+
+    def test_it_opens_on_notebook_5s_rules(self, app):
+        out = app.session_state["out"]
+        assert out.model_key == apple_models.GOODMOMENTS3_KEY
+        assert (out.gm3_rr, out.gm3_take_k, out.gm3_stop_k, out.gm3_hold_minutes) == (RR, KAPPA, LAM, HOLD)
+        keys = {w.key for w in app.number_input}
+        assert not any(k and k.startswith(("t_gm_enter", "t_ff_", "t_buy_k")) for k in keys)
+
+    def test_mu_opens_on_its_long_only_rule(self, app):
+        app.selectbox(key="t_ticker").select("MU").run()
+        app.selectbox(key="t_model_MU").select(apple_models.GOODMOMENTS3_KEY).run()
+        assert not app.exception, app.exception
+        out = app.session_state["out"]
+        assert (out.ticker, out.gm3_rr, out.gm3_take_k, out.gm3_stop_k) == ("MU", 0.933, 1.0, 3.0)
+        assert app.number_input(key="t_gm3_rr_goodmoments3_MU").value == pytest.approx(0.933)
+
+    def test_its_numbers_reach_the_configuration(self, app):
+        app.number_input(key="t_gm3_rr_goodmoments3_AMD").set_value(1.2).run()
+        app.number_input(key="t_gm3_stop_k_goodmoments3_AMD").set_value(0.0).run()
+        app.number_input(key="t_gm3_hold_minutes_goodmoments3_AMD").set_value(90).run()
+        out = app.session_state["out"]
+        assert (out.gm3_rr, out.gm3_stop_k, out.gm3_hold_minutes) == (1.2, 0.0, 90)
+        assert "stop=off" in config_signature(out)
+
+
+# --- parity with notebook 5 ----------------------------------------------------
+
+GM3_DIR = Path(__file__).resolve().parents[2] / "FinNotebooks" / "GoodMoments3"
+GM_DATA = Path(__file__).resolve().parents[2] / "FinNotebooks" / "GoodMoments" / "data"
+# Per stock: its notebook's predictions, its GoodMoments minute bars, and how many test trades
+# the pack's rule made.
+PARITY = {
+    "AMD": (GM3_DIR / "data", GM_DATA / "AMD" / "minutes.parquet", 68),
+    "MU": (GM3_DIR / "data" / "MU", GM_DATA / "MU" / "minutes.parquet", 420),
+}
+
+
+class TestNotebookParity:
+    @pytest.mark.parametrize("ticker", list(PARITY))
+    def test_the_rules_test_trades_come_back(self, monkeypatch, state, ticker):
+        """The rule's test trades (AMD: notebook 5's pick; MU: its long-only rule),
+        decided bar by bar by the app's trader on the notebook's own forecasts
+        (`pred_high`/`pred_low` × ADR, `trading.room`) and SIP bars: the same
+        sessions, decision minutes, exit minutes and exit reasons. Fills differ
+        by design (market orders after the bar), so prices are not compared.
+
+        One difference by design: the app flattens 5 minutes before the bell,
+        while the notebook runs a trade decided after about 13:55 to the 15:59
+        bar's close. Such a trade must be the notebook's in its day and entry,
+        and sold by the flatten no later than the notebook sold it (no decision
+        comes after 13:59, so nothing later can differ)."""
+        pred_dir, minutes_path, n_trades = PARITY[ticker]
+        pack = apple_models.MODELS[apple_models.GOODMOMENTS3_KEY].path(ticker)
+        if not ((pred_dir / "pred_high.parquet").exists() and minutes_path.exists() and pack.exists()):
+            pytest.skip(f"needs FinNotebooks/GoodMoments3's {ticker} predictions, its minutes and the pack")
+        rules = json.loads(pack.read_text())["rules"]
+        state.set_symbols([ticker])
+        hi = pd.read_parquet(pred_dir / "pred_high.parquet")
+        lo = pd.read_parquet(pred_dir / "pred_low.parquet")
+        pred = hi.rename(columns={"pred": "pred_up"}).merge(
+            lo[["date", "minute", "pred"]].rename(columns={"pred": "pred_dn"}), on=["date", "minute"]
+        )
+        pred = pred[pred["split"] == "test"]
+        pred = pred.assign(U=pred["pred_up"] * pred["adr"], D=pred["pred_dn"] * pred["adr"])
+        bars = pd.read_parquet(minutes_path)
+        days = sorted(pred["date"].unique())
+        want = pd.DataFrame(json.loads(pack.read_text())["check"]["trades"])
+        assert len(want) == n_trades
+
+        broker = FakeBroker(100.0)
+        tracker = DecisionTracker(starting_cash=1e9, broker=broker)
+        forecasts: dict = {}
+        monkeypatch.setattr(at, "_goodmoments3", lambda: fake_module(forecasts))
+        view = {}
+        monkeypatch.setattr(at.momentum_regime, "minute_frame", lambda *a, **k: view["frame"])
+        trader = at.build_trader(gm3_config(
+            ticker=ticker, position_pct=10.0,
+            gm3_rr=rules["rr"], gm3_take_k=rules["kappa"], gm3_stop_k=rules["lam"],
+        ), BUNDLE)
+        trader.quiet_read = True
+        fills: "list[tuple[pd.Timestamp, str, str | None]]" = []
+        log_decision = trader.log_decision
+
+        def capture(state_, decision, extra=None):
+            if decision.status == "filled":
+                fills.append((pd.Timestamp(clock.now()), decision.action, (extra or {}).get("exit")))
+            log_decision(state_, decision, extra)
+
+        monkeypatch.setattr(trader, "log_decision", capture)
+
+        for day in days:
+            day = pd.Timestamp(day)
+            p = pred[pred["date"] == day].set_index("minute")
+            forecasts.clear()
+            for minute, row in p.iterrows():
+                if np.isfinite(row["U"]) and np.isfinite(row["D"]):
+                    forecasts[int(minute)] = {
+                        "minute": int(minute), "price": float(row["close"]), "U": float(row["U"]),
+                        "D": float(row["D"]), "pred_high": float(row["close"] * math.exp(row["U"])),
+                        "pred_low": float(row["close"] * math.exp(-row["D"])),
+                        "ratio": float(row["U"] / row["D"]) if row["D"] else float("nan"),
+                    }
+            b = bars[bars["date"] == day].sort_values("minute")
+            open_ts = pd.Timestamp(day).tz_localize("America/New_York") + pd.Timedelta(hours=9, minutes=30)
+            whole = at.momentum_regime.add_session_columns(pd.DataFrame(
+                {c: b[c].to_numpy(float) for c in ("open", "high", "low", "close", "volume")},
+                index=pd.DatetimeIndex([open_ts + pd.Timedelta(minutes=int(m)) for m in b["minute"]]),
+            ))
+            for i in range(len(whole)):
+                # Each cycle at the bar's close, as the live loop runs it.
+                clock.set_simulated((whole.index[i] + pd.Timedelta(minutes=1)).to_pydatetime())
+                view["frame"] = whole.iloc[: i + 1]
+                broker.price = float(whole["close"].iloc[i])
+                trader.run_cycle(BUNDLE, state, tracker)
+
+        def bar_of(stamp: pd.Timestamp) -> "tuple[str, int]":
+            bar = stamp.tz_convert("America/New_York") - pd.Timedelta(minutes=1)
+            return f"{bar:%Y-%m-%d}", int((bar - bar.normalize()).total_seconds() // 60) - 570
+
+        names = {"take": "take profit", "stop": "stop", "time": "time", "flatten": "flatten"}
+        got = []
+        for (bought, buy, _), (sold, sell, exit_) in zip(fills[::2], fills[1::2]):
+            assert (buy, sell) == ("buy", "sell")
+            day, decided = bar_of(bought)
+            got.append({"date": day, "entry_min": decided + 1, "exit_min": bar_of(sold)[1],
+                        "reason": names[exit_]})
+        assert len(fills) % 2 == 0
+        want = want[["date", "entry_min", "exit_min", "reason"]].to_dict("records")
+        flattened = [(g, w) for g, w in zip(got, want) if g["reason"] == "flatten"]
+        for g, w in flattened:
+            assert (g["date"], g["entry_min"]) == (w["date"], w["entry_min"]) and w["exit_min"] >= g["exit_min"]
+        assert [g for g in got if g["reason"] != "flatten"] == [
+            w for g, w in zip(got, want) if g["reason"] != "flatten"
+        ]
+        assert len(got) == len(want)

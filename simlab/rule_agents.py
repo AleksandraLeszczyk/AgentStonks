@@ -23,7 +23,7 @@ for `tickers` -- every symbol a config may trade -- rather than the one.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from agent_stonks import apple_models
 from simlab.session_context import ReplaySources
@@ -46,6 +46,17 @@ from agent_stonks.apple_trader import (
 from agent_stonks.apple_trader import DEFAULT_TICKER as APPLE_TRADER_TICKER
 from agent_stonks.apple_trader import config_signature as apple_config_signature
 from agent_stonks.candidates import SelectionRules
+from agent_stonks.pear_trader import (
+    PEAR_TRADER_AVATAR,
+    PEAR_TRADER_KEY,
+    PEAR_TRADER_LABEL,
+    as_config as pear_config,
+    build_pear_trader,
+)
+from agent_stonks.pear_trader import config_signature as pear_signature
+
+if TYPE_CHECKING:
+    from agent_stonks.pear_trader import PearTraderConfig
 from agent_stonks.orchestra import (
     ORCHESTRA_AVATAR,
     ORCHESTRA_KEY,
@@ -363,6 +374,22 @@ def _orchestra_from_record(raw: "dict | None") -> OrchestraConfig:
     )
 
 
+# -------------------------------------------------------------- Pear Trader
+
+
+def _pear_from_record(raw: "dict | None") -> "PearTraderConfig":
+    """Pear Trader's config back from its record; no record is the tested rule.
+    Every field it has existed from its first run (2026-12-16), so there is no
+    legacy default to apply yet."""
+    return pear_config(raw)
+
+
+def _pear_to_record(config) -> dict:
+    record = asdict(pear_config(config))
+    record["pair"] = list(record["pair"])
+    return record
+
+
 # ------------------------------------------------------------------ registry
 
 RULE_AGENTS: dict[str, RuleAgent] = {
@@ -391,6 +418,21 @@ RULE_AGENTS: dict[str, RuleAgent] = {
         signature=orchestra_signature,
         to_record=asdict,
         from_record=_orchestra_from_record,
+    ),
+    PEAR_TRADER_KEY: RuleAgent(
+        key=PEAR_TRADER_KEY,
+        label=PEAR_TRADER_LABEL,
+        avatar=PEAR_TRADER_AVATAR,
+        # A pair: both stocks must be in the dataset, and the run is handed
+        # both. Its "ticker" is the first, for the pickers that show one.
+        ticker=lambda config: pear_config(config).ticker,
+        tickers=lambda config: pear_config(config).tickers,
+        default_ticker="AMD",
+        # Loads the exported PerfectPair pack; a RuntimeError says why not.
+        build=build_pear_trader,
+        signature=lambda config: pear_signature(pear_config(config)),
+        to_record=_pear_to_record,
+        from_record=_pear_from_record,
     ),
 }
 

@@ -262,6 +262,20 @@ def test_goodmoments_paths_mirror_the_real_ones():
     assert by_role["time-and-volatility twin"] == goodmoments.timevol_path(real)
 
 
+def test_goodmoments3_path_mirrors_the_real_one(tmp_path, monkeypatch):
+    """Its store's default ticker is AMD, not the app's: the bare override answers for AMD."""
+    goodmoments3 = pytest.importorskip("agent_stonks.goodmoments3_model")
+    spec = mc.spec(apple_models.GOODMOMENTS3_KEY, "AMD")
+    assert {f.role: f.path for f in spec.files}["pack"] == goodmoments3.model_path("AMD")
+    monkeypatch.setenv("APPLE_GOODMOMENTS3_MODEL", str(tmp_path / "elsewhere.json"))
+    assert mc.spec(apple_models.GOODMOMENTS3_KEY, "AMD").files[0].path == goodmoments3.model_path("AMD")
+    assert goodmoments3.model_path("AMD").name == "elsewhere.json"
+    assert not mc.spec(apple_models.GOODMOMENTS3_KEY, "AMD").available
+    monkeypatch.delenv("APPLE_GOODMOMENTS3_MODEL")
+    assert mc.spec(apple_models.GOODMOMENTS3_KEY, "MU").files[0].path == goodmoments3.model_path("MU")
+    assert goodmoments3.model_path("MU").name == "goodmoments3_MU.json"
+
+
 def test_missing_file_is_a_reason_not_an_exception(tmp_path, monkeypatch):
     monkeypatch.setenv("OPEN_PROFILE_MODEL", str(tmp_path / "nope.json.gz"))
     spec = mc.spec(mc.OPEN_PROFILE_KEY)

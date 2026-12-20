@@ -72,6 +72,15 @@ from .orchestra import (
     launch_orchestra,
     racer_label,
 )
+from .pear_trader import (
+    PEAR_TRADER_AVATAR,
+    PEAR_TRADER_KEY,
+    PEAR_TRADER_LABEL,
+    PearTraderConfig,
+    launch_pear_trader,
+)
+from .pear_trader import as_config as pear_config
+from . import pear_trader_ui
 from .strategist import STRATEGIST_AVATAR, STRATEGIST_KEY, STRATEGIST_LABEL, launch_strategist
 from .charts import (
     build_analysis_gauges,
@@ -468,17 +477,18 @@ def _effective_symbols(state: AppState, symbols_input: str) -> list[str]:
 
 
 # Agents that aren't LLM personalities and so have no entry in
-# AGENT_PERSONALITIES: the Strategist and the rule-based Apple Trader and
-# Orchestra. They still need a label and a face in the picker.
+# AGENT_PERSONALITIES: the Strategist and the rule-based Apple Trader,
+# Orchestra and Pear Trader. They still need a label and a face in the picker.
 _NON_LLM_AGENTS: dict[str, tuple[str, str]] = {
     STRATEGIST_KEY: (STRATEGIST_LABEL, STRATEGIST_AVATAR),
     APPLE_TRADER_KEY: (APPLE_TRADER_LABEL, APPLE_TRADER_AVATAR),
     ORCHESTRA_KEY: (ORCHESTRA_LABEL, ORCHESTRA_AVATAR),
+    PEAR_TRADER_KEY: (PEAR_TRADER_LABEL, PEAR_TRADER_AVATAR),
 }
 
 # The agents that place their own orders from a fixed loop: no LLM key needed,
 # and their own parameter panel instead of provider/model.
-RULE_AGENT_KEYS = (APPLE_TRADER_KEY, ORCHESTRA_KEY)
+RULE_AGENT_KEYS = (APPLE_TRADER_KEY, ORCHESTRA_KEY, PEAR_TRADER_KEY)
 
 
 def _personality_label(key: str) -> str:
@@ -2832,6 +2842,7 @@ def _agent_log_panel() -> None:
         if tactics_html:
             st.html(tactics_html)
         _orchestra_board(state)
+        _pear_board(state)
     with state.lock:
         log = list(state.agent_log)
     agent_log_view(_agent_log_html(collapse_held_statuses(log)[-50:]), key="agent_log")
@@ -2923,6 +2934,61 @@ def _orchestra_board(state: AppState) -> None:
                 format="%+.3f",
                 help="The edge a GoodMoments pair's buy needs now — its entry, raised by its "
                 "circuit breaker after a stop.",
+            ),
+        },
+    )
+
+
+def _pear_board(state: AppState) -> None:
+    """Pear Trader's day (`AppState.pear_trader`): the position it holds and the
+    divergence it was bought on, then each 15-minute close it has read, newest
+    first -- both stocks' moves in typical-move units, their C, and C since the
+    divergence while it holds."""
+    record = getattr(state, "pear_trader", None) or {}
+    reads = record.get("reads") or []
+    if state.llm_personality != PEAR_TRADER_KEY or not record.get("date"):
+        return
+    a, b = (record.get("pair") or ["AMD", "MU"])[:2]
+    entry = record.get("entry")
+    if entry:
+        title = f"🍐 Pear Trader — holding **{entry['symbol']}**"
+        if entry.get("window") is not None:
+            title += (
+                f", C since the divergence {entry['window']:+.2f} "
+                f"(sells at {record.get('exit_level', 0.0):+.2f})"
+            )
+    else:
+        title = (
+            f"🍐 Pear Trader — watching {a}–{b}, buys when C is under "
+            f"{record.get('entry_level', 0.0):+.2f}"
+        )
+    if not record.get("running"):
+        title += " (stopped)"
+    st.markdown(title)
+    if not reads:
+        return
+    st.dataframe(
+        pd.DataFrame([
+            {
+                "Interval": row.get("label"),
+                a: row.get("a"),
+                b: row.get("b"),
+                "C": row.get("c"),
+                "C since divergence": row.get("window"),
+                "Action": row.get("action") or "",
+            }
+            for row in reversed(reads[-12:])
+        ]),
+        hide_index=True,
+        width="stretch",
+        column_config={
+            a: st.column_config.NumberColumn(format="%+.2f", help=f"{a}'s move over the interval, in its own typical moves for that slot."),
+            b: st.column_config.NumberColumn(format="%+.2f", help=f"{b}'s move over the interval, in its own typical moves for that slot."),
+            "C": st.column_config.NumberColumn(format="%+.2f", help="2ab / (a² + b² + 1): +1 together, −1 apart."),
+            "C since divergence": st.column_config.NumberColumn(
+                format="%+.2f",
+                help="C over each stock's whole move since the close before the divergence; "
+                "at or above the exit level the gap has healed.",
             ),
         },
     )
@@ -3977,6 +4043,20 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "(349 trades, 68% winners) — inside the placebo spread, and holding AAPL made almost "
             "four times as much."
         ),
+        "room": (
+            "At the close of every bar from **09:34 to 13:59** the model forecasts how far the "
+            "price reaches **up** (the highest high) and **down** (the lowest low) over the next "
+            "two hours — the room up and the room down. No levels, no probability.\n\n"
+            "- **Buy** — at market while flat, when the room up is at least the entry below × "
+            "the room down.\n"
+            "- **Sell** — at the take (a share of the room up over the decision bar's close), at "
+            "the stop (a multiple of the room down under it), when the two hours are up, or at "
+            "the closing flatten. After a sale the same bar can buy again.\n\n"
+            "Notebook 5's pick, long only, chosen on July–December 2025 (48% of its 180 rule "
+            "sets made money there). On 2026 to 16 October: 68 trades, 69% winners, +$1,049 at "
+            "$10,000 a trade after 1 bp a side (Sharpe 1.52), beating 90% of placebos — "
+            "suggestive, not conclusive; holding AMD over the same hours made +$2,164."
+        ),
         "probability_breaker": (
             "What ends or tightens the day's buying.\n\n"
             "- **A stop** raises the edge a buy needs, on top of the 15-minute pause: a stop "
@@ -4179,6 +4259,59 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "candidate in nine made money; **0.2** NVDA's (as far as its take), **0.3** MU's.\n"
             "- After a stop no new entry for 15 minutes.\n"
             "- **0** switches it off."
+        ),
+        "model_goodmoments3": (
+            "Its own rules, not the day-range levels: two forecasts of the next two hours — "
+            "the highest high and the lowest low — at every bar from 09:34 to 13:59.\n\n"
+            "- Both start from the **volatility clock**: the variance usually still to come over "
+            "those two hours at this time of day (the last 20 sessions' same minutes), scaled by "
+            "today's pace — the session's, the last hour's and yesterday's volatility against "
+            "their norms; on an FOMC day by how past FOMC afternoons moved. Each stock has its "
+            "own models: **AMD**'s high adds a small LightGBM model (option walls and gamma, the "
+            "pre-market's range, the week's analyst actions…) and its low is the clock alone; "
+            "**MU**'s high is the clock alone and its low adds a small XGBoost model (implied "
+            "volatility, the 60-day move, pre-market volume, the correlation with LRCX, SMH's "
+            "move today…).\n"
+            "- It reads today's session as the basic plan shows it: **SIP up to 15 minutes ago "
+            "and IEX since**, and this morning's pre-market the same way, fetched from Alpaca "
+            "every minute whatever the stream's feed. The notebook read SIP to the minute, so "
+            "the forecasts differ a little.\n"
+            "- It also reads last night's option table (the shared option cache) and, for AMD, "
+            "Yahoo's analyst actions; MU's also reads LRCX's history and SMH's tapes, and the "
+            "last 20 pre-markets. At ▶ Start it needs ~130 days of SIP and IEX minute bars "
+            "(shared with Fast&Furious under `data/fastfurious/`), fetched in the background "
+            "when the agent is started before the open; its own cache is `data/goodmoments3/`.\n"
+            "- Not on half days: the model was fitted on full sessions."
+        ),
+        "gm3_rr": (
+            "Buy when the forecast room up is at least this many times the room down "
+            "(both as log distances from the bar's close).\n\n"
+            "- **1.1** is AMD's notebook 5 pick, among 1.0–1.25 on July–December 2025.\n"
+            "- **0.933** is MU's: its forecast room up is almost never above the room down "
+            "(the ratio sits at 0.86–0.98), so its notebook placed the threshold on MU's own "
+            "ratio — the 80th percentile — after its headline rule (which sold short) had "
+            "lost on the test. 420 test trades, +$884 against +$3,803 holding MU.\n"
+            "- Higher buys less often, on more lopsided forecasts."
+        ),
+        "gm3_take_k": (
+            "Sell when a bar trades this share of the forecast room up over the decision bar's "
+            "close — the take is fixed when the buy is decided.\n\n"
+            "- **0.75** is AMD's notebook pick, among 0.5, 0.75 and 1; **1** MU's.\n"
+            "- Checked on each closed bar's high and sold at market after it, so expect a "
+            "slightly worse fill than the notebook's resting order.\n"
+            "- **0** switches it off."
+        ),
+        "gm3_stop_k": (
+            "Sell when a bar trades this many forecast rooms down under the decision bar's "
+            "close.\n\n"
+            "- **3** is both notebooks' pick, the widest of 0.5–3: it caught 3% of AMD's test "
+            "trades (6% of MU's); without one AMD's test made about the same (+$1,108).\n"
+            "- **0** switches it off."
+        ),
+        "gm3_hold_minutes": (
+            "Sell this many minutes after the decision when neither the take nor the stop "
+            "has: **120** is the window both forecasts are about. A position decided after "
+            "about 13:55 meets the closing flatten first."
         ),
         "gm_exit": (
             "Also sell when the edge falls under this number.\n\n"
@@ -4889,6 +5022,41 @@ def _orchestra_params(symbols: list[str]) -> "OrchestraConfig | None":
     return race
 
 
+@st.fragment
+def _pear_trader_params(symbols: list[str]) -> "PearTraderConfig | None":
+    """Pear Trader's rule settings, inside the dashboard's expander. A fragment
+    for the same reason as Apple Trader's: a knob change reruns the form alone."""
+    state = _get_state()
+    record = getattr(state, "pear_trader", None) or {}
+    seed = pear_config(record["config"]) if state.agent_running and record.get("running") and record.get("config") else None
+    with st.expander("Pear Trader rules", expanded=True):
+        config = pear_trader_ui.params("pear_trader_", seed=seed)
+        if seed is not None:
+            st.caption("Every setting takes effect on ▶ Start: a running Pear Trader reads its rules once.")
+        if config is not None:
+            missing = [t for t in config.tickers if t not in symbols]
+            if missing:
+                st.warning(
+                    f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} not in the "
+                    "sidebar symbols, so Pear Trader cannot read "
+                    f"{'its' if len(missing) == 1 else 'their'} bars.",
+                    icon=":material/warning:",
+                )
+                if st.button(
+                    f"Add {', '.join(missing)} to the symbols",
+                    # Not under the "pear_trader_" prefix: last_setup keeps
+                    # those, and a button's value cannot be restored.
+                    key="add_symbols_for_pear_trader",
+                    on_click=_add_sidebar_symbols,
+                    args=(missing,),
+                    help="Adds them to the sidebar's symbol list. ▶ Start Agent then "
+                    "restarts the live stream with them in it.",
+                ):
+                    st.rerun(scope="app")
+    last_setup.remember()
+    return config
+
+
 def _add_sidebar_symbols(symbols: "list[str]") -> None:
     """Append `symbols` to the sidebar's symbol box (an on_click callback: a
     widget's value can only be set before it renders)."""
@@ -5035,7 +5203,7 @@ def _start_refusal(
     syms: "list[str]",
     personality: str,
     provider: str,
-    apple_config: "AppleTraderConfig | OrchestraConfig | None",
+    apple_config: "AppleTraderConfig | OrchestraConfig | PearTraderConfig | None",
 ) -> "str | None":
     """Why the setup on screen cannot start `personality`, or None when it can.
     Checked by ▶ Start Agent, and by 🔄 Refresh Agent before it stops the run
@@ -5048,6 +5216,8 @@ def _start_refusal(
     rule_tickers = [APPLE_TRADER_TICKER]
     if is_orchestra and isinstance(apple_config, OrchestraConfig):
         rule_tickers = apple_config.tickers
+    elif personality == PEAR_TRADER_KEY:
+        rule_tickers = pear_config(apple_config).tickers
     elif personality == APPLE_TRADER_KEY and apple_config is not None:
         rule_tickers = [apple_config.ticker]
     unstreamed = [t for t in rule_tickers if t not in syms]
@@ -5059,6 +5229,8 @@ def _start_refusal(
             "Orchestra's rules are not complete: pick at least one (ticker, model) pair, "
             "and fix what the Orchestra rules panel flags."
         )
+    if personality == PEAR_TRADER_KEY and apple_config is None:
+        return "Pear Trader's rules are not complete: fix what the Pear Trader rules panel flags."
     if is_rule_agent and unstreamed:
         return (
             f"{_personality_label(personality)} is configured to trade "
@@ -5077,7 +5249,7 @@ def _start_agent(
     personality: str,
     provider: str,
     model: str,
-    apple_config: "AppleTraderConfig | OrchestraConfig | None",
+    apple_config: "AppleTraderConfig | OrchestraConfig | PearTraderConfig | None",
     trading_mode_choice: str,
     starting_budget: float,
     continue_today: bool,
@@ -5263,6 +5435,9 @@ def _start_agent(
                 # A fresh ledger: nobody holds, and a split reads its budget
                 # off it again.
                 state.orchestra = {**state.orchestra, "holder": None, "holders": [], "budget": None}
+            if getattr(state, "pear_trader", None):
+                # Nor does Pear Trader: there is no position to continue.
+                state.pear_trader = {**state.pear_trader, "entry": None}
         state.decision_tracker = tracker
         state.session_date = session_store.session_date()
         state.session_restored = None
@@ -5348,6 +5523,13 @@ def _start_agent(
             session.run()
         if is_orchestra:
             launch_orchestra(
+                state,
+                state.decision_tracker,
+                apple_config,
+                cycle_sec=APPLE_TRADER_CYCLE_SEC,
+            )
+        elif personality == PEAR_TRADER_KEY:
+            launch_pear_trader(
                 state,
                 state.decision_tracker,
                 apple_config,
@@ -5497,7 +5679,7 @@ def _agent_panel(
         "orders are ever placed. "
         "Each filled buy/sell pays the fees a live Alpaca account would: no "
         "commission, the SEC fee on sales and the CAT fee per share. "
-        "The exceptions are Apple Trader and Orchestra, which have no LLM at all: "
+        "The exceptions are Apple Trader, Orchestra and Pear Trader, which have no LLM at all: "
         "Apple Trader is a fixed loop over a saved day-range forecast on one "
         "instrument, and Orchestra runs those rules on several (ticker, model) pairs "
         "at once — racing them for the budget, or splitting the budget between them."
@@ -5547,6 +5729,14 @@ def _agent_panel(
                 "on its own share of the budget. Either way a stop-out stands only that "
                 "pair down."
             )
+        if personality == PEAR_TRADER_KEY:
+            agent_note(
+                "🍐 Pear Trader runs no LLM. It trades PerfectPair's AMD–MU divergence: at "
+                "every 15-minute close it scores how far the two moved together, buys the "
+                "laggard when they moved apart far more than usual, and sells it once the pair "
+                "has healed since the divergence, after 3 hours, or before the close. It "
+                "needs both AMD and MU in the sidebar."
+            )
         if personality in RULE_AGENT_KEYS:
             # No LLM in the loop, so no LLM settings on screen. The stored
             # choice is left untouched for when an LLM personality is picked again.
@@ -5584,6 +5774,10 @@ def _agent_panel(
     elif personality == ORCHESTRA_KEY:
         apple_config = _orchestra_params(symbols)
         state.apple_trader_config = None
+    elif personality == PEAR_TRADER_KEY:
+        apple_config = _pear_trader_params(symbols)
+        state.apple_trader_config = None
+        state.orchestra_configs, state.orchestra_form = {}, None
     else:
         apple_config = None
         state.apple_trader_config = None
@@ -6665,11 +6859,16 @@ def _connection_status(state: AppState) -> None:
         st.rerun(scope="app")
 
 
-def _apple_config_from(raw: "dict | None") -> "AppleTraderConfig | OrchestraConfig | None":
+def _apple_config_from(
+    raw: "dict | None", personality: "str | None" = None,
+) -> "AppleTraderConfig | OrchestraConfig | PearTraderConfig | None":
     """The rule agent's configuration a run was started with, back from its
-    saved `run_spec`: Apple Trader's, or Orchestra's (`{"racers": [...]}`)."""
+    saved `run_spec`: Apple Trader's, Orchestra's (`{"racers": [...]}`) or
+    Pear Trader's."""
     if not raw:
         return None
+    if personality == PEAR_TRADER_KEY:
+        return pear_config(raw)
     known = {f.name for f in fields(AppleTraderConfig)}
     if "racers" in raw:
         return OrchestraConfig(
@@ -6772,7 +6971,7 @@ def _resume_after_restart(
             personality=agent.get("personality") or DEFAULT_PERSONALITY,
             provider=agent.get("provider") or state.llm_provider,
             model=agent.get("model") or "",
-            apple_config=_apple_config_from(agent.get("apple_config")),
+            apple_config=_apple_config_from(agent.get("apple_config"), agent.get("personality")),
             trading_mode_choice=agent.get("trading_mode") or DEFAULT_TRADING_MODE,
             starting_budget=float(agent.get("starting_budget") or PAPER_STARTING_CASH),
             continue_today=True,
