@@ -236,8 +236,7 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
             "(extended hours)"
         ),
         tickers=apple_models.HIGHLOW2_TICKERS,
-        # The hybrid's buy level hangs off this forecast too.
-        models=(apple_models.HIGHLOW2_KEY, apple_models.HIGHLOW2_GOODMOMENTS_KEY),
+        models=(apple_models.HIGHLOW2_KEY,),
     ),
     HIGHLOW_CHAIN_RANGE_KEY: ModelOverlay(
         key=HIGHLOW_CHAIN_RANGE_KEY,
@@ -322,8 +321,7 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
         ),
         tickers=apple_models.GOODMOMENTS_TICKERS,
         models=(
-            apple_models.GOODMOMENTS_KEY, apple_models.HIGHLOW2_GOODMOMENTS_KEY,
-            apple_models.HIGHLOW_GOODMOMENTS_KEY,
+            apple_models.GOODMOMENTS_KEY, apple_models.HIGHLOW_GOODMOMENTS_KEY,
         ),
     ),
     GOODMOMENTS3_RANGE_KEY: ModelOverlay(

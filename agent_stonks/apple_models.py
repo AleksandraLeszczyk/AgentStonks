@@ -3,7 +3,7 @@
 *Which* saved model the agent trades on is a choice, and this module is where
 that choice lives, so the trader, the loop, SimLab and the UI ask for "the model
 named X" and never branch on which one they got. Today there are four saved
-models, the first two of which share a rule set, and two hybrids of two of
+models, the first two of which share a rule set, and a hybrid of two of
 them:
 
 `highlow`            HighLow_5m's forecast of where the *whole session's* high
@@ -72,23 +72,17 @@ them:
                      the forecast comes from `medianmove_model`, off HighLow's
                      SIP history. A pair with no base of its own trades its
                      HighLow model's (`AppleModel.rules_of`).
-`highlow2_goodmoments`
-                     A hybrid of the two (2026-10-21): GoodMoments' rules,
-                     the edge alone buying in the opening window, and from
-                     09:35 a buy also needing the bar's close at or under
-                     HighLow2's buy level (`AppleModel.levels_of`). Its
-                     bundle is GoodMoments' with HighLow2's under
-                     `HIGHLOW2_KEY`; `apple_trader.HighLow2GoodMomentsTrader`
-                     trades it.
 `highlow_goodmoments`
-                     The same hybrid on HighLow (2026-11-05: AMD, then AAPL,
-                     NVDA and MU): from 09:35
-                     a GoodMoments buy also needs the close at or under
-                     HighLow's buy level. Its bundle is GoodMoments' with
-                     HighLow's under `HIGHLOW_KEY`;
+                     A hybrid of HighLow and GoodMoments (2026-11-05: AMD,
+                     then AAPL, NVDA and MU): GoodMoments' rules, the edge
+                     alone buying in the opening window, and from 09:35 a
+                     buy also needing the bar's close at or under HighLow's
+                     buy level (`AppleModel.levels_of`). Its bundle is
+                     GoodMoments' with HighLow's under `HIGHLOW_KEY`;
                      `apple_trader.HighLowGoodMomentsTrader` trades it.
 
 Every model that used to sit beside them has been removed -- most recently
+the HighLow2 + GoodMoments hybrid (`highlow2_goodmoments`, 2026-12-20) and
 TimeToChange3's day-range forecast (`dayrange`, 2026-10-25), whose arithmetic
 for moving a range intraday lives on in `day_range` because the HighLow models
 share it. A stored SimLab record naming a removed model is refused rather than
@@ -212,9 +206,6 @@ GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "AMD", "NVDA", "MU")
 # `Code/Models` -- and a check that both sides read only
 # `goodmoments3_model.mirrored(peer)` (`_build_bundle` refuses one that does not).
 GOODMOMENTS3_TICKERS = ("AMD", "MU")
-
-# HighLow2 + GoodMoments: wherever both are fitted.
-HIGHLOW2_GOODMOMENTS_TICKERS = tuple(t for t in GOODMOMENTS_TICKERS if t in HIGHLOW2_TICKERS)
 
 # HighLow + GoodMoments: wherever both are fitted -- AMD first (2026-11-05),
 # then AAPL, NVDA and MU the same day.
@@ -450,31 +441,11 @@ def _medianmove_rules_of(ticker: str = DEFAULT_TICKER) -> str:
     return HIGHLOW_KEY if (ticker or DEFAULT_TICKER).upper() in HIGHLOW_TICKERS else HIGHLOW2_KEY
 
 
-def _load_highlow2_goodmoments(ticker: str = DEFAULT_TICKER) -> "dict | None":
-    """GoodMoments' bundle with HighLow2's beside it under `HIGHLOW2_KEY`, or
+def _load_highlow_goodmoments(ticker: str = DEFAULT_TICKER) -> "dict | None":
+    """GoodMoments' bundle with HighLow's beside it under `HIGHLOW_KEY`, or
     None when either cannot be assembled. GoodMoments' own keys are left as
     they are -- its forecasts, caches and provenance read them -- so the
     hybrid shares GoodMoments' memoised sessions."""
-    goodmoments = _load_goodmoments(ticker)
-    highlow2 = _load_highlow2(ticker)
-    if goodmoments is None or highlow2 is None:
-        return None
-    return {**goodmoments, HIGHLOW2_KEY: highlow2}
-
-
-def _highlow2_goodmoments_unavailable(ticker: str = DEFAULT_TICKER) -> str:
-    """Which half of the hybrid is missing, in that model's own words."""
-    missing = [
-        unavailable_reason(key, ticker)
-        for key, load_part in ((GOODMOMENTS_KEY, _load_goodmoments), (HIGHLOW2_KEY, _load_highlow2))
-        if load_part(ticker) is None
-    ]
-    return " ".join(missing) or "Both halves loaded; try again."
-
-
-def _load_highlow_goodmoments(ticker: str = DEFAULT_TICKER) -> "dict | None":
-    """GoodMoments' bundle with HighLow's beside it under `HIGHLOW_KEY`, as
-    `_load_highlow2_goodmoments` assembles HighLow2's."""
     goodmoments = _load_goodmoments(ticker)
     highlow = _load_highlow(ticker)
     if goodmoments is None or highlow is None:
@@ -499,7 +470,6 @@ GOODMOMENTS_KEY = "goodmoments"
 GOODMOMENTS3_KEY = "goodmoments3"
 HIGHLOW_CHAIN_KEY = "highlow_chain"
 MEDIANMOVE_KEY = "medianmove"
-HIGHLOW2_GOODMOMENTS_KEY = "highlow2_goodmoments"
 HIGHLOW_GOODMOMENTS_KEY = "highlow_goodmoments"
 
 MODELS: "dict[str, AppleModel]" = {
@@ -709,40 +679,12 @@ MODELS: "dict[str, AppleModel]" = {
         path=_goodmoments_path,
         unavailable=_goodmoments_unavailable,
     ),
-    HIGHLOW2_GOODMOMENTS_KEY: AppleModel(
-        key=HIGHLOW2_GOODMOMENTS_KEY,
-        label="HighLow2 + GoodMoments",
-        summary=(
-            "GoodMoments' rules with HighLow2 as a second vote on every buy after the opening "
-            "window. In the session's first five minutes -- the bars HighLow2's forecast is made "
-            "from, before it exists -- a buy is GoodMoments' alone: its edge over the "
-            "time-and-volatility model at the entry threshold. From the 09:35 bar on a buy needs "
-            "both: the edge, and the bar's close at or under the buy level HighLow2's day-range "
-            "rules would rest under its predicted high, moved with that forecast whenever the "
-            "session trades outside it. Every exit is GoodMoments': the take and the stop in "
-            "ADRs from the fill, the pause after a stop, the optional sale on a fading edge, the "
-            "closing flatten. Never measured as a pair: each model's own record is in its card."
-        ),
-        requires=(
-            "everything GoodMoments needs (LightGBM, SciPy, both its saved files, ~130 days of "
-            "Alpaca SIP and IEX minute bars, the option cache, Yahoo's analyst targets) and "
-            "everything HighLow2 needs (its bundle, ~150 sessions of SIP and IEX history with "
-            "extended hours)"
-        ),
-        strategy=STRATEGY_PROBABILITY,
-        tickers=HIGHLOW2_GOODMOMENTS_TICKERS,
-        load=_load_highlow2_goodmoments,
-        path=_goodmoments_path,
-        unavailable=_highlow2_goodmoments_unavailable,
-        signal_of=GOODMOMENTS_KEY,
-        levels_of=HIGHLOW2_KEY,
-    ),
     HIGHLOW_GOODMOMENTS_KEY: AppleModel(
         key=HIGHLOW_GOODMOMENTS_KEY,
         label="HighLow + GoodMoments",
         summary=(
             "GoodMoments' rules with HighLow as a second vote on every buy after the opening "
-            "window -- HighLow2 + GoodMoments' design on HighLow. In the session's first five "
+            "window. In the session's first five "
             "minutes, the bars HighLow's forecast is made from, a buy is GoodMoments' alone: "
             "its edge over the time-and-volatility model at the entry threshold. From the 09:35 "
             "bar on a buy needs both: the edge, and the bar's close at or under the buy level "

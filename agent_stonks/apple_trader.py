@@ -7981,7 +7981,8 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
 class HybridGoodMomentsTrader(GoodMomentsTrader):
     """GoodMoments' rules, with a day-range model's buy level as a second vote.
 
-    The user's design (2026-10-21, on HighLow2; on HighLow 2026-11-05):
+    The user's design (2026-10-21, first on HighLow2 -- that hybrid was removed
+    2026-12-20; on HighLow since 2026-11-05):
 
     * **the opening window** (09:30-09:34, the bars the levels model's forecast
       is made from, before it exists): a buy is GoodMoments' alone -- the edge
@@ -8020,7 +8021,7 @@ class HybridGoodMomentsTrader(GoodMomentsTrader):
     """
 
     #: The hybrid a trader built without a configuration runs.
-    DEFAULT_KEY = apple_models.HIGHLOW2_GOODMOMENTS_KEY
+    DEFAULT_KEY = apple_models.HIGHLOW_GOODMOMENTS_KEY
 
     def __init__(self, config: "AppleTraderConfig | None" = None) -> None:
         super().__init__(config or AppleTraderConfig(model_key=self.DEFAULT_KEY))
@@ -8044,7 +8045,7 @@ class HybridGoodMomentsTrader(GoodMomentsTrader):
     @property
     def levels_key(self) -> str:
         """The model whose buy level votes, and its bundle's key."""
-        return apple_models.levels_of(self.config.model_key) or apple_models.HIGHLOW2_KEY
+        return apple_models.levels_of(self.config.model_key) or apple_models.HIGHLOW_KEY
 
     @property
     def levels_name(self) -> str:
@@ -8266,12 +8267,6 @@ class HybridGoodMomentsTrader(GoodMomentsTrader):
         return text + f" · {name} buy ${level:,.2f} (close {side})"
 
 
-class HighLow2GoodMomentsTrader(HybridGoodMomentsTrader):
-    """HighLow2 + GoodMoments (2026-10-21, AAPL): HighLow2 votes."""
-
-    DEFAULT_KEY = apple_models.HIGHLOW2_GOODMOMENTS_KEY
-
-
 class HighLowGoodMomentsTrader(HybridGoodMomentsTrader):
     """HighLow + GoodMoments (2026-11-05: AMD, AAPL, NVDA, MU): HighLow votes."""
 
@@ -8280,7 +8275,6 @@ class HighLowGoodMomentsTrader(HybridGoodMomentsTrader):
 
 # Which trader each hybrid runs on (`build_trader`).
 HYBRID_TRADERS = {
-    apple_models.HIGHLOW2_GOODMOMENTS_KEY: HighLow2GoodMomentsTrader,
     apple_models.HIGHLOW_GOODMOMENTS_KEY: HighLowGoodMomentsTrader,
 }
 

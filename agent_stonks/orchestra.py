@@ -8,8 +8,7 @@ cash:
 * **Racing.** Every pair trades on its own rules, exactly as Apple Trader
   would on it alone: a day-range pair (HighLow, HighLow2) forecasts its
   session at 9:35 and rests its own levels; a GoodMoments pair (GoodMoments,
-  HighLow2 + GoodMoments, HighLow + GoodMoments -- the probability rules,
-  since 2026-10-25) reads its edge at the close of every bar. Each bar the pairs are read in Orchestra's
+  HighLow + GoodMoments -- the probability rules, since 2026-10-25) reads its edge at the close of every bar. Each bar the pairs are read in Orchestra's
   order -- the most profitable a session in ML Lab's tuning first
   (`tuning_profits`, `rank_pairs`) -- and the first whose buy *fills* takes
   its share of the cash: `position_pct` of it, as Apple Trader sizes. A buy
@@ -72,7 +71,7 @@ and each keeps its two distances, its stop and its momentum confirmation
 period (`DAYRANGE_PAIR_FIELDS`). A GoodMoments pair keeps its own configuration --
 its pair's base, or the shipped defaults -- and Orchestra sets only the
 numbers that matter most (`SIGNAL_PAIR_FIELDS`): the edge a buy needs, the
-take, the stop and its momentum confirmation, and on the hybrid HighLow2's
+take, the stop and its momentum confirmation, and on the hybrid HighLow's
 buy distance. Fast&Furious is not offered: neither the race nor the 09:34
 selection is written for its rules.
 
@@ -239,7 +238,6 @@ SHORT_MODEL_NAMES = {
     "medianmove": "MedianMove",
     "fastfurious": "Fast&Furious",
     "goodmoments": "GoodMoments",
-    "highlow2_goodmoments": "HighLow2 + GoodMoments",
     "highlow_goodmoments": "HighLow + GoodMoments",
 }
 

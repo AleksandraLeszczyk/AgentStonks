@@ -4115,9 +4115,11 @@ _ML_WINDOWS = {
 }
 # One colour per model on the bar chart, by its place in the registry, so a
 # model keeps its colour whatever the window or the ranking. A model added to
-# the registry needs one added here, or it shares the first model's.
+# the registry needs one added here, or it shares the first model's; a model
+# removed takes its colour with it (HighLow2 + GoodMoments' #818cf8, after
+# #facc15, 2026-12-20), so the ones after it keep theirs.
 _ML_MODEL_COLORS = [
-    "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#f472b6", "#facc15", "#818cf8", "#b45309",
+    "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#f472b6", "#facc15", "#b45309",
     "#22d3ee",
 ]
 

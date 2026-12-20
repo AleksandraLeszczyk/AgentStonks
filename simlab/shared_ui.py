@@ -387,19 +387,10 @@ APPLE_TRADER_COPY = dict(
             "its own: a GoodMoments buy after 09:35 needs the close at or under it.\n\n"
             "- A grid axis on ML Lab's Tuning tab (`buy_k`), beside GoodMoments' entry."
         ),
-        "model_highlow2_goodmoments": (
-            "GoodMoments' rules, with HighLow2 voting on every buy after the opening window: "
-            "09:30–09:34 the edge alone buys, from 09:35 the bar also has to close at or under "
-            "HighLow2's buy level. Every exit is GoodMoments'.\n\n"
-            "- Reads both models' inputs (see each one's note): GoodMoments' from Alpaca at "
-            "every minute, HighLow2's at 09:35 from the IEX opening and pre-market.\n"
-            "- With no base configuration of its own it starts from GoodMoments' pair (its "
-            "base, if set) and HighLow2's buy distance."
-        ),
         "model_highlow_goodmoments": (
-            "HighLow2 + GoodMoments' design with HighLow voting: 09:30–09:34 the edge alone "
-            "buys, from 09:35 the bar also has to close at or under HighLow's buy level. Every "
-            "exit is GoodMoments'.\n\n"
+            "GoodMoments' rules, with HighLow voting on every buy after the opening window: "
+            "09:30–09:34 the edge alone buys, from 09:35 the bar also has to close at or under "
+            "HighLow's buy level. Every exit is GoodMoments'.\n\n"
             "- Reads both models' inputs (see each one's note): GoodMoments' from Alpaca at "
             "every minute, HighLow's at 09:35 from ~220 days of the ticker's SIP history (with "
             "SPY's, its peers' and the pre-market where its HighLow reads them; MU's opening from "

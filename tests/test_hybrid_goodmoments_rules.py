@@ -1,38 +1,41 @@
-"""Apple Trader on HighLow2 + GoodMoments: GoodMoments' rules, HighLow2 voting.
+"""The hybrid rules (`apple_trader.HybridGoodMomentsTrader`): GoodMoments' rules
+with a day-range model voting, on HighLow + GoodMoments (AAPL).
 
-These pin the hybrid's RULES with both forecasts scripted: the opening window
-traded on GoodMoments' edge alone, every later buy needing the bar's close at or
-under HighLow2's buy level as well, that level moved through a breach as a
-HighLow2 run would move it, every exit GoodMoments' -- plus its defaults, its
-signature, its tuning axes and its chart overlays.
-`tests/test_goodmoments_trader.py` pins GoodMoments' rules themselves.
+These pin the RULES with both forecasts scripted: the opening window traded on
+GoodMoments' edge alone, every later buy needing the bar's close at or under
+HighLow's buy level as well, that level moved through a breach as a HighLow run
+would move it, every exit GoodMoments' -- plus its own base, and the chart's
+buy level with and without a run. Written on HighLow2 + GoodMoments (2026-10-21)
+and moved here when that hybrid was removed (2026-12-20).
+`tests/test_highlow_goodmoments_trader.py` pins the hybrid's wiring and restart,
+`tests/test_goodmoments_trader.py` GoodMoments' rules themselves.
 """
 
 import math
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
-from agent_stonks import apple_models, base_configs, clock, model_overlays as mo, orchestra
+from agent_stonks import apple_models, base_configs, clock, model_overlays as mo
 from agent_stonks import apple_trader as at
-from agent_stonks.apple_trader import AppleTraderConfig, config_signature
+from agent_stonks.apple_trader import AppleTraderConfig
 from agent_stonks.broker import Broker
 from agent_stonks.config import MODEL_OVERLAY_COLORS
 from agent_stonks.decisions import DecisionTracker
 from agent_stonks.state import AppState
 
 TICKER = "AAPL"
-KEY = apple_models.HIGHLOW2_GOODMOMENTS_KEY
+KEY = apple_models.HIGHLOW_GOODMOMENTS_KEY
 # 10:30 ET on a Tuesday.
 MIDSESSION = datetime(2026, 7, 21, 14, 30, tzinfo=timezone.utc)
 ADR = 0.02                       # GoodMoments' take +0.4%, stop -1.5% (log terms)
 ENTER = 0.02
-HL2 = {"kind": "highlow2", "opening_minutes": 5}
-BUNDLE = {"kind": "goodmoments", "path": "stub", apple_models.HIGHLOW2_KEY: HL2}
-# HighLow2's 9:35 forecast: a $4 predicted range, so the 0.6 buy level rests at
+HL = {"kind": "highlow", "opening_minutes": 5}
+BUNDLE = {"kind": "goodmoments", "path": "stub", apple_models.HIGHLOW_KEY: HL}
+# HighLow's 9:35 forecast: a $4 predicted range, so the 0.6 buy level rests at
 # 102 - 0.6 x 4 = 99.60.
 FORECAST = {"pred_high": 102.0, "pred_low": 98.0, "adr14_abs": 3.0, "or_high": 100.5, "or_low": 99.5}
 BUY_LEVEL = 99.6
@@ -73,7 +76,7 @@ def no_bases(monkeypatch, tmp_path):
 
 class Tape:
     """Today's closed bars from 09:30, the edge scripted for each, and
-    HighLow2's forecast (`FORECAST`, or an exception) for the opening window."""
+    HighLow's forecast (`FORECAST`, or an exception) for the opening window."""
 
     OPEN = pd.Timestamp("2026-07-21 09:30", tz="America/New_York")
 
@@ -82,7 +85,7 @@ class Tape:
         self.rows: "list[dict]" = []
         self.index: "list[pd.Timestamp]" = []
         self.forecasts: "dict[int, dict]" = {}
-        self.highlow2: "dict | Exception" = dict(FORECAST)
+        self.highlow: "dict | Exception" = dict(FORECAST)
         self.windows: "list[int]" = []
         tape = self
 
@@ -106,10 +109,10 @@ class Tape:
             return frame.iloc[:want], "iex"
 
         def session_forecast(bundle, ticker, opening, today, key=None, secret=None):
-            assert bundle is HL2
-            if isinstance(tape.highlow2, Exception):
-                raise tape.highlow2
-            return dict(tape.highlow2), None
+            assert bundle is HL
+            if isinstance(tape.highlow, Exception):
+                raise tape.highlow
+            return dict(tape.highlow), None
 
         monkeypatch.setattr(at, "fetch_opening_window", opening_window)
         monkeypatch.setattr(at, "session_forecast", session_forecast)
@@ -135,7 +138,7 @@ class Tape:
 
 
 def hybrid_config(**kwargs) -> AppleTraderConfig:
-    """Notebook 4's GoodMoments rules and HighLow2's AAPL buy distance under
+    """Notebook 4's GoodMoments rules and a 0.6 buy distance under
     the shipped breach rule; no days off and no SPY breaker (GoodMoments'
     `TestSpyBreaker` switches it on)."""
     kwargs.setdefault("skip_events", ())
@@ -151,7 +154,7 @@ def _setup(monkeypatch, state, **config):
     tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
     tape = Tape(monkeypatch, broker)
     trader = at.build_trader(hybrid_config(**config), BUNDLE)
-    assert isinstance(trader, at.HighLow2GoodMomentsTrader)
+    assert isinstance(trader, at.HighLowGoodMomentsTrader)
     return trader, tracker, tape
 
 
@@ -171,7 +174,7 @@ def _exits(state) -> "list[str]":
 
 class TestOpeningWindow:
     def test_the_edge_alone_buys_in_the_first_five_minutes(self, monkeypatch, state):
-        """09:32, well above where HighLow2 will put its buy: GoodMoments'
+        """09:32, well above where HighLow will put its buy: GoodMoments'
         signal is the only one there is."""
         trader, tracker, tape = _setup(monkeypatch, state)
         tape.append(101.0)
@@ -193,7 +196,7 @@ class TestOpeningWindow:
         cycle(trader, state, tracker)
         assert tape.windows == [5]
         assert trader.levels.plan["buy_level"] == pytest.approx(BUY_LEVEL)
-        assert any("HighLow2's forecast" in t for t in _texts(state, "analysis"))
+        assert any("HighLow's forecast" in t for t in _texts(state, "analysis"))
 
     def test_the_last_bar_of_the_window_is_still_goodmoments_alone(self, monkeypatch, state):
         trader, tracker, tape = _setup(monkeypatch, state)
@@ -224,7 +227,7 @@ class TestBothHaveToAgree:
         tape.append(BUY_LEVEL, edge=ENTER)
         assert cycle(trader, state, tracker) == "bought"
         decision = [e for e in state.agent_log if e.get("type") == "decision"][-1]
-        assert "HighLow2 agrees" in decision["reasoning"]
+        assert "HighLow agrees" in decision["reasoning"]
 
     def test_the_level_without_the_edge_buys_nothing(self, monkeypatch, state):
         trader, tracker, tape = self._after_window(monkeypatch, state)
@@ -234,7 +237,7 @@ class TestBothHaveToAgree:
 
     def test_it_is_the_close_not_a_dip_to_the_level(self, monkeypatch, state):
         """A market order after a bar that dipped to the level and recovered
-        pays the recovery -- HighLow2's own limit would not have filled."""
+        pays the recovery -- HighLow's own limit would not have filled."""
         trader, tracker, tape = self._after_window(monkeypatch, state)
         tape.append(100.0, edge=0.2, low=99.0)
         assert cycle(trader, state, tracker) == "hold"
@@ -252,7 +255,7 @@ class TestBothHaveToAgree:
         assert first == "hold"
         assert len([t for t in _texts(state, "status") if "both models have to agree" in t]) == 2
 
-    def test_a_breach_moves_the_level_as_a_highlow2_run_would(self, monkeypatch, state):
+    def test_a_breach_moves_the_level_as_a_highlow_run_would(self, monkeypatch, state):
         trader, tracker, tape = self._after_window(monkeypatch, state)
         walker = at.DayRangeTrader(hybrid_config())
         walker.plan = {"date": pd.Timestamp("2026-07-21"), "opening_end": tape.index[4],
@@ -276,10 +279,10 @@ class TestBothHaveToAgree:
         assert rows[-1]["pred_high"] == pytest.approx(102.0)
 
 
-class TestNoHighLow2Forecast:
+class TestNoHighLowForecast:
     def test_the_window_still_trades_and_nothing_after_it(self, monkeypatch, state):
         trader, tracker, tape = _setup(monkeypatch, state)
-        tape.highlow2 = ValueError("no IEX opening")
+        tape.highlow = ValueError("no IEX opening")
         for _ in range(5):
             tape.append(100.0)
             cycle(trader, state, tracker)
@@ -287,14 +290,14 @@ class TestNoHighLow2Forecast:
         assert len(errors) == 1 and "no IEX opening" in errors[0]
         tape.append(95.0, edge=0.2)                                     # way under any level
         assert cycle(trader, state, tracker) == "hold"
-        assert any("HighLow2 has no forecast today (no IEX opening)" in t for t in _texts(state, "status"))
+        assert any("HighLow has no forecast today (no IEX opening)" in t for t in _texts(state, "status"))
         tape.append(95.0, edge=0.2)
         cycle(trader, state, tracker)
         assert len(_texts(state, "error")) == 1                         # said once
 
     def test_a_position_bought_in_the_window_keeps_its_exits(self, monkeypatch, state):
         trader, tracker, tape = _setup(monkeypatch, state)
-        tape.highlow2 = ValueError("no IEX opening")
+        tape.highlow = ValueError("no IEX opening")
         tape.append(100.0, edge=ENTER)
         assert cycle(trader, state, tracker) == "bought"
         for _ in range(4):
@@ -314,7 +317,7 @@ class TestGoodMomentsExits:
         assert cycle(trader, state, tracker) == "bought"
         return trader, tracker, tape
 
-    def test_the_take_is_goodmoments_not_highlow2s_sell(self, monkeypatch, state):
+    def test_the_take_is_goodmoments_not_highlows_sell(self, monkeypatch, state):
         trader, tracker, tape = self._bought(monkeypatch, state)
         assert trader.entry["take"] == pytest.approx(99.5 * math.exp(0.2 * ADR))
         assert trader.entry["stop"] == pytest.approx(99.5 * math.exp(-0.75 * ADR))
@@ -349,77 +352,13 @@ class TestLateStart:
 
 
 class TestWiring:
-    def test_it_is_offered_where_both_models_are(self):
-        assert KEY in apple_models.keys_for(TICKER)
-        assert apple_models.get(KEY).tickers == (TICKER,)
-        assert apple_models.strategy(KEY) == apple_models.STRATEGY_PROBABILITY
-        assert apple_models.signal_of(KEY) == apple_models.GOODMOMENTS_KEY
-        assert apple_models.levels_of(KEY) == apple_models.HIGHLOW2_KEY
-
-    def test_it_starts_from_goodmoments_rules_and_highlow2s_buy(self):
-        base_configs.set_base({
-            **asdict(AppleTraderConfig(model_key="goodmoments", ticker=TICKER)),
-            "gm_enter": 0.08, "gm_stop_k": 0.3, "skip_events": [],
-        })
-        config = at.default_config(TICKER, KEY)
-        assert (config.model_key, config.gm_enter, config.gm_stop_k, config.skip_events) == (KEY, 0.08, 0.3, ())
-        hl2 = at.default_config(TICKER, apple_models.HIGHLOW2_KEY)
-        assert (config.buy_k, config.sell_k) == (hl2.buy_k, 0.0)
-        assert (config.level_unit, config.breach_update) == (hl2.level_unit, hl2.breach_update)
-        assert AppleTraderConfig(model_key=KEY).buy_k == pytest.approx(0.60)
-
     def test_its_own_base_wins(self):
         base_configs.set_base({**asdict(hybrid_config(buy_k=0.9, gm_enter=0.05))})
         config = at.default_config(TICKER, KEY)
         assert (config.buy_k, config.gm_enter) == (0.9, 0.05)
 
-    def test_its_signature_adds_the_buy_level_to_goodmoments(self):
-        config = hybrid_config(skip_events=())
-        assert config_signature(config) == (
-            "highlow2_goodmoments_AAPL(enter=+0.02,exit=off,take=0.2A,stop=0.75A,raise=0.05/stop,"
-            "buy<=H-0.6R,breach=shift,keep_width,size=95%)"
-        )
-        assert config_signature(replace(config, buy_k=0.8)) != config_signature(config)
-        assert config_signature(replace(config, sell_k=0.3, stop_gain_fraction=0.9)) == config_signature(config)
-        goodmoments = AppleTraderConfig(model_key="goodmoments", skip_events=())
-        assert "buy<=" not in config_signature(goodmoments)
-
-    def test_tuning_offers_goodmoments_axes_and_the_buy_level(self):
-        from ml_lab import tuning
-
-        offered = set(tuning.axes_for(KEY, tuning.SWEEPABLE))
-        # The buy level and how a breach moves it: since 2026-12-03 also how
-        # far an extension goes and whether it shrinks. Not the re-arm, which
-        # gates the day-range trader's own buys.
-        assert offered == set(tuning.PROBABILITY_AXES) | {
-            "buy_k", "breach_update", "breach_reach_k", "breach_decay",
-        }
-        assert tuning.default_axes(KEY) == ("gm_enter", "buy_k")
-        assert tuning.default_axes("goodmoments") == ("gm_enter", "gm_stop_k")
-        assert tuning.axes_family(KEY) != tuning.axes_family("goodmoments")
-
-    def test_orchestra_races_it(self):
-        # Since 2026-10-25 (tests/test_orchestra.py).
-        assert [p for p in orchestra.all_pairs() if p.endswith(f":{KEY}")] == [f"{TICKER}:{KEY}"]
-
-    def test_its_runs_draw_both_models(self):
-        drawn = mo.for_models([KEY], TICKER)["keys"]
-        assert mo.GOODMOMENTS_SIGNAL_KEY in drawn and mo.HIGHLOW2_RANGE_KEY in drawn
-
-    def test_a_runs_record_draws_the_buy_level_beside_the_take_and_stop(self):
-        stamps = [pd.Timestamp("2026-07-21 09:34", tz="America/New_York") + pd.Timedelta(minutes=i)
-                  for i in range(3)]
-        rows = [
-            {"t": stamps[0], "buy": None, "take": None, "stop": None},
-            {"t": stamps[1], "buy": 99.6, "take": None, "stop": None},
-            {"t": stamps[2], "buy": 99.7, "take": 100.2, "stop": 98.1},
-        ]
-        items, note = mo._signal_trader_items(TICKER, (rows, hybrid_config()), KEY)
-        labels = [item["label"] for item in items]
-        assert note == "" and labels == ["HighLow2 buy level", "Take-profit", "Stop level"]
-
-    def test_a_live_runs_record_draws_highlow2s_range_from_the_rows_with_a_forecast(self, monkeypatch):
-        """The record starts at 09:30, five rows before HighLow2 has a forecast;
+    def test_a_live_runs_record_draws_highlows_range_from_the_rows_with_a_forecast(self, monkeypatch):
+        """The record starts at 09:30, five rows before HighLow has a forecast;
         those are not a range to draw."""
         monkeypatch.setattr(mo, "_highlow_forecast", lambda *a, **k: pytest.fail("forecast"))
         open_ = pd.Timestamp("2026-07-21 09:30", tz="America/New_York")
@@ -432,12 +371,12 @@ class TestWiring:
                  "pred_low": None if i < 5 else 98.0} for i, s in enumerate(stamps)]
         history = {"ticker": TICKER, "date": pd.Timestamp("2026-07-21"), "config": hybrid_config(),
                    "rows": rows, "seed": None}
-        out = mo.compute([mo.HIGHLOW2_RANGE_KEY, mo.TRADER_LEVELS_KEY], TICKER, bars, daily_bars=[],
+        out = mo.compute([mo.HIGHLOW_RANGE_KEY, mo.TRADER_LEVELS_KEY], TICKER, bars, daily_bars=[],
                          session_date="2026-07-21", trader_config=hybrid_config(),
                          trader_history=history)
         assert out["notes"] == []
-        assert {item["key"] for item in out["items"]} == {mo.HIGHLOW2_RANGE_KEY, mo.TRADER_LEVELS_KEY}
-        assert any(item.get("label") == "HighLow2 buy level" for item in out["items"])
+        assert {item["key"] for item in out["items"]} == {mo.HIGHLOW_RANGE_KEY, mo.TRADER_LEVELS_KEY}
+        assert any(item.get("label") == "HighLow buy level" for item in out["items"])
 
     def test_without_a_run_the_buy_level_is_walked(self):
         session = pd.DataFrame(
@@ -448,7 +387,7 @@ class TestWiring:
         result = {"forecast": dict(FORECAST), "made_at": session.index[4], "problem": ""}
         walked = mo._hybrid_buy_walk(TICKER, session, result, hybrid_config(), KEY)
         items, note = mo._signal_trader_items(TICKER, None, KEY, walked)
-        assert note == "" and items[0]["label"] == "HighLow2 buy level"
+        assert note == "" and items[0]["label"] == "HighLow buy level"
         assert items[0]["values"][0] == pytest.approx(BUY_LEVEL)
         # On the live chart with no agent running, the walk is gray.
         idle, _ = mo._signal_trader_items(TICKER, None, KEY, walked, idle=True)

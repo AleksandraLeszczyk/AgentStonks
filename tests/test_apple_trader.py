@@ -3786,13 +3786,13 @@ class TestInstrument:
     def test_the_symbols_on_offer_are_the_ones_a_model_covers(self):
         # HighLow_5m has been run on AAPL and INTC among others; HighLow2_5m
         # (its INTC bundle removed 2026-10-20) and Fast&Furious on AAPL alone,
-        # GoodMoments on AAPL and AMD, and their hybrid where both are;
+        # GoodMoments on AAPL and AMD (HighLow2 + GoodMoments removed 2026-12-20);
         # HighLow Chain where HighLow2 and both window models are (AAPL);
         # MedianMove, which fits nothing, wherever a HighLow model trades;
         # HighLow + GoodMoments wherever HighLow and GoodMoments both are.
         assert apple_models.keys_for(TICKER) == [
             "highlow", "highlow2", "highlow_chain", "medianmove", "fastfurious",
-            "goodmoments", "highlow2_goodmoments", "highlow_goodmoments",
+            "goodmoments", "highlow_goodmoments",
         ]
         assert apple_models.keys_for(NON_AAPL) == ["highlow", "medianmove"]
         # GoodMoments3 on AMD and MU (2026-12-18).

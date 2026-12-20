@@ -4089,23 +4089,9 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "GoodMoments' signals through.\n"
             "- Never swept on the hybrid: sweep it on ML Lab's Tuning tab."
         ),
-        "model_highlow2_goodmoments": (
-            "GoodMoments' rules with HighLow2 as a second vote on every buy after the opening "
-            "window.\n\n"
-            "- **09:30–09:34**: a buy on GoodMoments' edge alone (HighLow2's forecast is made "
-            "from these bars).\n"
-            "- **From 09:35**: a buy needs the edge *and* the bar's close at or under HighLow2's "
-            "buy level.\n"
-            "- **Selling** is GoodMoments' throughout: take, stop (then 15 minutes without "
-            "entries), the optional sale on a fading edge and momentum hold, the closing "
-            "flatten.\n"
-            "- With no base configuration of its own it opens on GoodMoments' settings and "
-            "HighLow2's buy distance. If HighLow2 cannot forecast the day, nothing is bought "
-            "after 09:35."
-        ),
         "model_highlow_goodmoments": (
-            "HighLow2 + GoodMoments' design with HighLow voting: GoodMoments' rules, HighLow "
-            "as a second vote on every buy after the opening window.\n\n"
+            "GoodMoments' rules with HighLow as a second vote on every buy after the opening "
+            "window.\n\n"
             "- **09:30–09:34**: a buy on GoodMoments' edge alone (HighLow's forecast is made "
             "from these bars).\n"
             "- **From 09:35**: a buy needs the edge *and* the bar's close at or under HighLow's "
@@ -4767,13 +4753,12 @@ _ORCHESTRA_COPY = dc_replace(
             "negative-gamma rule by every pair."
         ),
         "signal_pairs": (
-            "The GoodMoments pairs — GoodMoments, HighLow2 + GoodMoments and HighLow + "
-            "GoodMoments — read their "
+            "The GoodMoments pairs — GoodMoments and HighLow + GoodMoments — read their "
             "edge at the close of every bar and buy at the market when it is at the entry.\n\n"
             "- **Entry / Take / Stop / Confirm** — each pair's own, starting from its base "
             "configuration (or the shipped defaults). Confirm is the momentum confirmation "
             "period in bars, 0 = off.\n"
-            "- **HighLow2 buy / HighLow buy** (the hybrids only) — after the opening window a "
+            "- **HighLow buy** (the hybrid only) — after the opening window a "
             "buy also needs the close at or under the voting model's buy level, this × its unit "
             "under the predicted high.\n"
             "- **Budget %** (Split only) — the pair's share of the budget.\n"
@@ -4809,7 +4794,7 @@ _ORCHESTRA_COPY = dc_replace(
         "pairs": (
             "The (ticker, model) pairs Orchestra watches — AAPL on HighLow and AAPL on "
             "HighLow2 are two pairs. Day-range pairs (HighLow, HighLow2) rest levels under "
-            "their 9:35 forecast; GoodMoments pairs (GoodMoments and the two hybrids on it) "
+            "their 9:35 forecast; GoodMoments pairs (GoodMoments and the hybrid on it) "
             "buy on their edge. The defaults are the pairs ML Lab's "
             "tuning has picked levels for. In a race, buys that fill on the same bar go "
             "to the pair with the higher average profit a session in ML Lab's tuning "
@@ -4881,7 +4866,7 @@ _ORCHESTRA_COPY = dc_replace(
             "entry for the day); it does not stop the agent."
         ),
         "pair_hybrid_buy_k": (
-            "The hybrids only (HighLow2 + GoodMoments, HighLow + GoodMoments): from the bar "
+            "The hybrid only (HighLow + GoodMoments): from the bar "
             "after the opening window a buy also needs the bar's close at or under the voting "
             "model's buy level — this × the pair's level unit under that model's predicted "
             "high, moved with the forecast through a breach."

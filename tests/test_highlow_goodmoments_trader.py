@@ -1,12 +1,12 @@
 """Apple Trader on HighLow + GoodMoments: GoodMoments' rules, HighLow voting.
 
-The hybrid is HighLow2 + GoodMoments' trader with HighLow's forecast in the
-vote (`apple_trader.HybridGoodMomentsTrader`), so these pin what differs --
-whose forecast the vote reads and names, the defaults and signature (on AMD,
-the first ticker it was asked for), the wiring on all four tickers both models
-are fitted on -- and what both hybrids now share: a restart the same day votes with
-the forecast the earlier run made, not a new one.
-`tests/test_highlow2_goodmoments_trader.py` pins the rules themselves.
+The hybrid's trader is `apple_trader.HybridGoodMomentsTrader` with HighLow's
+forecast in the vote, so these pin whose forecast the vote reads and names, the
+defaults and signature (on AMD, the first ticker it was asked for), the wiring
+on all four tickers both models are fitted on, and a restart the same day
+voting with the forecast the earlier run made, not a new one. The HighLow2 +
+GoodMoments hybrid it was first built beside was removed on 2026-12-20.
+`tests/test_hybrid_goodmoments_rules.py` pins the rules themselves.
 """
 
 import math
@@ -146,8 +146,7 @@ def hybrid_config(key: str = KEY, ticker: str = TICKER, **kwargs) -> AppleTrader
 
 def _bundle(key: str = KEY) -> "tuple[dict, dict]":
     """The hybrid's bundle and its levels model's part in it."""
-    part = {**HL, "kind": "highlow2"} if key == apple_models.HIGHLOW2_GOODMOMENTS_KEY else HL
-    return {"kind": "goodmoments", "path": "stub", apple_models.levels_of(key): part}, part
+    return {"kind": "goodmoments", "path": "stub", apple_models.levels_of(key): HL}, HL
 
 
 def _setup(monkeypatch, state, key: str = KEY, ticker: str = TICKER, **config):
@@ -254,9 +253,7 @@ class TestRestart:
         cycle(again, state, tracker, bundle)
         return again, before, tape
 
-    @pytest.mark.parametrize("key, ticker", [
-        (KEY, TICKER), (apple_models.HIGHLOW2_GOODMOMENTS_KEY, "AAPL"),
-    ])
+    @pytest.mark.parametrize("key, ticker", [(KEY, TICKER), (KEY, "AAPL")])
     def test_it_votes_with_the_earlier_runs_forecast(self, monkeypatch, state, key, ticker):
         again, before, tape = self._restarted(monkeypatch, state, key, ticker)
         assert tape.forecasts_made == 1
@@ -287,7 +284,7 @@ class TestRestart:
                 "model_key": KEY}
         trader._levels_seed = seed
         assert trader._taken_back_seed(frame, today) is seed
-        trader._levels_seed = {**seed, "model_key": apple_models.HIGHLOW2_GOODMOMENTS_KEY}
+        trader._levels_seed = {**seed, "model_key": "highlow2_goodmoments"}     # removed 2026-12-20
         assert trader._taken_back_seed(frame, today) is None
         trader._levels_seed = {**seed, "opening_end": tape.index[4] - pd.Timedelta(days=1)}
         assert trader._taken_back_seed(frame, today) is None
@@ -316,12 +313,24 @@ class TestWiring:
         assert apple_models.signal_of(KEY) == apple_models.GOODMOMENTS_KEY
         assert apple_models.levels_of(KEY) == apple_models.HIGHLOW_KEY
 
-    def test_each_hybrid_has_its_own_trader(self):
-        amd = at.build_trader(hybrid_config())
-        aapl = at.build_trader(hybrid_config(apple_models.HIGHLOW2_GOODMOMENTS_KEY, "AAPL"))
-        assert type(amd) is at.HighLowGoodMomentsTrader and amd.levels_name == "HighLow"
-        assert type(aapl) is at.HighLow2GoodMomentsTrader and aapl.levels_name == "HighLow2"
+    def test_it_has_its_own_trader(self):
+        for ticker in (TICKER, "AAPL"):
+            trader = at.build_trader(hybrid_config(ticker=ticker))
+            assert type(trader) is at.HighLowGoodMomentsTrader and trader.levels_name == "HighLow"
         assert at.HighLowGoodMomentsTrader().config.model_key == KEY
+        assert at.HybridGoodMomentsTrader().config.model_key == KEY
+
+    def test_the_highlow2_hybrid_is_gone(self):
+        """Removed 2026-12-20: not offered, and a stored run on it is refused
+        rather than replayed on another model."""
+        removed = "highlow2_goodmoments"
+        assert removed not in apple_models.MODELS and removed not in at.HYBRID_TRADERS
+        assert not hasattr(apple_models, "HIGHLOW2_GOODMOMENTS_KEY")
+        assert not hasattr(at, "HighLow2GoodMomentsTrader")
+        assert removed not in apple_models.keys_for("AAPL")
+        assert not [p for p in orchestra.all_pairs() if p.endswith(f":{removed}")]
+        error = at.model_ticker_error(AppleTraderConfig(model_key=removed, ticker="AAPL"))
+        assert error and "has been removed" in error
 
     def test_its_bundle_is_goodmoments_with_highlows_beside_it(self, monkeypatch):
         monkeypatch.setattr(apple_models, "_load_goodmoments", lambda t: {"kind": "goodmoments"})
@@ -429,11 +438,12 @@ class TestWiring:
         assert goodmoments == ("Apple Trader — HighLow + GoodMoments (GoodMoments' rules, "
                                "HighLow voting on buys after 9:35)",)
         assert model_catalogue._hybrid_consumers(apple_models.HIGHLOW_KEY, "INTC") == ()
-        assert model_catalogue._hybrid_consumers(apple_models.HIGHLOW2_KEY, "GOOG") == ()
-        # AAPL has both hybrids, so its GoodMoments card names both.
+        # No hybrid votes with HighLow2 since 2026-12-20.
+        for ticker in ("AAPL", "GOOG"):
+            assert model_catalogue._hybrid_consumers(apple_models.HIGHLOW2_KEY, ticker) == ()
         assert [line.split(" (")[0] for line in
                 model_catalogue._hybrid_consumers(apple_models.GOODMOMENTS_KEY, "AAPL")] == [
-            "Apple Trader — HighLow2 + GoodMoments", "Apple Trader — HighLow + GoodMoments",
+            "Apple Trader — HighLow + GoodMoments",
         ]
 
     def test_both_apps_name_the_voting_model_in_the_section_help(self):
@@ -480,13 +490,12 @@ class TestForm:
         headings = [m.value for m in app.markdown]
         assert "**HighLow buy level**" in headings
 
-    def test_aapl_offers_both_hybrids_each_with_its_own_vote(self, app):
+    def test_aapl_offers_the_highlow_hybrid_only(self, app):
         app.selectbox(key="t_ticker").set_value("AAPL").run()
-        offered = set(app.selectbox(key="t_model_AAPL").options)
-        assert {"HighLow + GoodMoments", "HighLow2 + GoodMoments"} <= {o.split(" (")[0] for o in offered}
-        for key, heading in ((KEY, "**HighLow buy level**"),
-                             (apple_models.HIGHLOW2_GOODMOMENTS_KEY, "**HighLow2 buy level**")):
-            app.selectbox(key="t_model_AAPL").select(key).run()
-            assert not app.exception, app.exception
-            assert app.session_state["out"].model_key == key
-            assert heading in [m.value for m in app.markdown]
+        offered = {o.split(" (")[0] for o in app.selectbox(key="t_model_AAPL").options}
+        assert "HighLow + GoodMoments" in offered and "HighLow2 + GoodMoments" not in offered
+        app.selectbox(key="t_model_AAPL").select(KEY).run()
+        assert not app.exception, app.exception
+        assert app.session_state["out"].model_key == KEY
+        headings = [m.value for m in app.markdown]
+        assert "**HighLow buy level**" in headings and "**HighLow2 buy level**" not in headings

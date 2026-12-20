@@ -2204,10 +2204,10 @@ class TestARaceOfOneGoodMomentsPairIsASingleRun:
         (102.6, 102.6, 102.6, 0.0),
     ]
 
-    # The hybrid's HighLow2 buy level at 110 - 0.05 x 10 = 109.50, over every close.
+    # The hybrid's HighLow buy level at 110 - 0.05 x 10 = 109.50, over every close.
     @pytest.mark.parametrize("model_key, kwargs", [
         ("goodmoments", {}),
-        ("highlow2_goodmoments", {"buy_k": 0.05, "sell_k": 0.0}),
+        ("highlow_goodmoments", {"buy_k": 0.05, "sell_k": 0.0}),
     ])
     def test_same_decisions_and_log(self, market_open, monkeypatch, model_key, kwargs):
         def run(as_race: bool):
@@ -2217,8 +2217,8 @@ class TestARaceOfOneGoodMomentsPairIsASingleRun:
             edges = Edges(monkeypatch)
             state = make_state(["AAPL"])
             config = gm_racer("AAPL", model_key, **kwargs)
-            # The hybrid's bundle carries HighLow2's under its key.
-            bundle = {**BUNDLE, "highlow2": BUNDLE}
+            # The hybrid's bundle carries HighLow's under its key.
+            bundle = {**BUNDLE, "highlow": BUNDLE}
             if as_race:
                 race = ar.build_orchestra(ar.OrchestraConfig([config]), {ar.racer_key(config): bundle})
                 cycle = lambda: race.run_cycle(state, tracker)  # noqa: E731
@@ -2290,10 +2290,10 @@ class TestGoodMomentsPairsConfig:
         )))
         base = at.AppleTraderConfig(position_pct=60.0, skip_events=("cpi",))
         race = ar.build_orchestra_config(
-            ["AAPL:highlow", "AAPL:goodmoments", "AMD:goodmoments", "AAPL:highlow2_goodmoments"],
+            ["AAPL:highlow", "AAPL:goodmoments", "AMD:goodmoments", "AAPL:highlow_goodmoments"],
             base,
             {"AAPL:goodmoments": {"gm_take_k": 0.15},
-             "AAPL:highlow2_goodmoments": {"buy_k": 0.8, "gm_enter": 0.05, "sell_k": 0.4}},
+             "AAPL:highlow_goodmoments": {"buy_k": 0.8, "gm_enter": 0.05, "sell_k": 0.4}},
         )
         _, gm, amd, hybrid = race.racers
         # Its base, the number set here, and Orchestra's size and days off.
@@ -2302,14 +2302,14 @@ class TestGoodMomentsPairsConfig:
         assert (gm.position_pct, gm.skip_events) == (60.0, ("cpi",))
         # No base: the shipped defaults, AMD's own stop.
         assert (amd.gm_enter, amd.gm_take_k, amd.gm_stop_k) == (0.02, 0.2, 0.5)
-        # The hybrid: GoodMoments' base under HighLow2's level, with its buy set
+        # The hybrid: GoodMoments' base under HighLow's level, with its buy set
         # here -- and nothing it is not given (the sell stays 0).
         assert (hybrid.buy_k, hybrid.sell_k, hybrid.gm_enter) == (0.8, 0.0, 0.05)
         assert (hybrid.gm_take_k, hybrid.gm_take_min_k) == (0.5, 0.2)
         assert isinstance(
             ar.build_orchestra(race, {k: BUNDLE for k in race.keys}).by_key[
-                "AAPL:highlow2_goodmoments"].trader,
-            at.HighLow2GoodMomentsTrader,
+                "AAPL:highlow_goodmoments"].trader,
+            at.HighLowGoodMomentsTrader,
         )
         # A take of 0 is off, and its curve with it.
         off = ar.build_orchestra_config(["AAPL:goodmoments"], base, {"AAPL:goodmoments": {"gm_take_k": 0}})
@@ -2346,7 +2346,7 @@ class TestGoodMomentsPairsConfig:
 
         agent = rule_agent(ar.ORCHESTRA_KEY)
         race = ar.build_orchestra_config(
-            ["AAPL:highlow", "AMD:goodmoments", "AAPL:highlow2_goodmoments"], at.AppleTraderConfig(),
+            ["AAPL:highlow", "AMD:goodmoments", "AAPL:highlow_goodmoments"], at.AppleTraderConfig(),
         )
         assert agent.from_record(agent.to_record(race)) == race
         assert agent.signature(agent.from_record(agent.to_record(race))) == agent.signature(race)
@@ -2371,9 +2371,9 @@ class TestGoodMomentsPairsForm:
         return app
 
     def test_a_row_of_entry_take_and_stop_beside_the_levels(self):
-        pairs = ["AAPL:highlow", "AMD:goodmoments", "AAPL:highlow2_goodmoments"]
+        pairs = ["AAPL:highlow", "AMD:goodmoments", "AAPL:highlow_goodmoments"]
         app = self._run(pairs, o_gm_enter_goodmoments_AMD=0.04)
-        app.number_input(key="o_buy_k_highlow2_goodmoments_AAPL").set_value(0.9).run()
+        app.number_input(key="o_buy_k_highlow_goodmoments_AAPL").set_value(0.9).run()
         race = app.session_state["out"]
         assert race.keys == pairs
         _, amd, hybrid = race.racers

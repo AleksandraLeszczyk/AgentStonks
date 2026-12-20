@@ -1873,7 +1873,7 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
         "pairs": (
             "The (ticker, model) pairs Orchestra watches: day-range pairs (HighLow, "
             "HighLow2) rest levels under their 9:35 forecast, GoodMoments pairs "
-            "(GoodMoments and the two hybrids on it) buy on their edge. Every pair's symbol "
+            "(GoodMoments and the hybrid on it) buy on their edge. Every pair's symbol "
             "must be in the datasets. The order is the tie-break when two buys fill on one "
             "bar. Each Orchestra setup is one row in Results; compare it with Apple Trader "
             "setups on the same pairs."
@@ -1928,7 +1928,7 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
             "for 15 bars; it never stops the replay's other pairs."
         ),
         "pair_hybrid_buy_k": (
-            "The hybrids only (HighLow2 + GoodMoments, HighLow + GoodMoments): after the "
+            "The hybrid only (HighLow + GoodMoments): after the "
             "opening window a buy also needs the close at or under the voting model's buy "
             "level, this × its unit under the predicted high."
         ),

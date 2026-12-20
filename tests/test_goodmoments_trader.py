@@ -376,7 +376,7 @@ class TestKeptApart:
     @pytest.mark.parametrize("ticker", ["AMD", "NVDA", "MU"])
     def test_each_ticker_is_offered(self, ticker):
         assert apple_models.GOODMOMENTS_KEY in apple_models.keys_for(ticker)
-        assert apple_models.HIGHLOW2_GOODMOMENTS_KEY not in apple_models.keys_for(ticker)
+        assert "highlow2_goodmoments" not in apple_models.keys_for(ticker)
         assert f"{ticker}:goodmoments" in orchestra.all_pairs()
 
     def test_orchestra_offers_and_takes_it_but_not_fast_and_furious(self):
