@@ -312,7 +312,7 @@ def probability_params(
 def room_params(
     defaults: AppleTraderConfig, model_key: str, ticker: str, copy: FormCopy,
 ) -> AppleTraderConfig:
-    """GoodMoments3's rules: how much more room up than down a buy needs, the take
+    """Next2h's rules: how much more room up than down a buy needs, the take
     and the stop as multiples of the two forecasts, the clock -- notebook 5's pick
     by default -- and the circuit breakers every rule set shares (SPY's, the
     falling negative-gamma day, the days off).
@@ -325,9 +325,9 @@ def room_params(
     col_a, col_b = st.columns(2)
     rr = col_a.number_input(
         "Entry: room up at least (× the room down)",
-        min_value=0.5, max_value=3.0, value=float(defaults.gm3_rr), step=0.01, format="%.3f",
-        key=copy.key(f"gm3_rr_{model_key}_{ticker}"),
-        help=copy.help.get("gm3_rr"),
+        min_value=0.5, max_value=3.0, value=float(defaults.next2h_rr), step=0.01, format="%.3f",
+        key=copy.key(f"next2h_rr_{model_key}_{ticker}"),
+        help=copy.help.get("next2h_rr"),
     )
     position_pct = col_b.number_input(
         "Position size (% of cash)",
@@ -337,21 +337,21 @@ def room_params(
     )
     take_k = col_a.number_input(
         "Take-profit (× the room up, 0 = off)",
-        min_value=0.0, max_value=2.0, value=float(defaults.gm3_take_k), step=0.05, format="%.2f",
-        key=copy.key(f"gm3_take_k_{model_key}_{ticker}"),
-        help=copy.help.get("gm3_take_k"),
+        min_value=0.0, max_value=2.0, value=float(defaults.next2h_take_k), step=0.05, format="%.2f",
+        key=copy.key(f"next2h_take_k_{model_key}_{ticker}"),
+        help=copy.help.get("next2h_take_k"),
     )
     stop_k = col_b.number_input(
         "Stop (× the room down, 0 = off)",
-        min_value=0.0, max_value=6.0, value=float(defaults.gm3_stop_k), step=0.25, format="%.2f",
-        key=copy.key(f"gm3_stop_k_{model_key}_{ticker}"),
-        help=copy.help.get("gm3_stop_k"),
+        min_value=0.0, max_value=6.0, value=float(defaults.next2h_stop_k), step=0.25, format="%.2f",
+        key=copy.key(f"next2h_stop_k_{model_key}_{ticker}"),
+        help=copy.help.get("next2h_stop_k"),
     )
     hold = col_a.number_input(
         "Out after (min from the decision)",
-        min_value=1, max_value=390, value=int(defaults.gm3_hold_minutes), step=5,
-        key=copy.key(f"gm3_hold_minutes_{model_key}_{ticker}"),
-        help=copy.help.get("gm3_hold_minutes"),
+        min_value=1, max_value=390, value=int(defaults.next2h_hold_minutes), step=5,
+        key=copy.key(f"next2h_hold_minutes_{model_key}_{ticker}"),
+        help=copy.help.get("next2h_hold_minutes"),
     )
     spy_drop = spy_drop_param(defaults, copy)
     section("Circuit breaker", copy.sections.get("spy_breaker"))
@@ -363,10 +363,10 @@ def room_params(
         model_key=model_key,
         ticker=ticker,
         position_pct=float(position_pct),
-        gm3_rr=float(rr),
-        gm3_take_k=float(take_k),
-        gm3_stop_k=float(stop_k),
-        gm3_hold_minutes=int(hold),
+        next2h_rr=float(rr),
+        next2h_take_k=float(take_k),
+        next2h_stop_k=float(stop_k),
+        next2h_hold_minutes=int(hold),
         sell_on_spy_drop_k=spy_drop,
         skip_events=skip_events,
         no_buy_down_negative_gamma=down_gamma,
@@ -1517,7 +1517,7 @@ def orchestra_params(
 
     defaults = AppleTraderConfig()
     # The day-range pairs rest levels under a forecast; the GoodMoments pairs
-    # read an edge every bar, the GoodMoments3 pairs their room up and down --
+    # read an edge every bar, the Next2h pairs their room up and down --
     # each kind gets its own table, with its own columns.
     ranged = [key for key in pairs if not is_signal(key)]
     signals = [key for key in pairs if is_signal(key) and not is_room(key)]
@@ -1649,11 +1649,11 @@ def orchestra_params(
         until_revised = breaker_until_param(defaults, copy, rules, until_col)
         rules["no_buy_spy_fall_k"] = spy_fall_param(defaults, copy)
     else:
-        # GoodMoments and GoodMoments3 pairs alone: what every pair shares is
+        # GoodMoments and Next2h pairs alone: what every pair shares is
         # the size, the time limit, the rapid SPY drop exit, the days off, the
         # negative-gamma rule and the SPY circuit breaker
         # (`orchestra.SHARED_BY_ALL`); the rest is each pair's own. The time
-        # limit only while a GoodMoments pair is picked: GoodMoments3 has its
+        # limit only while a GoodMoments pair is picked: Next2h has its
         # own clock and reads none.
         sizing = {
             "position_pct": float(col_a.number_input(
@@ -1796,12 +1796,12 @@ def signal_pair_params(
 def room_pair_params(
     keys: "list[str]", copy: FormCopy, label, split: bool, even: float, budget_pct: dict,
 ) -> "dict[str, dict]":
-    """Orchestra's GoodMoments3 pairs, one row each: the numbers Orchestra sets
+    """Orchestra's Next2h pairs, one row each: the numbers Orchestra sets
     on them (`orchestra.ROOM_PAIR_FIELDS`) -- how much more room up than down a
     buy needs, the take and the stop as multiples of the two, and the clock --
     each opening on the pair's own configuration (`default_config`: its base,
     else the shipped rule for its stock), with the same limits as Apple
-    Trader's form (`room_params`). Everything else a GoodMoments3 pair trades
+    Trader's form (`room_params`). Everything else a Next2h pair trades
     on is that configuration's. Under a split, the pair's share of the budget,
     written into `budget_pct`. `label` names a pair's row.
 
@@ -1812,10 +1812,10 @@ def room_pair_params(
     widths = [1.9, 1, 1, 1, 1] + ([1] if split else [])
     head = st.columns(widths)
     head[0].caption("Pair")
-    head[1].caption("Entry", help=copy.help.get("pair_gm3_rr"))
-    head[2].caption("Take", help=copy.help.get("pair_gm3_take_k"))
-    head[3].caption("Stop", help=copy.help.get("pair_gm3_stop_k"))
-    head[4].caption("Out after", help=copy.help.get("pair_gm3_hold_minutes"))
+    head[1].caption("Entry", help=copy.help.get("pair_next2h_rr"))
+    head[2].caption("Take", help=copy.help.get("pair_next2h_take_k"))
+    head[3].caption("Stop", help=copy.help.get("pair_next2h_stop_k"))
+    head[4].caption("Out after", help=copy.help.get("pair_next2h_hold_minutes"))
     if split:
         head[-1].caption("Budget %", help=copy.help.get("pair_budget_pct"))
     numbers: "dict[str, dict]" = {}
@@ -1826,24 +1826,24 @@ def room_pair_params(
         row = st.columns(widths, vertical_alignment="center")
         row[0].markdown(label(key))
         given = {
-            "gm3_rr": row[1].number_input(
-                f"{key} entry", min_value=0.5, max_value=3.0, value=float(pair.gm3_rr),
-                step=0.01, format="%.3f", key=copy.key(f"gm3_rr_{model_key}_{ticker}{suffix}"),
+            "next2h_rr": row[1].number_input(
+                f"{key} entry", min_value=0.5, max_value=3.0, value=float(pair.next2h_rr),
+                step=0.01, format="%.3f", key=copy.key(f"next2h_rr_{model_key}_{ticker}{suffix}"),
                 label_visibility="collapsed",
             ),
-            "gm3_take_k": row[2].number_input(
-                f"{key} take", min_value=0.0, max_value=2.0, value=float(pair.gm3_take_k),
-                step=0.05, format="%.2f", key=copy.key(f"gm3_take_k_{model_key}_{ticker}{suffix}"),
+            "next2h_take_k": row[2].number_input(
+                f"{key} take", min_value=0.0, max_value=2.0, value=float(pair.next2h_take_k),
+                step=0.05, format="%.2f", key=copy.key(f"next2h_take_k_{model_key}_{ticker}{suffix}"),
                 label_visibility="collapsed",
             ),
-            "gm3_stop_k": row[3].number_input(
-                f"{key} stop", min_value=0.0, max_value=6.0, value=float(pair.gm3_stop_k),
-                step=0.25, format="%.2f", key=copy.key(f"gm3_stop_k_{model_key}_{ticker}{suffix}"),
+            "next2h_stop_k": row[3].number_input(
+                f"{key} stop", min_value=0.0, max_value=6.0, value=float(pair.next2h_stop_k),
+                step=0.25, format="%.2f", key=copy.key(f"next2h_stop_k_{model_key}_{ticker}{suffix}"),
                 label_visibility="collapsed",
             ),
-            "gm3_hold_minutes": row[4].number_input(
-                f"{key} out after", min_value=1, max_value=390, value=int(pair.gm3_hold_minutes),
-                step=5, key=copy.key(f"gm3_hold_minutes_{model_key}_{ticker}{suffix}"),
+            "next2h_hold_minutes": row[4].number_input(
+                f"{key} out after", min_value=1, max_value=390, value=int(pair.next2h_hold_minutes),
+                step=5, key=copy.key(f"next2h_hold_minutes_{model_key}_{ticker}{suffix}"),
                 label_visibility="collapsed",
             ),
         }
@@ -1854,7 +1854,7 @@ def room_pair_params(
                 label_visibility="collapsed",
             ))
         numbers[key] = {
-            name: int(value) if name == "gm3_hold_minutes" else float(value)
+            name: int(value) if name == "next2h_hold_minutes" else float(value)
             for name, value in given.items()
         }
     return numbers

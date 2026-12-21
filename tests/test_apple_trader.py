@@ -3792,17 +3792,17 @@ class TestInstrument:
         # HighLow Chain where HighLow2 and both window models are (AAPL);
         # MedianMove, which fits nothing, wherever a HighLow model trades;
         # HighLow + GoodMoments wherever HighLow and GoodMoments both are;
-        # GoodMoments3 on AAPL too (2026-12-20).
+        # Next2h on AAPL too (2026-12-20).
         assert apple_models.keys_for(TICKER) == [
             "highlow", "highlow2", "highlow_chain", "medianmove", "goodmoments",
-            "highlow_goodmoments", "goodmoments3",
+            "highlow_goodmoments", "next2h",
         ]
         assert apple_models.keys_for(NON_AAPL) == ["highlow", "medianmove"]
-        # GoodMoments3 on AMD and MU (2026-12-18).
+        # Next2h on AMD and MU (2026-12-18).
         assert apple_models.keys_for("AMD") == [
-            "highlow", "medianmove", "goodmoments", "highlow_goodmoments", "goodmoments3",
+            "highlow", "medianmove", "goodmoments", "highlow_goodmoments", "next2h",
         ]
-        assert apple_models.keys_for("MU")[-1] == "goodmoments3"
+        assert apple_models.keys_for("MU")[-1] == "next2h"
         assert apple_models.keys_for(UNMODELLED) == []
 
     def test_a_model_cannot_be_pointed_at_a_symbol_it_was_not_fitted_on(

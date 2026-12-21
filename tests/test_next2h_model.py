@@ -1,4 +1,4 @@
-"""The GoodMoments3 mirror, per stock (AMD, MU, GOOG, AAPL): the packs, the forecast
+"""The Next2h mirror, per stock (AMD, MU, GOOG, AAPL): the packs, the forecast
 arithmetic (LightGBM -- AAPL's on the whole pool, read through the features its trees
 split on -- the NumPy walk of XGBoost's trees), the live seams -- and,
 where the notebooks' data is on this machine, every mirrored feature and every
@@ -19,30 +19,30 @@ import numpy as np
 import pandas as pd
 import pytest
 
-M = pytest.importorskip("agent_stonks.goodmoments3_model")
+M = pytest.importorskip("agent_stonks.next2h_model")
 G = pytest.importorskip("agent_stonks.goodmoments_model")
 
 GM_ROOT = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/GoodMoments/data")
-GM3_ROOT = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/GoodMoments3/data")
+NEXT2H_ROOT = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/Next2h/data")
 TICKERS = ("AMD", "MU", "GOOG", "AAPL")
-# Where each stock's notebook reads its inputs (`goodmoments3.data._minutes_path`): its own
+# Where each stock's notebook reads its inputs (`next2h.data._minutes_path`): its own
 # GoodMoments folder (AAPL's the top level), the peer's minutes, and the market and sector ETFs'
 # (MU's context folder holds QQQ for AMD and MU, INTC's GOOG's and AAPL's; AMD's holds SMH for
 # AMD and GOOG, the top level's AAPL's).
 NOTEBOOKS = {
-    "AMD": {"gm": GM_ROOT / "AMD", "gm3": GM3_ROOT, "peer": "MU",
+    "AMD": {"gm": GM_ROOT / "AMD", "next2h": NEXT2H_ROOT, "peer": "MU",
             "peer_minutes": GM_ROOT / "MU" / "minutes.parquet",
             "context": {"QQQ": GM_ROOT / "MU" / "context" / "QQQ_minutes.parquet",
                         "SMH": GM_ROOT / "AMD" / "context" / "SMH_minutes.parquet"}},
-    "MU": {"gm": GM_ROOT / "MU", "gm3": GM3_ROOT / "MU", "peer": "LRCX",
+    "MU": {"gm": GM_ROOT / "MU", "next2h": NEXT2H_ROOT / "MU", "peer": "LRCX",
            "peer_minutes": GM_ROOT / "MU" / "context" / "LRCX_minutes.parquet",
            "context": {"QQQ": GM_ROOT / "MU" / "context" / "QQQ_minutes.parquet",
                        "SMH": GM_ROOT / "MU" / "context" / "SMH_minutes.parquet"}},
-    "GOOG": {"gm": GM_ROOT / "GOOG", "gm3": GM3_ROOT / "GOOG", "peer": "GOOGL",
+    "GOOG": {"gm": GM_ROOT / "GOOG", "next2h": NEXT2H_ROOT / "GOOG", "peer": "GOOGL",
              "peer_minutes": GM_ROOT / "GOOG" / "context" / "GOOGL_minutes.parquet",
              "context": {"QQQ": GM_ROOT / "INTC" / "context" / "QQQ_minutes.parquet",
                          "SMH": GM_ROOT / "AMD" / "context" / "SMH_minutes.parquet"}},
-    "AAPL": {"gm": GM_ROOT, "gm3": GM3_ROOT / "AAPL", "peer": "GOOG",
+    "AAPL": {"gm": GM_ROOT, "next2h": NEXT2H_ROOT / "AAPL", "peer": "GOOG",
              "peer_minutes": GM_ROOT / "GOOG" / "minutes.parquet",
              "context": {"QQQ": GM_ROOT / "INTC" / "context" / "QQQ_minutes.parquet",
                          "SMH": GM_ROOT / "context" / "SMH_minutes.parquet"}},
@@ -104,7 +104,7 @@ class TestPack:
         raw = json.loads(Path(bundle["path"]).read_text())
         side = "high" if raw["high"]["features"] else "low"
         raw[side]["features"] = raw[side]["features"] + ["mystery"]
-        bad = tmp_path / f"goodmoments3_{bundle['ticker']}.json"
+        bad = tmp_path / f"next2h_{bundle['ticker']}.json"
         bad.write_text(json.dumps(raw))
         assert M._build_bundle(bad) is None
 
@@ -112,14 +112,14 @@ class TestPack:
         raw = json.loads(Path(bundle["path"]).read_text())
         side = "high" if raw["high"]["features"] else "low"
         raw[side]["splits_on"] = raw[side]["features"][:1]
-        bad = tmp_path / f"goodmoments3_{bundle['ticker']}.json"
+        bad = tmp_path / f"next2h_{bundle['ticker']}.json"
         bad.write_text(json.dumps(raw))
         assert M._build_bundle(bad) is None
 
     def test_a_pack_of_another_horizon_is_refused(self, bundle, tmp_path):
         raw = json.loads(Path(bundle["path"]).read_text())
         raw["horizon"] = 60
-        bad = tmp_path / f"goodmoments3_{bundle['ticker']}.json"
+        bad = tmp_path / f"next2h_{bundle['ticker']}.json"
         bad.write_text(json.dumps(raw))
         assert M._build_bundle(bad) is None
 
@@ -187,7 +187,7 @@ class TestPack:
         raw["low"]["features"] = [("mystery" if f == "iv_adr" else f) for f in raw["low"]["features"]]
         raw["low"]["splits_on"] = [("mystery" if f == "iv_adr" else f) for f in raw["low"]["splits_on"]]
         raw["low"]["booster"] = raw["low"]["booster"].replace(" iv_adr ", " mystery ")
-        bad = tmp_path / "goodmoments3_AAPL.json"
+        bad = tmp_path / "next2h_AAPL.json"
         bad.write_text(json.dumps(raw))
         assert M._build_bundle(bad) is None
 
@@ -416,7 +416,7 @@ class TestPremarketSeam:
 
 def _have(ticker: str) -> bool:
     nb = NOTEBOOKS[ticker]
-    paths = [nb["gm"] / "minutes.parquet", nb["gm3"] / "panel.parquet", nb["peer_minutes"],
+    paths = [nb["gm"] / "minutes.parquet", nb["next2h"] / "panel.parquet", nb["peer_minutes"],
              *nb["context"].values()]
     return all(p.exists() for p in paths)
 
@@ -428,7 +428,7 @@ def notebooks():
 
 def _notebook(notebooks: dict, ticker: str) -> dict:
     if not _have(ticker):
-        pytest.skip(f"needs FinNotebooks/GoodMoments' {ticker} data and GoodMoments3's {ticker} panel")
+        pytest.skip(f"needs FinNotebooks/GoodMoments' {ticker} data and Next2h's {ticker} panel")
     if ticker in notebooks:
         return notebooks[ticker]
     nb = NOTEBOOKS[ticker]
@@ -448,9 +448,9 @@ def _notebook(notebooks: dict, ticker: str) -> dict:
         "peer_minutes": pd.read_parquet(nb["peer_minutes"]),
         "peer_daily": G.daily_candles(pd.read_parquet(nb["peer_minutes"])),
         "context": {sym: pd.read_parquet(p) for sym, p in nb["context"].items()},
-        "panel": pd.read_parquet(nb["gm3"] / "panel.parquet"),
-        "pred_high": pd.read_parquet(nb["gm3"] / "pred_high.parquet"),
-        "pred_low": pd.read_parquet(nb["gm3"] / "pred_low.parquet"),
+        "panel": pd.read_parquet(nb["next2h"] / "panel.parquet"),
+        "pred_high": pd.read_parquet(nb["next2h"] / "pred_high.parquet"),
+        "pred_low": pd.read_parquet(nb["next2h"] / "pred_low.parquet"),
         "daily": G.daily_candles(minutes),
     }
     return notebooks[ticker]

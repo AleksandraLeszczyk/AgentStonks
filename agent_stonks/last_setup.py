@@ -46,6 +46,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from . import renames
+
 logger = logging.getLogger(__name__)
 
 SETUP_PATH = Path(__file__).resolve().parent.parent / "data" / "last_setup.json"
@@ -117,7 +119,8 @@ def load(path: "Path | None" = None) -> dict:
     file cannot be read."""
     path = path or SETUP_PATH
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        # Through `renames`: an app started before a rename may have saved it.
+        record = json.loads(renames.current_names(path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:

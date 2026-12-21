@@ -337,7 +337,7 @@ APPLE_TRADER_COPY = dict(
             "199 test sessions at $10,000 a trade, inside the placebo spread."
         ),
         "room": (
-            "GoodMoments3's rules: at every bar from 09:34 to 13:59 a forecast of the next two "
+            "Next2h's rules: at every bar from 09:34 to 13:59 a forecast of the next two "
             "hours' high and low — the room up and the room down — bought when there is enough "
             "more room up.\n\n"
             "- **Entry** — the room up at least this × the room down; **take** — this share of "
@@ -404,7 +404,7 @@ APPLE_TRADER_COPY = dict(
             "on a yfinance dataset the take and the stop are checked on yfinance's bars.\n"
             "- A stop does not end the session: entries pause 15 minutes, as in the notebook."
         ),
-        "model_goodmoments3": (
+        "model_next2h": (
             "Its own rules, not the day-range levels: buy when the forecast room up over the "
             "next two hours is at least 1.1 × the room down, a take at 0.75 × the room up, a "
             "stop at 3 × the room down, otherwise out after the two hours (AMD's notebook 5 "
@@ -413,7 +413,7 @@ APPLE_TRADER_COPY = dict(
             "- Reads every input from Alpaca, whatever the dataset's tape: ~130 days of SIP and "
             "IEX minute bars before each replayed day and the day's own, cut at each minute to "
             "SIP 15 minutes back and IEX since, and the morning's pre-market the same way "
-            "(`data/minute_tapes/`, `data/goodmoments3/`); last night's option table from the "
+            "(`data/minute_tapes/`, `data/next2h/`); last night's option table from the "
             "shared option cache; for AMD Yahoo's analyst actions as stamped before each bar; "
             "for MU LRCX's history, SMH's tapes and the 20 pre-markets before the day; for "
             "GOOG GOOGL's, QQQ's and SMH's tapes and the 20 pre-markets; for AAPL nothing more.\n"

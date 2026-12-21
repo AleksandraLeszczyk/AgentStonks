@@ -1,7 +1,7 @@
 """A stock's highest and lowest price over the next two hours, at every minute 09:35-14:00
-(GoodMoments3: AMD, MU, GOOG and AAPL, each with its own models).
+(Next2h: AMD, MU, GOOG and AAPL, each with its own models).
 
-FinNotebooks' `GoodMoments3` project fits two independent models of one question, asked at the
+FinNotebooks' `Next2h` project fits two independent models of one question, asked at the
 close of every bar m from 09:34 (m = 4) to 13:59 (m = 269), so every window ends by 16:00:
 
     ADR = mean log(high / low) over the previous 14 sessions
@@ -22,17 +22,17 @@ forecast as it is -- the export checks that on every row of the notebook's panel
 
 Notebook 5's rule trades the two side by side: long when the forecast room up `U = up * ADR` is at
 least `rr` times the room down `D = dn * ADR`, a take at `close * exp(kappa * U)`, a stop at
-`close * exp(-lam * D)`, out after 120 minutes (`apple_trader.GoodMoments3Trader`).
+`close * exp(-lam * D)`, out after 120 minutes (`apple_trader.Next2hTrader`).
 
 The pack
 --------
 The notebooks pickle their own model class, which this app does not install, so
-`GoodMoments3/scripts/export_app_model.py` writes `Code/Models/goodmoments3_<TICKER>.json`: per
+`Next2h/scripts/export_app_model.py` writes `Code/Models/next2h_<TICKER>.json`: per
 side the features, `k`, the number of trees and the trees -- a LightGBM booster as its model
 string, an XGBoost one as its trees' arrays, walked here in NumPy (`walk_xgb`, so the app needs
 no XGBoost) -- the long-only rule the app runs and its test results; the clock's FOMC table
 (below); and a `check` block of test rows and the rule's test trades, which
-`tests/test_goodmoments3_model.py` and the trader's parity test reproduce. The export refuses to
+`tests/test_next2h_model.py` and the trader's parity test reproduce. The export refuses to
 write a pack whose trees do not reproduce the notebook's own forecasts.
 
 The panel stores every feature as float32 and the trees were fitted on those values, so the
@@ -60,11 +60,11 @@ feature is the notebook's own.
 
 The mirror contract
 -------------------
-The `--- features` block copies the parts of `goodmoments3/features.py` the shipped models read,
-per session rather than per panel: daily statistics and same-minute norms from the sessions
-before the day (norms over the 20 *rows* before it, a half day or a broken session counting as a
-row with no value, as the notebook's grid does), the session statistics from the day's tape. If
-`goodmoments3` changes, re-export the pack **and** update this module.
+The `--- features` block copies the parts of `next2h/features.py` the shipped models read, per
+session rather than per panel: daily statistics and same-minute norms from the sessions before the
+day (norms over the 20 *rows* before it, a half day or a broken session counting as a row with no
+value, as the notebook's grid does), the session statistics from the day's tape. If `next2h`
+changes, re-export the pack **and** update this module.
 
 What the live path has to supply
 --------------------------------
@@ -115,13 +115,13 @@ except ImportError:
 from . import market_hours  # noqa: E402
 from .model_store import ModelStore  # noqa: E402
 
-MODEL_PATH_ENV = "APPLE_GOODMOMENTS3_MODEL"
-# The first symbol the notebook fitted, and the default pack (`apple_models.GOODMOMENTS3_TICKERS`).
+MODEL_PATH_ENV = "APPLE_NEXT2H_MODEL"
+# The first symbol the notebook fitted, and the default pack (`apple_models.NEXT2H_TICKERS`).
 DEFAULT_TICKER = "AMD"
 TZ = "America/New_York"
 PACK_LAYOUT = 1
 
-# --- the question (goodmoments3.config) ---------------------------------------------
+# --- the question (next2h.config) ---------------------------------------------------
 
 SESSION_MINUTES = 390
 HORIZON = 120                       # bars m+1 .. m+120
@@ -151,7 +151,7 @@ HISTORY_CALENDAR_DAYS = 130
 # An FOMC session after the notebook's data is measured from this much history before it.
 FOMC_REACH_DAYS = 45
 
-CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "goodmoments3"
+CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "next2h"
 CACHE_LAYOUT = 2                    # 2: the pre-market bars carry their volume
 
 # --- what the shipped models read --------------------------------------------------------
@@ -199,7 +199,7 @@ def mirrored(peer: "str | None" = None) -> "list[str]":
 
 _STORE = ModelStore(
     env_key=MODEL_PATH_ENV,
-    filename="goodmoments3_{ticker}.json",
+    filename="next2h_{ticker}.json",
     build=lambda path: _build_bundle(path),
     default_ticker=DEFAULT_TICKER,
 )
@@ -316,7 +316,7 @@ def _build_bundle(path: Path) -> "dict | None":
         raw = json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return None
-    if raw.get("kind") != "goodmoments3" or raw.get("layout") != PACK_LAYOUT:
+    if raw.get("kind") != "next2h" or raw.get("layout") != PACK_LAYOUT:
         return None
     if (raw.get("horizon"), raw.get("first_decision"), raw.get("last_decision")) != (
         HORIZON, FIRST_DECISION, LAST_DECISION
@@ -332,7 +332,7 @@ def _build_bundle(path: Path) -> "dict | None":
     window = (high["meta"].get("trained_on") or [None, None])[-1]
     peer_read = [c for c in peer_cols(peer) if c in read]
     return {
-        "kind": "goodmoments3",
+        "kind": "next2h",
         "high": high,
         "low": low,
         "reads": [c for c in allowed if c in read],
@@ -371,11 +371,11 @@ def unavailable_reason(ticker: str = DEFAULT_TICKER) -> str:
     path = model_path(ticker)
     if not path.exists():
         return (
-            f"No GoodMoments3 pack at {path}. Write it with "
-            "FinNotebooks/GoodMoments3/scripts/export_app_model.py (GM3_TICKER for another stock)."
+            f"No Next2h pack at {path}. Write it with "
+            "FinNotebooks/Next2h/scripts/export_app_model.py (NEXT2H_TICKER for another stock)."
         )
     return (
-        f"The GoodMoments3 pack at {path} could not be read, is of another layout, or reads a "
+        f"The Next2h pack at {path} could not be read, is of another layout, or reads a "
         "feature this app does not compute (or its trees are LightGBM's and LightGBM is not "
         "installed)."
     )
@@ -393,7 +393,7 @@ def _tapes():
     return minute_tapes
 
 
-# --- features (mirrors goodmoments3.features) -----------------------------------------
+# --- features (mirrors next2h.features) -----------------------------------------------
 
 
 def _past_sum(cum: np.ndarray, k: int) -> np.ndarray:
@@ -955,7 +955,7 @@ def _session_day(bundle: dict, symbol: str, day: pd.Timestamp, key: "str | None"
     min_prior = int(bundle.get("min_prior") or MIN_PRIOR_SESSIONS)
     if len(daily) < min_prior:
         raise ValueError(
-            f"only {len(daily)} SIP sessions of history before {day.date()}; the GoodMoments3 "
+            f"only {len(daily)} SIP sessions of history before {day.date()}; the Next2h "
             f"forecast needs {min_prior}."
         )
     drow = daily_row(daily, day)
@@ -1064,7 +1064,7 @@ def session_forecasts(
     if is_half_day(day):
         raise ValueError(
             f"{day.date()} closes at 13:00, and the notebook models full sessions only: there is no "
-            "GoodMoments3 forecast for it."
+            "Next2h forecast for it."
         )
     last = LAST_DECISION if through is None else min(int(through), LAST_DECISION)
     if last < FIRST_DECISION:

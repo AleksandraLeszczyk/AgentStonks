@@ -120,3 +120,16 @@ def test_a_stored_value_a_widget_can_no_longer_take_falls_back_to_its_default():
     assert not app.exception
     assert app.selectbox(key="agent_llm_personality").value == "momentum"
     assert app.number_input(key="apple_trader_dayrange_size").value == 95.0
+
+
+def test_a_setup_saved_under_next2hs_old_names_reads_under_the_new():
+    """GoodMoments3 became Next2h on 2026-12-21; an app started before that
+    keeps saving its overlay and Orchestra pair under the old key."""
+    last_setup.SETUP_PATH.write_text(json.dumps({"version": 1, "values": {
+        "model_overlay_keys": ["highlow_range", "goodmoments3_range"],
+        "orchestra_pairs_x": ["AMD:goodmoments3", "MU:highlow"],
+    }}))
+    assert _stored() == {
+        "model_overlay_keys": ["highlow_range", "next2h_range"],
+        "orchestra_pairs_x": ["AMD:next2h", "MU:highlow"],
+    }

@@ -62,10 +62,10 @@ def minute_bars(n=180, seed=7, base=200.0):
 
 class TestCatalogue:
     def test_every_overlay_is_offered_for_the_symbol_all_models_cover(self):
-        # AAPL is covered by every model (GoodMoments3 since 2026-12-20).
+        # AAPL is covered by every model (Next2h since 2026-12-20).
         assert mo.keys_for("AAPL") == mo.keys()
-        assert mo.GOODMOMENTS3_RANGE_KEY in mo.keys_for("AMD")
-        assert mo.GOODMOMENTS3_RANGE_KEY in mo.keys_for("MU")
+        assert mo.NEXT2H_RANGE_KEY in mo.keys_for("AMD")
+        assert mo.NEXT2H_RANGE_KEY in mo.keys_for("MU")
 
     def test_a_symbol_only_the_profile_model_covers_gets_only_that(self):
         assert mo.keys_for("MSFT") == [mo.PROFILE_RANGE_KEY]

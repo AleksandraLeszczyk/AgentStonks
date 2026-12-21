@@ -36,18 +36,18 @@ them:
                      `kind="goodmoments"` and the forecasts come from
                      `goodmoments_model` (NVDA's and MU's own features from
                      `goodmoments_context`).
-`goodmoments3`       GoodMoments3 (2026-12-18, AMD and MU; GOOG, AAPL 2026-12-20): two forecasts at the
+`next2h`             Next2h (2026-12-18, AMD and MU; GOOG, AAPL 2026-12-20): two forecasts at the
                      close of every bar from 09:34 to 13:59 -- the highest high
                      and the lowest low of the next two hours -- each the
                      volatility clock (the variance usually still to come,
                      scaled by today's pace) times what a model adds. It drives
                      its own rule set (`STRATEGY_ROOM`): buy when the room up is
-                     at least `gm3_rr` times the room down (AMD 1.1, MU 0.933,
+                     at least `next2h_rr` times the room down (AMD 1.1, MU 0.933,
                      GOOG 1.037, AAPL 1.047), a take at 0.75 (MU, GOOG, AAPL 1) of the room up, a
                      stop at 3 times the room down, out after the two hours
                      (`apple_trader.gm_rules_for`).
-                     Its bundle carries `kind="goodmoments3"` and the forecasts
-                     come from `goodmoments3_model`.
+                     Its bundle carries `kind="next2h"` and the forecasts
+                     come from `next2h_model`.
 `highlow_chain`      HighLow Chain (2026-11-04): HighLow2's forecast at 9:35,
                      then re-made every five minutes by the model whose hour it
                      is -- HighLow_1h from 10:30 (the high and low from now to
@@ -99,7 +99,7 @@ in `Code/Models`) is the whole change needed to offer it.
 `apple_trader.build_trader` turns it into a state machine: the two range
 models drive the day-range rules (two resting levels), GoodMoments the
 probability rules (a
-per-minute edge, a take and a stop in ADRs) and GoodMoments3 the room rules (a
+per-minute edge, a take and a stop in ADRs) and Next2h the room rules (a
 per-minute forecast of the next two hours' high and low, bought when there is
 more room up than down). A caller written for one of them
 -- Orchestra, the day-range levels on the chart, a tuning axis -- asks
@@ -183,14 +183,14 @@ HIGHLOW2_TICKERS = (DEFAULT_TICKER, "GOOG")
 # one that is not).
 GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "AMD", "NVDA", "MU")
 
-# Which symbols GoodMoments3 has a pack for (`goodmoments3_<TICKER>.json`, written
-# by `GoodMoments3/scripts/export_app_model.py` from the notebooks' two saved
+# Which symbols Next2h has a pack for (`next2h_<TICKER>.json`, written
+# by `Next2h/scripts/export_app_model.py` from the notebooks' two saved
 # models): AMD and MU (each fitted through 2025-12-31, scored on 1 Jan - 16 Oct
 # 2026, saved 2026-12-18), GOOG and AAPL (fitted through 2025-12-31, scored on 2 Jan -
 # 25 Sep 2026, saved 2026-12-20). Adding one is this tuple plus its pack in
 # `Code/Models` -- and a check that both sides split only on
-# `goodmoments3_model.mirrored(peer)` (`_build_bundle` refuses one that does not).
-GOODMOMENTS3_TICKERS = ("AMD", "MU", "GOOG", "AAPL")
+# `next2h_model.mirrored(peer)` (`_build_bundle` refuses one that does not).
+NEXT2H_TICKERS = ("AMD", "MU", "GOOG", "AAPL")
 
 # HighLow + GoodMoments: wherever both are fitted -- AMD first (2026-11-05),
 # then AAPL, NVDA and MU the same day.
@@ -328,29 +328,29 @@ def _goodmoments_unavailable(ticker: str = DEFAULT_TICKER) -> str:
     return goodmoments_model.unavailable_reason(ticker)
 
 
-def _load_goodmoments3(ticker: str = DEFAULT_TICKER) -> "dict | None":
-    """The GoodMoments3 pack for one ticker, imported late (LightGBM)."""
+def _load_next2h(ticker: str = DEFAULT_TICKER) -> "dict | None":
+    """The Next2h pack for one ticker, imported late (LightGBM)."""
     try:
-        from . import goodmoments3_model
+        from . import next2h_model
     except ImportError:
         return None
-    return goodmoments3_model.load_bundle(ticker)
+    return next2h_model.load_bundle(ticker)
 
 
-def _goodmoments3_path(ticker: str = DEFAULT_TICKER) -> Path:
+def _next2h_path(ticker: str = DEFAULT_TICKER) -> Path:
     try:
-        from . import goodmoments3_model
+        from . import next2h_model
     except ImportError:
-        return Path(f"goodmoments3_{(ticker or DEFAULT_TICKER).upper()}.json")
-    return goodmoments3_model.model_path(ticker)
+        return Path(f"next2h_{(ticker or DEFAULT_TICKER).upper()}.json")
+    return next2h_model.model_path(ticker)
 
 
-def _goodmoments3_unavailable(ticker: str = DEFAULT_TICKER) -> str:
+def _next2h_unavailable(ticker: str = DEFAULT_TICKER) -> str:
     try:
-        from . import goodmoments3_model
+        from . import next2h_model
     except ImportError:
-        return "GoodMoments3 needs LightGBM and SciPy, which are not installed."
-    return goodmoments3_model.unavailable_reason(ticker)
+        return "Next2h needs LightGBM and SciPy, which are not installed."
+    return next2h_model.unavailable_reason(ticker)
 
 
 def _load_highlow_chain(ticker: str = DEFAULT_TICKER) -> "dict | None":
@@ -434,7 +434,7 @@ def _highlow_goodmoments_unavailable(ticker: str = DEFAULT_TICKER) -> str:
 HIGHLOW_KEY = "highlow"
 HIGHLOW2_KEY = "highlow2"
 GOODMOMENTS_KEY = "goodmoments"
-GOODMOMENTS3_KEY = "goodmoments3"
+NEXT2H_KEY = "next2h"
 HIGHLOW_CHAIN_KEY = "highlow_chain"
 MEDIANMOVE_KEY = "medianmove"
 HIGHLOW_GOODMOMENTS_KEY = "highlow_goodmoments"
@@ -644,11 +644,11 @@ MODELS: "dict[str, AppleModel]" = {
     ),
     # Last, so the models before it keep their places -- and ML Lab its
     # colours, which go by position (`ml_lab.app._ml_model_color`).
-    GOODMOMENTS3_KEY: AppleModel(
-        key=GOODMOMENTS3_KEY,
-        label="GoodMoments3 model",
+    NEXT2H_KEY: AppleModel(
+        key=NEXT2H_KEY,
+        label="Next2h model",
         summary=(
-            "FinNotebooks' GoodMoments3 forecasts, made at the close of every minute from 09:34 to "
+            "FinNotebooks' Next2h forecasts, made at the close of every minute from 09:34 to "
             "13:59 so each window ends by the close: how far the stock will reach up (the highest "
             "high) and down (the lowest low) over the next two hours, in units of the 14-session "
             "average range. Both start from the volatility clock -- the variance usually still to "
@@ -688,7 +688,7 @@ MODELS: "dict[str, AppleModel]" = {
             "money on validation; holding AAPL made +$2,256."
         ),
         requires=(
-            "The exported pack (goodmoments3_<TICKER>.json; LightGBM for AMD's, SciPy for all), "
+            "The exported pack (next2h_<TICKER>.json; LightGBM for AMD's, SciPy for all), "
             "Alpaca credentials for ~130 days of SIP and IEX minute bars (MU: LRCX's and SMH's "
             "too; GOOG: GOOGL's, QQQ's and SMH's), today's live ones and this morning's "
             "pre-market (MU, GOOG: the 20 sessions' before; AAPL none), "
@@ -696,10 +696,10 @@ MODELS: "dict[str, AppleModel]" = {
             "Yahoo's analyst actions"
         ),
         strategy=STRATEGY_ROOM,
-        tickers=GOODMOMENTS3_TICKERS,
-        load=_load_goodmoments3,
-        path=_goodmoments3_path,
-        unavailable=_goodmoments3_unavailable,
+        tickers=NEXT2H_TICKERS,
+        load=_load_next2h,
+        path=_next2h_path,
+        unavailable=_next2h_unavailable,
     ),
 }
 

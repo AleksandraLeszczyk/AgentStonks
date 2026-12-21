@@ -1034,7 +1034,7 @@ APPLE_TRADER_GM_COOLDOWN_BARS = 15
 # signals as marginal as the ones that stopped out. Not swept. 0 switches it off, which is what every
 # SimLab record made before it replays as (`simlab.rule_agents._APPLE_LEGACY`).
 APPLE_TRADER_GM_STOP_RAISE = 0.05
-# GoodMoments3 (`apple_models.GOODMOMENTS3_KEY`, `apple_trader.GoodMoments3Trader`,
+# Next2h (`apple_models.NEXT2H_KEY`, `apple_trader.Next2hTrader`,
 # 2026-12-18): at the close of every bar from 09:34 to 13:59, AMD's highest high
 # and lowest low over the next 120 minutes, two independent forecasts as room up
 # U and room down D in log price. Notebook 5's rule, chosen on July-December 2025
@@ -1058,12 +1058,12 @@ APPLE_TRADER_GM_STOP_RAISE = 0.05
 # Its verdict: the trades beat 90% of placebos that trade the same rules on
 # another session's forecasts (p ~0.10) -- suggestive, not conclusive. Stops at
 # 1.5-3x the forecast fall cost little against none; tight ones (<= 1x) cut it.
-APPLE_TRADER_GM3_RR = 1.1
-APPLE_TRADER_GM3_TAKE_K = 0.75
-APPLE_TRADER_GM3_STOP_K = 3.0
-APPLE_TRADER_GM3_HOLD_MINUTES = 120
+APPLE_TRADER_NEXT2H_RR = 1.1
+APPLE_TRADER_NEXT2H_TAKE_K = 0.75
+APPLE_TRADER_NEXT2H_STOP_K = 3.0
+APPLE_TRADER_NEXT2H_HOLD_MINUTES = 120
 # Where a stock's notebook gives other room rules than AMD's (`apple_trader.gm_rules_for`),
-# what a new GoodMoments3 run on it starts from. MU (2026-12-18): MU notebook 5 picked rr 1.15
+# what a new Next2h run on it starts from. MU (2026-12-18): MU notebook 5 picked rr 1.15
 # with kappa 1 and a 1.5 stop on both sides -- 415 of its 429 test trades short, -$5,009 --
 # which this long-only agent cannot run. Its long-only rule is the notebook's extra check, rr
 # on MU's own ratio (U/D sits at 0.86-0.98: the high is the clock alone), chosen on validation
@@ -1083,10 +1083,10 @@ APPLE_TRADER_GM3_HOLD_MINUTES = 120
 # 1.047 (the 75th percentile), kappa 1, lam 3 -- none of the family's 45 rule sets made money on
 # validation (the pick lost $6 on 179 trades), and on the test it made NO trade: the refitted
 # models' ratio never passes 1.015. Holding AAPL made +$2,256. Kept as declared; not an edge.
-APPLE_TRADER_GM3_RULES_BY_TICKER = {
-    "MU": {"gm3_rr": 0.933, "gm3_take_k": 1.0},
-    "GOOG": {"gm3_rr": 1.037, "gm3_take_k": 1.0},
-    "AAPL": {"gm3_rr": 1.047, "gm3_take_k": 1.0},
+APPLE_TRADER_NEXT2H_RULES_BY_TICKER = {
+    "MU": {"next2h_rr": 0.933, "next2h_take_k": 1.0},
+    "GOOG": {"next2h_rr": 1.037, "next2h_take_k": 1.0},
+    "AAPL": {"next2h_rr": 1.047, "next2h_take_k": 1.0},
 }
 # Flatten this many minutes before the close: the day-range forecast is a
 # statement about one session, and the momentum regime does not survive the
@@ -1174,9 +1174,9 @@ MODEL_OVERLAY_COLORS: dict[str, str] = {
     # away from the day-range blues and the fuchsia of yesterday's profile
     # lines.
     "goodmoments": "#bef264",
-    # GoodMoments3's 2-hour high/low band and its buy markers: amber, away from
+    # Next2h's 2-hour high/low band and its buy markers: amber, away from
     # the agent's orange orders.
-    "goodmoments3": "#fbbf24",
+    "next2h": "#fbbf24",
 }
 
 # Alpha for the semi-transparent backgrounds overlays paint behind the candles.

@@ -1851,7 +1851,7 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
         "pairs": (
             "The (ticker, model) pairs Orchestra watches: day-range pairs (HighLow, "
             "HighLow2) rest levels under their 9:35 forecast, GoodMoments pairs "
-            "(GoodMoments and the hybrid on it) buy on their edge, GoodMoments3 pairs on "
+            "(GoodMoments and the hybrid on it) buy on their edge, Next2h pairs on "
             "their two-hour room up against room down. Every pair's symbol "
             "must be in the datasets. The order is the tie-break when two buys fill on one "
             "bar. Each Orchestra setup is one row in Results; compare it with Apple Trader "
@@ -1911,20 +1911,20 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
             "opening window a buy also needs the close at or under the voting model's buy "
             "level, this × its unit under the predicted high."
         ),
-        "pair_gm3_rr": (
+        "pair_next2h_rr": (
             "Per pair: the room up a buy needs as a multiple of the room down. Starts from "
             "the pair's base, else its stock's shipped rule. The tuning axis worth sweeping "
             "first."
         ),
-        "pair_gm3_take_k": (
+        "pair_next2h_take_k": (
             "Per pair: the take as a share of the room up over the decision bar's close "
             "(0 = off)."
         ),
-        "pair_gm3_stop_k": (
+        "pair_next2h_stop_k": (
             "Per pair: the stop in rooms down under the decision bar's close (0 = off). It "
             "stands nothing down; the pair decides again on the same bar."
         ),
-        "pair_gm3_hold_minutes": (
+        "pair_next2h_hold_minutes": (
             "Per pair: sold this many minutes after the decision if neither the take nor the "
             "stop came."
         ),
@@ -1938,10 +1938,10 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
             "the days off and the negative-gamma rule are Orchestra's. A race of one GoodMoments pair replays exactly as Apple Trader on it."
         ),
         "room_pairs": (
-            "The GoodMoments3 pairs: each replays on its own configuration (its base, else "
+            "The Next2h pairs: each replays on its own configuration (its base, else "
             "its stock's shipped rule) with the entry ratio, take, stop and clock set here. "
             "The position size, the days off, the negative-gamma rule and the SPY breakers are "
-            "Orchestra's; the time limit is not read. A race of one GoodMoments3 pair replays "
+            "Orchestra's; the time limit is not read. A race of one Next2h pair replays "
             "exactly as Apple Trader on it."
         ),
         "selection": (

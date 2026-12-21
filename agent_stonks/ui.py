@@ -1238,7 +1238,7 @@ def _agent_momentum(state, sym_state) -> "tuple[int, str]":
             running = (getattr(state, "apple_trader_levels", None) or {}) if state.agent_running else {}
             config = running.get("config") or getattr(state, "apple_trader_config", None)
         name = _personality_label(personality).split(" (")[0]
-        # GoodMoments and GoodMoments3 read their own forecasts, not the tape's
+        # GoodMoments and Next2h read their own forecasts, not the tape's
         # N-bar momentum.
         day_range = getattr(config, "strategy", None) == apple_models.STRATEGY_DAYRANGE
         confirm = int(getattr(config, "momentum_confirmation_bars", 0) or 0) if day_range else 0
@@ -2851,7 +2851,7 @@ def _orchestra_board(state: AppState) -> None:
     """Where every pair of today's Orchestra stands (`AppState.orchestra`):
     its status and how far its last close is above its buy level, counted in
     its own level unit so pairs at different prices compare -- and for a
-    GoodMoments pair its edge against the entry it needs, for a GoodMoments3
+    GoodMoments pair its edge against the entry it needs, for a Next2h
     pair its room ratio against its entry."""
     race = getattr(state, "orchestra", None) or {}
     board = race.get("board") or []
@@ -2939,12 +2939,12 @@ def _orchestra_board(state: AppState) -> None:
             ),
             "Room ratio": st.column_config.NumberColumn(
                 format="%.3f",
-                help="A GoodMoments3 pair's last forecast: the room up over the next two hours "
+                help="A Next2h pair's last forecast: the room up over the next two hours "
                 "÷ the room down.",
             ),
             "Entry ratio": st.column_config.NumberColumn(
                 format="%.3f",
-                help="The room ratio a GoodMoments3 pair's buy needs — its entry.",
+                help="The room ratio a Next2h pair's buy needs — its entry.",
             ),
         },
     )
@@ -4189,7 +4189,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- After a stop no new entry for 15 minutes.\n"
             "- **0** switches it off."
         ),
-        "model_goodmoments3": (
+        "model_next2h": (
             "Its own rules, not the day-range levels: two forecasts of the next two hours — "
             "the highest high and the lowest low — at every bar from 09:34 to 13:59.\n\n"
             "- Both start from the **volatility clock**: the variance usually still to come over "
@@ -4215,10 +4215,10 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "tapes and the option table only. At ▶ Start it needs "
             "~130 days of SIP and IEX minute bars "
             "(the shared minute tapes under `data/minute_tapes/`), fetched in the background "
-            "when the agent is started before the open; its own cache is `data/goodmoments3/`.\n"
+            "when the agent is started before the open; its own cache is `data/next2h/`.\n"
             "- Not on half days: the model was fitted on full sessions."
         ),
-        "gm3_rr": (
+        "next2h_rr": (
             "Buy when the forecast room up is at least this many times the room down "
             "(both as log distances from the bar's close).\n\n"
             "- **1.1** is AMD's notebook 5 pick, among 1.0–1.25 on July–December 2025.\n"
@@ -4235,7 +4235,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "experiment.\n"
             "- Higher buys less often, on more lopsided forecasts."
         ),
-        "gm3_take_k": (
+        "next2h_take_k": (
             "Sell when a bar trades this share of the forecast room up over the decision bar's "
             "close — the take is fixed when the buy is decided.\n\n"
             "- **0.75** is AMD's notebook pick, among 0.5, 0.75 and 1; **1** MU's, GOOG's and "
@@ -4244,7 +4244,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "slightly worse fill than the notebook's resting order.\n"
             "- **0** switches it off."
         ),
-        "gm3_stop_k": (
+        "next2h_stop_k": (
             "Sell when a bar trades this many forecast rooms down under the decision bar's "
             "close.\n\n"
             "- **3** is every notebook's pick, the widest of 0.5–3: it caught 3% of AMD's test "
@@ -4252,7 +4252,7 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "(+$1,108).\n"
             "- **0** switches it off."
         ),
-        "gm3_hold_minutes": (
+        "next2h_hold_minutes": (
             "Sell this many minutes after the decision when neither the take nor the stop "
             "has: **120** is the window both forecasts are about. A position decided after "
             "about 13:55 meets the closing flatten first."
@@ -4691,7 +4691,7 @@ _ORCHESTRA_COPY = dc_replace(
             "for in the Pre-Market tab; without it no pair is left out as bearish — the "
             "earnings calendar, and the opening gap on the daily ADR.\n"
             "- Ranks what is left by what a target exit pays as a share of the price "
-            "(`buy − sell` ADRs over the price; a GoodMoments pair's take; a GoodMoments3 "
+            "(`buy − sell` ADRs over the price; a GoodMoments pair's take; a Next2h "
             "pair's take × the room up its first forecast typically gave on its notebook's "
             "test sessions, since its own comes a bar after the pick), best first.\n"
             "- Nothing is read before the pick, so a GoodMoments pair — which could buy "
@@ -4730,7 +4730,7 @@ _ORCHESTRA_COPY = dc_replace(
             "- Read once, at ▶ Start."
         ),
         "room_pairs": (
-            "The GoodMoments3 pairs forecast, at the close of every bar from **09:34 to "
+            "The Next2h pairs forecast, at the close of every bar from **09:34 to "
             "13:59**, how far the price reaches up and down over the next two hours — the "
             "room up and the room down — and buy at the market when there is enough more "
             "room up.\n\n"
@@ -4756,7 +4756,7 @@ _ORCHESTRA_COPY = dc_replace(
             "only one pair per symbol. When two buys fill on the same bar, the pair with the "
             "higher average profit a session in ML Lab's tuning goes first. A stop-out stands "
             "that pair down for the day and the others race on (a GoodMoments pair's stop "
-            "only pauses that pair, a GoodMoments3 pair's not even that).\n\n"
+            "only pauses that pair, a Next2h pair's not even that).\n\n"
             "**Split** — every pair trades at once, each on its own share of the budget "
             "(the Budget % column). A pair sizes every buy off the cash its share has "
             "left, and holds only the shares it bought itself. The budget is what the "
@@ -4772,7 +4772,7 @@ _ORCHESTRA_COPY = dc_replace(
             "The (ticker, model) pairs Orchestra watches — AAPL on HighLow and AAPL on "
             "HighLow2 are two pairs. Day-range pairs (HighLow, HighLow2) rest levels under "
             "their 9:35 forecast; GoodMoments pairs (GoodMoments and the hybrid on it) "
-            "buy on their edge; GoodMoments3 pairs on their two-hour room up against room "
+            "buy on their edge; Next2h pairs on their two-hour room up against room "
             "down. The defaults are the pairs ML Lab's "
             "tuning has picked levels for. In a race, buys that fill on the same bar go "
             "to the pair with the higher average profit a session in ML Lab's tuning "
@@ -4849,22 +4849,22 @@ _ORCHESTRA_COPY = dc_replace(
             "model's buy level — this × the pair's level unit under that model's predicted "
             "high, moved with the forecast through a breach."
         ),
-        "pair_gm3_rr": (
+        "pair_next2h_rr": (
             "Per pair: buy when the forecast room up is at least this many times the room "
             "down (both from the bar's close). Starts from the pair's base, else its stock's "
             "shipped rule — AMD 1.1, MU 0.933, GOOG 1.037, AAPL 1.047 (AAPL's made no test "
             "trade). Higher buys less often."
         ),
-        "pair_gm3_take_k": (
+        "pair_next2h_take_k": (
             "Per pair: sell when a bar trades this share of the forecast room up over the "
             "decision bar's close. 0 switches it off."
         ),
-        "pair_gm3_stop_k": (
+        "pair_next2h_stop_k": (
             "Per pair: sell when a bar trades this many forecast rooms down under the "
             "decision bar's close. 0 switches it off. A stop stands nothing down: the pair "
             "decides again on the same bar."
         ),
-        "pair_gm3_hold_minutes": (
+        "pair_next2h_hold_minutes": (
             "Per pair: sold at the close of the bar this many minutes after the decision, "
             "if neither the take nor the stop came — 120 is the forecasts' own two hours."
         ),

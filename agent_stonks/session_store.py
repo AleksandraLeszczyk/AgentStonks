@@ -49,7 +49,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import clock
+from . import clock, renames
 from .broker import PaperBroker
 from .decisions import Decision, DecisionTracker
 from .market_hours import MARKET_TZ
@@ -356,7 +356,8 @@ def load(day: "str | None" = None) -> "dict | None":
     if not path.exists():
         return None
     try:
-        record = loads(path.read_text(encoding="utf-8"))
+        # Through `renames`: an app started before a rename may have saved it.
+        record = loads(renames.current_names(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as exc:
         logger.warning("Could not read the saved session %s: %s", path, exc)
         return None

@@ -1804,10 +1804,10 @@ class TestDefaultPairsSet:
         ]
 
     def test_a_pair_orchestra_does_not_offer_is_dropped(self):
-        """A removed model (HighLow's BE bundle, Fast&Furious). GoodMoments3 is
+        """A removed model (HighLow's BE bundle, Fast&Furious). Next2h is
         offered since 2026-12-20, so it stays."""
-        orchestra_defaults.set_pairs(["MU:highlow", "BE:highlow", "AAPL:fastfurious", "MU:goodmoments3"])
-        assert ar.default_pairs() == ["MU:highlow", "MU:goodmoments3"]
+        orchestra_defaults.set_pairs(["MU:highlow", "BE:highlow", "AAPL:fastfurious", "MU:next2h"])
+        assert ar.default_pairs() == ["MU:highlow", "MU:next2h"]
 
     def test_with_none_left_the_tuned_pairs_are_back(self):
         orchestra_defaults.set_pairs(["BE:highlow"])
@@ -2530,9 +2530,9 @@ class TestDownGammaRuleIsShared:
             assert {r.no_buy_down_negative_gamma for r in app.session_state["out"].racers} == {False}
 
 
-# --- GoodMoments3 pairs (2026-12-20) -------------------------------------------
+# --- Next2h pairs (2026-12-20) -------------------------------------------
 
-GM3_ADR = 0.03
+NEXT2H_ADR = 0.03
 # A buy at notebook 5's AMD rule (rr 1.1): 1.2 × as much room up as down. At a
 # 104 close its take is 104 × e^(0.75 × 0.012) = 104.94, its stop
 # 104 × e^(-3 × 0.01) = 100.93.
@@ -2541,7 +2541,7 @@ NO_ROOMS = (0.001, 0.01)
 
 
 class Rooms:
-    """GoodMoments3's forecasts, scripted per symbol and bar: `rooms[(ticker,
+    """Next2h's forecasts, scripted per symbol and bar: `rooms[(ticker,
     minute)] = (up, down)`, log distances from the bar's close. A bar not
     scripted reads 0.1 × as much room up as down -- no buy."""
 
@@ -2554,35 +2554,35 @@ class Rooms:
             up, down = self.rooms.get((ticker, minute), NO_ROOMS)
             price = tapes.rows[ticker][-1]["close"]
             return {
-                "minute": minute, "price": price, "adr": GM3_ADR, "vol_clock": 1.0,
-                "up": up / GM3_ADR, "dn": down / GM3_ADR, "U": up, "D": down,
+                "minute": minute, "price": price, "adr": NEXT2H_ADR, "vol_clock": 1.0,
+                "up": up / NEXT2H_ADR, "dn": down / NEXT2H_ADR, "U": up, "D": down,
                 "pred_high": price * math.exp(up), "pred_low": price * math.exp(-down),
                 "ratio": up / down,
             }
 
         fake = SimpleNamespace(
-            forecast_at=forecast_at, session_adr=lambda *a, **k: GM3_ADR,
+            forecast_at=forecast_at, session_adr=lambda *a, **k: NEXT2H_ADR,
             FIRST_DECISION=4, LAST_DECISION=269, is_fomc_scaled=lambda *a, **k: False,
             is_half_day=lambda day: False, is_session=lambda day: True,
             warm=lambda *a, **k: None,
         )
-        monkeypatch.setattr(at, "_goodmoments3", lambda: fake)
+        monkeypatch.setattr(at, "_next2h", lambda: fake)
 
     def next(self, tapes: Tapes, ticker: str, rooms: "tuple[float, float]") -> None:
         """The rooms `ticker` reads on the bar `tapes.bar` appends next."""
         self.rooms[(ticker, 60 + len(tapes.index))] = rooms
 
 
-def gm3_racer(ticker="AMD", **kwargs):
-    """A GoodMoments3 racer on AMD's notebook rule, sharing `racer`'s size,
+def next2h_racer(ticker="AMD", **kwargs):
+    """A Next2h racer on AMD's notebook rule, sharing `racer`'s size,
     flatten and days off."""
-    for name, value in (("gm3_rr", 1.1), ("gm3_take_k", 0.75), ("gm3_stop_k", 3.0),
-                        ("gm3_hold_minutes", 120)):
+    for name, value in (("next2h_rr", 1.1), ("next2h_take_k", 0.75), ("next2h_stop_k", 3.0),
+                        ("next2h_hold_minutes", 120)):
         kwargs.setdefault(name, value)
-    return replace(dayrange_config(), ticker=ticker, model_key="goodmoments3", **kwargs)
+    return replace(dayrange_config(), ticker=ticker, model_key="next2h", **kwargs)
 
 
-class TestGoodMoments3PairsRace:
+class TestNext2hPairsRace:
     def _setup(self, monkeypatch, *configs, one_holder=False):
         broker = Broker2()
         tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
@@ -2590,25 +2590,25 @@ class TestGoodMoments3PairsRace:
         rooms = Rooms(monkeypatch, tapes)
         state = make_state(["AAPL", "AMD"])
         race = make_race(*configs, one_holder=one_holder)
-        race.run_cycle(state, tracker)  # the forecasts, and GoodMoments3's 09:34 read
+        race.run_cycle(state, tracker)  # the forecasts, and Next2h's 09:34 read
         return tracker, tapes, rooms, state, race
 
     def test_its_rooms_take_the_race_and_its_take_reopens_it(self, market_open, monkeypatch):
-        # At 100% GoodMoments3's buy leaves HighLow less than a share.
+        # At 100% Next2h's buy leaves HighLow less than a share.
         tracker, tapes, rooms, state, race = self._setup(
-            monkeypatch, racer("AAPL", position_pct=100.0), gm3_racer("AMD", position_pct=100.0),
+            monkeypatch, racer("AAPL", position_pct=100.0), next2h_racer("AMD", position_pct=100.0),
         )
         rooms.next(tapes, "AMD", BUY_ROOMS)
         tapes.bar(AMD=104.0)
         assert race.run_cycle(state, tracker) == "bought"
-        assert race.holder == "AMD:goodmoments3"
+        assert race.holder == "AMD:next2h"
 
-        # HighLow's buy level is reached while GoodMoments3 holds: refused.
+        # HighLow's buy level is reached while Next2h holds: refused.
         tapes.bar(AAPL=(103.0, BUY_LEVEL - 0.01), AMD=104.1)
         race.run_cycle(state, tracker)
         assert tracker.position_for("AAPL") == 0
         assert any(
-            "cash left while Orchestra holds AMD · GoodMoments3" in e.get("text", "")
+            "cash left while Orchestra holds AMD · Next2h" in e.get("text", "")
             for e in state.agent_log
         )
 
@@ -2625,7 +2625,7 @@ class TestGoodMoments3PairsRace:
 
     def test_its_buy_is_refused_while_another_pair_holds(self, market_open, monkeypatch):
         tracker, tapes, rooms, state, race = self._setup(
-            monkeypatch, racer("AAPL", position_pct=100.0), gm3_racer("AMD", position_pct=100.0),
+            monkeypatch, racer("AAPL", position_pct=100.0), next2h_racer("AMD", position_pct=100.0),
         )
         tapes.bar(AAPL=(103.0, BUY_LEVEL - 0.01))
         race.run_cycle(state, tracker)
@@ -2637,16 +2637,16 @@ class TestGoodMoments3PairsRace:
         refused = [e for e in state.agent_log if "cash left while Orchestra holds AAPL · HighLow" in e.get("text", "")]
         assert len(refused) == 1
         assert refused[0]["text"].startswith("AMD had more room up than down at ")
-        assert refused[0]["racer"] == "AMD · GoodMoments3"
-        row = {row["key"]: row for row in state.orchestra["board"]}["AMD:goodmoments3"]
+        assert refused[0]["racer"] == "AMD · Next2h"
+        row = {row["key"]: row for row in state.orchestra["board"]}["AMD:next2h"]
         assert (row["kind"], row["status"]) == ("room", "waiting for cash")
         assert row["ratio"] == pytest.approx(1.2) and row["rr"] == 1.1
 
     def test_its_stop_stands_nothing_down(self, market_open, monkeypatch):
-        """A GoodMoments3 stop is a sale like any other: the pair decides again on
+        """A Next2h stop is a sale like any other: the pair decides again on
         the same bar -- here it buys again -- and nothing is stood down."""
         tracker, tapes, rooms, state, race = self._setup(
-            monkeypatch, racer("AAPL"), gm3_racer("AMD"),
+            monkeypatch, racer("AAPL"), next2h_racer("AMD"),
         )
         rooms.next(tapes, "AMD", BUY_ROOMS)
         tapes.bar(AMD=104.0)
@@ -2655,13 +2655,13 @@ class TestGoodMoments3PairsRace:
         rooms.next(tapes, "AMD", BUY_ROOMS)
         tapes.bar(AMD=(101.0, 100.5, 104.0))
         assert race.run_cycle(state, tracker) == "bought"
-        assert race.halt is None and race.holder == "AMD:goodmoments3"
+        assert race.halt is None and race.holder == "AMD:next2h"
         assert [f[:2] for f in fills(tracker)] == [("AMD", "buy"), ("AMD", "sell"), ("AMD", "buy")]
         assert not [e for e in state.agent_log if "sits out the rest of today" in e.get("text", "")]
 
     def test_the_race_line_and_the_board_show_its_room_ratio(self, market_open, monkeypatch):
         tracker, tapes, rooms, state, race = self._setup(
-            monkeypatch, racer("AAPL"), gm3_racer("AMD"),
+            monkeypatch, racer("AAPL"), next2h_racer("AMD"),
         )
         rooms.next(tapes, "AMD", (0.0105, 0.01))
         tapes.bar(AMD=104.0)
@@ -2669,31 +2669,31 @@ class TestGoodMoments3PairsRace:
         line = [e["text"] for e in state.agent_log if e.get("text", "").startswith("Orchestra at ")][-1]
         assert "nearest to a buy first, in each pair's level unit: AAPL · HighLow $104.00" in line
         assert (
-            "; GoodMoments3's room up over room down, nearest to its entry first: "
-            "AMD · GoodMoments3 ratio 1.050 vs entry 1.1"
+            "; Next2h's room up over room down, nearest to its entry first: "
+            "AMD · Next2h ratio 1.050 vs entry 1.1"
         ) in line
-        row = {row["key"]: row for row in state.orchestra["board"]}["AMD:goodmoments3"]
+        row = {row["key"]: row for row in state.orchestra["board"]}["AMD:next2h"]
         assert (row["kind"], row["status"]) == ("room", "racing")
         assert race.activity("hold", tracker)[1].startswith("Agent watching 2 pairs — nearest: AAPL · HighLow")
 
-    def test_gm3_pairs_alone_say_the_nearest_ratio(self, market_open, monkeypatch):
+    def test_next2h_pairs_alone_say_the_nearest_ratio(self, market_open, monkeypatch):
         tracker, tapes, rooms, state, race = self._setup(
-            monkeypatch, gm3_racer("AAPL"), gm3_racer("AMD"),
+            monkeypatch, next2h_racer("AAPL"), next2h_racer("AMD"),
         )
         rooms.next(tapes, "AMD", (0.0105, 0.01))
         rooms.next(tapes, "AAPL", (0.009, 0.01))
         tapes.bar(AMD=104.0, AAPL=104.0)
         race.run_cycle(state, tracker)
         assert race.activity("hold", tracker)[1] == (
-            "Agent watching 2 pairs — nearest: AMD · GoodMoments3, room ratio 1.050 against "
+            "Agent watching 2 pairs — nearest: AMD · Next2h, room ratio 1.050 against "
             "its 1.1 entry"
         )
 
     def test_it_buys_only_between_its_first_and_last_forecast(self, market_open, monkeypatch):
         tracker, tapes, rooms, state, race = self._setup(
-            monkeypatch, racer("AAPL"), gm3_racer("AMD"),
+            monkeypatch, racer("AAPL"), next2h_racer("AMD"),
         )
-        amd = race.by_key["AMD:goodmoments3"]
+        amd = race.by_key["AMD:next2h"]
         assert race._status(amd) == "racing" and race._armed(amd)
         amd.trader.last_minute = 3
         assert race._status(amd) == "waiting for the forecast" and not race._armed(amd)
@@ -2701,8 +2701,8 @@ class TestGoodMoments3PairsRace:
         assert race._status(amd) == "no new entries after 13:59" and not race._armed(amd)
 
 
-class TestARaceOfOneGoodMoments3PairIsASingleRun:
-    """A GoodMoments3 pair races exactly as Apple Trader runs it alone."""
+class TestARaceOfOneNext2hPairIsASingleRun:
+    """A Next2h pair races exactly as Apple Trader runs it alone."""
 
     # (close, low, high, rooms) per bar after the opening window.
     PATH = [
@@ -2722,8 +2722,8 @@ class TestARaceOfOneGoodMoments3PairIsASingleRun:
             tapes = Tapes(monkeypatch, ["AMD"], broker)
             rooms = Rooms(monkeypatch, tapes)
             state = make_state(["AMD"])
-            config = gm3_racer("AMD")
-            bundle = {"kind": "goodmoments3"}
+            config = next2h_racer("AMD")
+            bundle = {"kind": "next2h"}
             if as_race:
                 race = ar.build_orchestra(ar.OrchestraConfig([config]), {ar.racer_key(config): bundle})
                 cycle = lambda: race.run_cycle(state, tracker)  # noqa: E731
@@ -2747,7 +2747,7 @@ class TestARaceOfOneGoodMoments3PairIsASingleRun:
         assert [d[1] for d in raced[1]] == ["buy", "sell", "buy", "sell", "buy"]
 
 
-class TestGoodMoments3PairsSplit:
+class TestNext2hPairsSplit:
     def test_it_trades_its_own_share_beside_a_day_range_pair(self, market_open, monkeypatch):
         broker = Broker2()
         tracker = DecisionTracker(starting_cash=10_000.0, broker=broker)
@@ -2755,8 +2755,8 @@ class TestGoodMoments3PairsSplit:
         rooms = Rooms(monkeypatch, tapes)
         state = make_state(["AAPL", "AMD"])
         race = make_split(
-            {"AAPL:highlow": 60.0, "AMD:goodmoments3": 40.0},
-            flat_racer("AAPL"), gm3_racer("AMD"),
+            {"AAPL:highlow": 60.0, "AMD:next2h": 40.0},
+            flat_racer("AAPL"), next2h_racer("AMD"),
         )
         race.run_cycle(state, tracker)
         rooms.next(tapes, "AMD", BUY_ROOMS)
@@ -2764,18 +2764,18 @@ class TestGoodMoments3PairsSplit:
         race.run_cycle(state, tracker)
         # 95% of each pair's own share: 5,700 / 103 and 3,800 / 104.
         assert fills(tracker) == [("AAPL", "buy", 55.0), ("AMD", "buy", 36.0)]
-        assert state.orchestra["holders"] == ["AAPL:highlow", "AMD:goodmoments3"]
+        assert state.orchestra["holders"] == ["AAPL:highlow", "AMD:next2h"]
 
 
-class TestGoodMoments3PairsConfig:
+class TestNext2hPairsConfig:
     def test_it_shares_only_what_every_pair_shares(self):
         # Its own rules, unlike a day-range pair's...
-        ar.OrchestraConfig([racer("AAPL"), gm3_racer("AMD", stop_gain_fraction=0.9, gm3_rr=0.9)])
+        ar.OrchestraConfig([racer("AAPL"), next2h_racer("AMD", stop_gain_fraction=0.9, next2h_rr=0.9)])
         for shared in (dict(position_pct=50.0), dict(skip_events=("cpi",))):
             with pytest.raises(ValueError, match=next(iter(shared))):
-                ar.OrchestraConfig([racer("AAPL"), gm3_racer("AMD", **shared)])
-        # ...and two GoodMoments3 pairs, or one beside a GoodMoments one, need not agree on theirs.
-        ar.OrchestraConfig([gm3_racer("AAPL", gm3_rr=1.047), gm3_racer("AMD"), gm_racer("MU")])
+                ar.OrchestraConfig([racer("AAPL"), next2h_racer("AMD", **shared)])
+        # ...and two Next2h pairs, or one beside a GoodMoments one, need not agree on theirs.
+        ar.OrchestraConfig([next2h_racer("AAPL", next2h_rr=1.047), next2h_racer("AMD"), gm_racer("MU")])
 
     def test_build_opens_each_on_its_own_configuration(self):
         from dataclasses import asdict
@@ -2783,51 +2783,51 @@ class TestGoodMoments3PairsConfig:
         from agent_stonks import base_configs
 
         base_configs.set_base(asdict(at.AppleTraderConfig(
-            model_key="goodmoments3", ticker="MU", gm3_rr=0.95, gm3_take_k=0.8, gm3_stop_k=2.5,
-            gm3_hold_minutes=90, position_pct=80.0, skip_events=(),
+            model_key="next2h", ticker="MU", next2h_rr=0.95, next2h_take_k=0.8, next2h_stop_k=2.5,
+            next2h_hold_minutes=90, position_pct=80.0, skip_events=(),
         )))
         base = at.AppleTraderConfig(position_pct=60.0, skip_events=("cpi",))
         race = ar.build_orchestra_config(
-            ["AAPL:highlow", "MU:goodmoments3", "AMD:goodmoments3", "GOOG:goodmoments3"],
+            ["AAPL:highlow", "MU:next2h", "AMD:next2h", "GOOG:next2h"],
             base,
-            {"MU:goodmoments3": {"gm3_take_k": 0.5, "gm_enter": 0.3},
-             "GOOG:goodmoments3": {"gm3_hold_minutes": 60.0}},
+            {"MU:next2h": {"next2h_take_k": 0.5, "gm_enter": 0.3},
+             "GOOG:next2h": {"next2h_hold_minutes": 60.0}},
         )
         _, mu, amd, goog = race.racers
         # Its base, the number set here (and nothing it is not given), and
         # Orchestra's size and days off.
-        assert (mu.gm3_rr, mu.gm3_take_k, mu.gm3_stop_k, mu.gm3_hold_minutes) == (0.95, 0.5, 2.5, 90)
+        assert (mu.next2h_rr, mu.next2h_take_k, mu.next2h_stop_k, mu.next2h_hold_minutes) == (0.95, 0.5, 2.5, 90)
         assert mu.gm_enter == at.AppleTraderConfig().gm_enter
         assert (mu.position_pct, mu.skip_events) == (60.0, ("cpi",))
         # No base: each stock's shipped rule.
-        assert (amd.gm3_rr, amd.gm3_take_k, amd.gm3_stop_k, amd.gm3_hold_minutes) == (1.1, 0.75, 3.0, 120)
-        assert (goog.gm3_rr, goog.gm3_take_k, goog.gm3_hold_minutes) == (1.037, 1.0, 60)
-        assert isinstance(goog.gm3_hold_minutes, int)
+        assert (amd.next2h_rr, amd.next2h_take_k, amd.next2h_stop_k, amd.next2h_hold_minutes) == (1.1, 0.75, 3.0, 120)
+        assert (goog.next2h_rr, goog.next2h_take_k, goog.next2h_hold_minutes) == (1.037, 1.0, 60)
+        assert isinstance(goog.next2h_hold_minutes, int)
         assert isinstance(
-            ar.build_orchestra(race, {k: BUNDLE for k in race.keys}).by_key["MU:goodmoments3"].trader,
-            at.GoodMoments3Trader,
+            ar.build_orchestra(race, {k: BUNDLE for k in race.keys}).by_key["MU:next2h"].trader,
+            at.Next2hTrader,
         )
 
     def test_signature_signs_its_rule_and_the_shared_rules_once(self):
         base = at.AppleTraderConfig()
         ranged = ar.build_orchestra_config(["AAPL:highlow"], base)
-        mixed = ar.build_orchestra_config(["AAPL:highlow", "AMD:goodmoments3"], base)
+        mixed = ar.build_orchestra_config(["AAPL:highlow", "AMD:next2h"], base)
         sig = ar.orchestra_signature(mixed)
         assert sig.startswith("orchestra[highlow_AAPL@")
-        assert ",goodmoments3_AMD(rr=1.1,take=0.75U,stop=3D,hold=120m)](" in sig
+        assert ",next2h_AMD(rr=1.1,take=0.75U,stop=3D,hold=120m)](" in sig
         assert sig.count("size=") == 1
         assert sig.split("](")[1] == (
             ar.orchestra_signature(ranged).split("](")[1][:-1] + ",stop_out=pair,hold=several)"
         )
-        alone = ar.orchestra_signature(ar.build_orchestra_config(["AMD:goodmoments3"], base))
+        alone = ar.orchestra_signature(ar.build_orchestra_config(["AMD:next2h"], base))
         assert alone == (
-            "orchestra[goodmoments3_AMD(rr=1.1,take=0.75U,stop=3D,hold=120m)](size=95%,"
+            "orchestra[next2h_AMD(rr=1.1,take=0.75U,stop=3D,hold=120m)](size=95%,"
             "nobuy=day<0&gamma<0,breaker=spy<-3xusual,spydrop=10x/10m,skip=earn+cpi+nfp+mkt+geo)"
         )
         # Beside a GoodMoments pair the shared rules are read off it, whichever
-        # comes first: GoodMoments3's own sign no time limit.
+        # comes first: Next2h's own sign no time limit.
         timed = replace(base, time_limit_minutes=30)
-        for pairs in (["AMD:goodmoments3", "AAPL:goodmoments"], ["AAPL:goodmoments", "AMD:goodmoments3"]):
+        for pairs in (["AMD:next2h", "AAPL:goodmoments"], ["AAPL:goodmoments", "AMD:next2h"]):
             sig = ar.orchestra_signature(ar.build_orchestra_config(
                 pairs, timed, mode=ar.MODE_SPLIT, budget_pct={k: 50 for k in pairs},
             ))
@@ -2838,30 +2838,30 @@ class TestGoodMoments3PairsConfig:
 
         agent = rule_agent(ar.ORCHESTRA_KEY)
         race = ar.build_orchestra_config(
-            ["AAPL:highlow", "AMD:goodmoments3", "AAPL:goodmoments"], at.AppleTraderConfig(),
-            {"AMD:goodmoments3": {"gm3_rr": 1.2, "gm3_hold_minutes": 60}},
+            ["AAPL:highlow", "AMD:next2h", "AAPL:goodmoments"], at.AppleTraderConfig(),
+            {"AMD:next2h": {"next2h_rr": 1.2, "next2h_hold_minutes": 60}},
         )
         assert agent.from_record(agent.to_record(race)) == race
         assert agent.signature(agent.from_record(agent.to_record(race))) == agent.signature(race)
 
     def test_the_log_lists_its_rule(self):
-        config = gm3_racer("AMD", gm3_stop_k=0.0)
+        config = next2h_racer("AMD", next2h_stop_k=0.0)
         assert ar.racer_terms(config) == (
             "room up at least 1.1 × the room down, take 0.75 × the room up / stop off, "
             "out after 120 min"
         )
-        kept = [racer("AAPL"), gm_racer("AMD"), gm3_racer("MU")]
+        kept = [racer("AAPL"), gm_racer("AMD"), next2h_racer("MU")]
         assert ar._how_pairs_read(kept) == (
             "Each day-range pair forecasts its own session at 9:35 and rests its own levels, "
             "each GoodMoments pair reads its own edge at the close of every bar, each "
-            "GoodMoments3 pair forecasts its own room up and down at the close of every bar "
+            "Next2h pair forecasts its own room up and down at the close of every bar "
             "from 09:34 to 13:59"
         )
-        assert ar._how_pairs_read([gm3_racer("MU")]) == (
+        assert ar._how_pairs_read([next2h_racer("MU")]) == (
             "Each forecasts its own room up and down at the close of every bar from 09:34 to 13:59"
         )
-        assert ar._signal_stop_terms([racer("AAPL"), gm3_racer("MU")]) == (
-            " (a GoodMoments3 stop pauses nothing: that pair decides again on the same bar)."
+        assert ar._signal_stop_terms([racer("AAPL"), next2h_racer("MU")]) == (
+            " (a Next2h stop pauses nothing: that pair decides again on the same bar)."
         )
 
     def test_the_morning_pick_ranks_it_by_its_take_on_a_typical_first_forecast(self, monkeypatch):
@@ -2874,14 +2874,14 @@ class TestGoodMoments3PairsConfig:
             {"minute": 5, "pred_up": 9.0},
         ]
         monkeypatch.setattr(apple_models, "load", lambda key, ticker: {"check": {"rows": rows}})
-        assert candidates.typical_room_up("goodmoments3", "AMD") == pytest.approx(0.275)
-        assert candidates.target_k(gm3_racer("AMD", gm3_take_k=0.8)) == pytest.approx(0.22)
+        assert candidates.typical_room_up("next2h", "AMD") == pytest.approx(0.275)
+        assert candidates.target_k(next2h_racer("AMD", next2h_take_k=0.8)) == pytest.approx(0.22)
         # No pack: no target, ranked after every pair with one.
         monkeypatch.setattr(apple_models, "load", lambda key, ticker: None)
-        assert candidates.target_k(gm3_racer("AMD")) == 0.0
+        assert candidates.target_k(next2h_racer("AMD")) == 0.0
 
 
-class TestGoodMoments3PairsForm:
+class TestNext2hPairsForm:
     def _run(self, pairs, **state):
         from streamlit.testing.v1 import AppTest
 
@@ -2894,33 +2894,33 @@ class TestGoodMoments3PairsForm:
         return app
 
     def test_a_row_of_entry_take_stop_and_clock_beside_the_others(self):
-        pairs = ["AAPL:highlow", "AMD:goodmoments", "MU:goodmoments3"]
-        app = self._run(pairs, o_gm3_rr_goodmoments3_MU=0.95)
-        app.number_input(key="o_gm3_hold_minutes_goodmoments3_MU").set_value(60).run()
+        pairs = ["AAPL:highlow", "AMD:goodmoments", "MU:next2h"]
+        app = self._run(pairs, o_next2h_rr_next2h_MU=0.95)
+        app.number_input(key="o_next2h_hold_minutes_next2h_MU").set_value(60).run()
         race = app.session_state["out"]
         assert race.keys == pairs
         mu = race.racers[2]
-        assert (mu.gm3_rr, mu.gm3_take_k, mu.gm3_stop_k, mu.gm3_hold_minutes) == (0.95, 1.0, 3.0, 60)
-        # GoodMoments' table has no GoodMoments3 row, and the other way round.
+        assert (mu.next2h_rr, mu.next2h_take_k, mu.next2h_stop_k, mu.next2h_hold_minutes) == (0.95, 1.0, 3.0, 60)
+        # GoodMoments' table has no Next2h row, and the other way round.
         keys = {w.key for w in app.number_input}
-        assert "o_gm_enter_goodmoments3_MU" not in keys
-        assert "o_gm3_rr_goodmoments_AMD" not in keys
+        assert "o_gm_enter_next2h_MU" not in keys
+        assert "o_next2h_rr_goodmoments_AMD" not in keys
         # The size every pair shares.
         app.number_input(key="o_dayrange_size").set_value(50.0).run()
         assert {r.position_pct for r in app.session_state["out"].racers} == {50.0}
 
-    def test_gm3_pairs_alone_draw_no_time_limit(self):
-        app = self._run(["AMD:goodmoments3", "MU:goodmoments3"])
+    def test_next2h_pairs_alone_draw_no_time_limit(self):
+        app = self._run(["AMD:next2h", "MU:next2h"])
         keys = {w.key for w in app.number_input} | {w.key for w in app.selectbox}
         assert "o_dayrange_size" in keys
         assert "o_time_limit_minutes" not in keys and "o_level_unit" not in keys
         race = app.session_state["out"]
         # Each stock's own rule.
-        assert [r.gm3_rr for r in race.racers] == [1.1, 0.933]
+        assert [r.next2h_rr for r in race.racers] == [1.1, 0.933]
         # Beside a GoodMoments pair, which reads it, the time limit is back.
-        app = self._run(["AMD:goodmoments3", "AAPL:goodmoments"])
+        app = self._run(["AMD:next2h", "AAPL:goodmoments"])
         assert "o_time_limit_minutes" in {w.key for w in app.number_input}
 
     def test_split_gives_it_its_share(self):
-        app = self._run(["AAPL:highlow", "AMD:goodmoments3"], o_mode=ar.MODE_SPLIT)
-        assert app.session_state["out"].budget_pct == {"AAPL:highlow": 50.0, "AMD:goodmoments3": 50.0}
+        app = self._run(["AAPL:highlow", "AMD:next2h"], o_mode=ar.MODE_SPLIT)
+        assert app.session_state["out"].budget_pct == {"AAPL:highlow": 50.0, "AMD:next2h": 50.0}

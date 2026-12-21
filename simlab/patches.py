@@ -59,7 +59,7 @@ cut at the previous close of the session date they are handed, never the wall
 clock, and cached under ``data/option_positioning/``. A positioning row is only
 ever built for a close that is over on the real clock.
 And for the models that forecast at every bar (``goodmoments_model``,
-``goodmoments3_model``): a replayed session's own SIP and IEX minute bars are
+``next2h_model``): a replayed session's own SIP and IEX minute bars are
 read whole from the shared cache (``minute_tapes``, ``data/minute_tapes/``) or
 Alpaca and cut, minute by minute, at SIP 15 bars back and IEX through the bar
 -- the live view of that minute -- so a replay of any dataset forecasts from

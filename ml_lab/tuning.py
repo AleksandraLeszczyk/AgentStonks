@@ -312,25 +312,25 @@ TUNABLES: "dict[str, Tunable]" = {
             "gm_stop_raise", "Entry raise per stop (edge, circuit breaker)", 0.0, 0.30, 0.005,
             (0.0, 0.10, 0.025), "%.3f",
         ),
-        # GoodMoments3's rules (the room strategy), the same way. Notebook 5's
+        # Next2h's rules (the room strategy), the same way. Notebook 5's
         # grid was room ratio 1.0-1.25 x take 0.5-1.0 x stop 0.5-3 (x long only
         # or both sides, which this long-only ledger does not offer). The grid
         # starts at 0.85 to take in MU's 0.933: MU's room up is almost never
         # above its room down, so 1.0 and up would be a grid of no trades.
         Tunable(
-            "gm3_rr", "Entry: room up at least (× the room down)", 0.5, 3.0, 0.05,
+            "next2h_rr", "Entry: room up at least (× the room down)", 0.5, 3.0, 0.05,
             (0.85, 1.25, 0.05), "%.2f",
         ),
         Tunable(
-            "gm3_take_k", "Take-profit (× the room up)", 0.0, 2.0, 0.05,
+            "next2h_take_k", "Take-profit (× the room up)", 0.0, 2.0, 0.05,
             (0.5, 1.0, 0.25),
         ),
         Tunable(
-            "gm3_stop_k", "Stop (× the room down)", 0.0, 6.0, 0.25,
+            "next2h_stop_k", "Stop (× the room down)", 0.0, 6.0, 0.25,
             (0.5, 3.0, 0.5),
         ),
         Tunable(
-            "gm3_hold_minutes", "Out after (min from the decision, GoodMoments3)", 1, 390, 5,
+            "next2h_hold_minutes", "Out after (min from the decision, Next2h)", 1, 390, 5,
             (60, 120, 30), "%d", integer=True,
         ),
     )
@@ -438,10 +438,10 @@ SWEEPABLE: "tuple[str, ...]" = (
     "gm_stop_k",
     "gm_confirm_bars",
     "gm_stop_raise",
-    "gm3_rr",
-    "gm3_take_k",
-    "gm3_stop_k",
-    "gm3_hold_minutes",
+    "next2h_rr",
+    "next2h_take_k",
+    "next2h_stop_k",
+    "next2h_hold_minutes",
 )
 
 
@@ -457,9 +457,9 @@ PROBABILITY_AXES: "tuple[str, ...]" = (
     "gm_enter", "gm_take_k", "gm_take_min_k", "gm_stop_k", "gm_confirm_bars", "gm_stop_raise",
     "time_limit_minutes", "position_pct",
 )
-# GoodMoments3's fields, for the same reason.
+# Next2h's fields, for the same reason.
 ROOM_AXES: "tuple[str, ...]" = (
-    "gm3_rr", "gm3_take_k", "gm3_stop_k", "gm3_hold_minutes", "position_pct",
+    "next2h_rr", "next2h_take_k", "next2h_stop_k", "next2h_hold_minutes", "position_pct",
 )
 # A hybrid on GoodMoments' rules (`apple_models.levels_of`) reads those, plus
 # the buy level its second vote is made at and how a breach moves it.
@@ -468,7 +468,7 @@ HYBRID_LEVEL_AXES: "tuple[str, ...]" = ("buy_k", "breach_update", "breach_reach_
 DEFAULT_AXES = {
     STRATEGY_DAYRANGE: ("buy_k", "sell_k"),
     STRATEGY_PROBABILITY: ("gm_enter", "gm_stop_k"),
-    STRATEGY_ROOM: ("gm3_rr", "gm3_stop_k"),
+    STRATEGY_ROOM: ("next2h_rr", "next2h_stop_k"),
 }
 HYBRID_DEFAULT_AXES = ("gm_enter", "buy_k")
 
@@ -480,7 +480,7 @@ def axes_for(model_key: "str | None", names) -> "list[str]":
         return [n for n in names if n in PROBABILITY_AXES or n in hybrid]
     if apple_models.strategy(model_key) == STRATEGY_ROOM:
         return [n for n in names if n in ROOM_AXES]
-    return [n for n in names if not n.startswith(("gm_", "gm3_"))]
+    return [n for n in names if not n.startswith(("gm_", "next2h_"))]
 
 
 def default_axes(model_key: "str | None") -> "tuple[str, ...]":

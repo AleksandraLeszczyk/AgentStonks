@@ -353,3 +353,21 @@ def test_points_that_valued_a_holding_at_nothing_come_back_repaired():
     assert [p["value"] for p in restored.agent_equity_history] == [
         4014.42, 4014.42, 4043.32, 4039.98
     ]
+
+
+def test_a_day_saved_under_next2hs_old_names_comes_back_under_the_new():
+    """GoodMoments3 became Next2h on 2026-12-21. An app started before that
+    keeps saving the day with the old strategy key and `gm3_*` fields."""
+    state = _running_state()
+    state.apple_trader_levels["config"] = AppleTraderConfig(
+        ticker="AMD", model_key="next2h", next2h_rr=0.95, next2h_hold_minutes=90
+    )
+    path = session_store.save(state)
+    old = path.read_text().replace("next2h_", "gm3_").replace("next2h", "goodmoments3")
+    assert "goodmoments3" in old and "gm3_rr" in old
+    path.write_text(old)
+
+    restored = AppState()
+    session_store.restore(restored)
+    config = restored.apple_trader_levels["config"]
+    assert (config.model_key, config.next2h_rr, config.next2h_hold_minutes) == ("next2h", 0.95, 90)

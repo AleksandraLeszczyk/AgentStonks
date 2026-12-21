@@ -331,7 +331,7 @@ def target_k(config) -> float:
     """What a target exit of this pair pays, in its level units (ADRs): the
     gap between the two levels on the day-range rules -- or the sell above the
     fill (`sell_gain_k`), as `target_gain_k` reads it -- the take over the fill
-    on GoodMoments'. On GoodMoments3's the take is a share of a room up not yet
+    on GoodMoments'. On Next2h's the take is a share of a room up not yet
     forecast at 09:34 (its first forecast is the 09:34 bar's close, one bar
     after the pick), so it is that share of the room up its first forecast
     typically gave (`typical_room_up`)."""
@@ -339,14 +339,14 @@ def target_k(config) -> float:
     if strategy == apple_models.STRATEGY_PROBABILITY:
         return float(config.gm_take_k)
     if strategy == apple_models.STRATEGY_ROOM:
-        return float(config.gm3_take_k) * typical_room_up(config.model_key, config.ticker)
+        return float(config.next2h_take_k) * typical_room_up(config.model_key, config.ticker)
     if getattr(config, "sell_gain_k", 0.0):
         return float(config.sell_gain_k)
     return float(config.buy_k) - float(config.sell_k)
 
 
 def typical_room_up(model_key: str, ticker: str) -> float:
-    """The room up, in ADRs, GoodMoments3's first forecast of a session (the
+    """The room up, in ADRs, Next2h's first forecast of a session (the
     09:34 bar's) gave on its notebook's test sessions: the median over the
     pack's check rows at that minute. 0 without a pack or rows, which ranks the
     pair after every pair with a target."""

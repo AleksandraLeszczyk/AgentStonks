@@ -334,7 +334,7 @@ class TestKeptApart:
         assert config_signature(base) == (
             "goodmoments_AAPL(enter=+0.02,exit=off,take=0.2A,stop=0.75A,raise=0.05/stop,size=95%)"
         )
-        assert config_signature(replace(base, buy_k=0.9, sell_k=0.2, gm3_stop_k=0.0)) == config_signature(base)
+        assert config_signature(replace(base, buy_k=0.9, sell_k=0.2, next2h_stop_k=0.0)) == config_signature(base)
         assert config_signature(replace(base, gm_exit=-0.02, gm_take_k=0.0, gm_stop_raise=0.0)) == (
             "goodmoments_AAPL(enter=+0.02,exit=-0.02,take=off,stop=0.75A,size=95%)"
         )
@@ -379,22 +379,22 @@ class TestKeptApart:
         assert "highlow2_goodmoments" not in apple_models.keys_for(ticker)
         assert f"{ticker}:goodmoments" in orchestra.all_pairs()
 
-    def test_orchestra_offers_and_takes_it_and_goodmoments3(self):
+    def test_orchestra_offers_and_takes_it_and_next2h(self):
         # Since 2026-10-25 Orchestra races GoodMoments pairs too, and since
-        # 2026-12-20 GoodMoments3 ones (tests/test_orchestra.py).
+        # 2026-12-20 Next2h ones (tests/test_orchestra.py).
         assert {"AAPL:goodmoments", "AMD:goodmoments"} <= set(orchestra.all_pairs())
         assert orchestra.OrchestraConfig([gm_config()]).keys == ["AAPL:goodmoments"]
-        assert "MU:goodmoments3" in orchestra.all_pairs()
+        assert "MU:next2h" in orchestra.all_pairs()
         assert orchestra.OrchestraConfig(
-            [AppleTraderConfig(ticker="MU", model_key=apple_models.GOODMOMENTS3_KEY)]
-        ).keys == ["MU:goodmoments3"]
+            [AppleTraderConfig(ticker="MU", model_key=apple_models.NEXT2H_KEY)]
+        ).keys == ["MU:next2h"]
 
     def test_tuning_offers_its_axes_only_on_it(self):
         from ml_lab import tuning
 
         assert set(tuning.axes_for("goodmoments", tuning.SWEEPABLE)) == set(tuning.PROBABILITY_AXES)
         assert not [a for a in tuning.axes_for("dayrange", tuning.SWEEPABLE) if a.startswith("gm_")]
-        assert not [a for a in tuning.axes_for("goodmoments3", tuning.SWEEPABLE) if a.startswith("gm_")]
+        assert not [a for a in tuning.axes_for("next2h", tuning.SWEEPABLE) if a.startswith("gm_")]
         assert tuning.DEFAULT_AXES[gm_config().strategy] == ("gm_enter", "gm_stop_k")
 
     def test_a_running_day_range_agent_refuses_a_switch_to_it(self, monkeypatch, state):

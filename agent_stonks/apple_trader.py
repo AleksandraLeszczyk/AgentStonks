@@ -14,7 +14,7 @@ will land, then two resting levels derived from it and nothing more asked of
 the model all day. GoodMoments drives the probability rules (`GoodMomentsTrader`): at
 every bar the chance of a +0.2 ADR rise before the close, bought when the model
 sees it likelier than the clock and volatility alone do, sold at +0.2 ADR, a
-stop or the close. GoodMoments3 drives the room rules (`GoodMoments3Trader`):
+stop or the close. Next2h drives the room rules (`Next2hTrader`):
 at every bar from 09:34 to 13:59 a forecast of the next two hours' high and
 low, bought when there is more room up than down, with a take and a stop hung
 off the two forecasts and a two-hour clock. `AppleTraderConfig.model_key` names the model and
@@ -50,7 +50,7 @@ from . import state as state_mod
 from . import (
     apple_models, bar_history, base_configs, candle_patterns, clock, day_range, event_days,
     gamma_history, historical, intraday_vol_model, market_fall, market_hours, momentum_regime,
-    rule_agent,
+    renames, rule_agent,
 )
 from .agent import stop_agent
 from .rule_agent import BaseTrader
@@ -82,11 +82,11 @@ from .config import (
     APPLE_TRADER_GM_STOP_RAISE,
     APPLE_TRADER_GM_TAKE_K,
     APPLE_TRADER_GM_TAKE_MIN_K,
-    APPLE_TRADER_GM3_HOLD_MINUTES,
-    APPLE_TRADER_GM3_RULES_BY_TICKER,
-    APPLE_TRADER_GM3_RR,
-    APPLE_TRADER_GM3_STOP_K,
-    APPLE_TRADER_GM3_TAKE_K,
+    APPLE_TRADER_NEXT2H_HOLD_MINUTES,
+    APPLE_TRADER_NEXT2H_RULES_BY_TICKER,
+    APPLE_TRADER_NEXT2H_RR,
+    APPLE_TRADER_NEXT2H_STOP_K,
+    APPLE_TRADER_NEXT2H_TAKE_K,
     APPLE_TRADER_FLATTEN_BEFORE_CLOSE_MIN,
     APPLE_TRADER_HOLD_MIN_GAIN_K,
     APPLE_TRADER_MIN_WIN,
@@ -467,8 +467,8 @@ def gm_rules_for(ticker: str, model_key: "str | None" = None) -> dict:
     """The rest of GoodMoments' rules a new run of a probability model on this
     symbol starts from where its notebook 4 picked other ones than AAPL's
     (`config.APPLE_TRADER_GM_RULES_BY_TICKER`: NVDA's +0.10 entry, MU's +0.08
-    entry and -0.02 exit), as `AppleTraderConfig` fields -- and GoodMoments3's
-    where a stock's rule is not AMD's (`config.APPLE_TRADER_GM3_RULES_BY_TICKER`:
+    entry and -0.02 exit), as `AppleTraderConfig` fields -- and Next2h's
+    where a stock's rule is not AMD's (`config.APPLE_TRADER_NEXT2H_RULES_BY_TICKER`:
     MU's, GOOG's and AAPL's long-only rules on their own ratios); empty for any other model or
     symbol, which keep the fields' defaults. The stop is `gm_stop_for`'s. Not
     read by `AppleTraderConfig` itself: a stored record carries every field, so
@@ -479,7 +479,7 @@ def gm_rules_for(ticker: str, model_key: "str | None" = None) -> dict:
         return {}
     strategy = apple_models.strategy(key)
     if strategy == apple_models.STRATEGY_ROOM:
-        return dict(APPLE_TRADER_GM3_RULES_BY_TICKER.get(symbol, {}))
+        return dict(APPLE_TRADER_NEXT2H_RULES_BY_TICKER.get(symbol, {}))
     if strategy != apple_models.STRATEGY_PROBABILITY:
         return {}
     return dict(APPLE_TRADER_GM_RULES_BY_TICKER.get(symbol, {}))
@@ -904,19 +904,19 @@ class AppleTraderConfig:
     # top of the 15-bar pause. 0 switches it off, which is what every record
     # made before 2026-10-25 replays as.
     gm_stop_raise: float = APPLE_TRADER_GM_STOP_RAISE
-    # GoodMoments3's rules (`GoodMoments3Trader`, the room strategy), read by no
+    # Next2h's rules (`Next2hTrader`, the room strategy), read by no
     # other model -- notebook 5's pick by default. See the block in `config`.
     #
     # The entry: the forecast room up (log of the next two hours' high over the
     # close) at least this many times the room down.
-    gm3_rr: float = APPLE_TRADER_GM3_RR
+    next2h_rr: float = APPLE_TRADER_NEXT2H_RR
     # The take over the decision bar's close, as a share of the room up, and
     # the stop under it, in multiples of the room down. 0 switches either off.
-    gm3_take_k: float = APPLE_TRADER_GM3_TAKE_K
-    gm3_stop_k: float = APPLE_TRADER_GM3_STOP_K
+    next2h_take_k: float = APPLE_TRADER_NEXT2H_TAKE_K
+    next2h_stop_k: float = APPLE_TRADER_NEXT2H_STOP_K
     # Out this many minutes after the decision when neither level closed it:
     # the forecasts' own horizon, 120.
-    gm3_hold_minutes: int = APPLE_TRADER_GM3_HOLD_MINUTES
+    next2h_hold_minutes: int = APPLE_TRADER_NEXT2H_HOLD_MINUTES
 
     def __post_init__(self) -> None:
         # Resolved before the checks below, which need numbers -- and before
@@ -1159,26 +1159,26 @@ class AppleTraderConfig:
                     "minute and must sit between 0 and the take at its most volatile, gm_take_k "
                     f"{self.gm_take_k!r}"
                 )
-        self.gm3_rr = float(self.gm3_rr)
-        if not self.gm3_rr > 0:
+        self.next2h_rr = float(self.next2h_rr)
+        if not self.next2h_rr > 0:
             raise ValueError(
-                f"gm3_rr {self.gm3_rr!r} is how many times the room down the room up must be, "
+                f"next2h_rr {self.next2h_rr!r} is how many times the room down the room up must be, "
                 "and must be over 0"
             )
-        for name in ("gm3_take_k", "gm3_stop_k"):
+        for name in ("next2h_take_k", "next2h_stop_k"):
             setattr(self, name, float(getattr(self, name)))
             if getattr(self, name) < 0:
                 raise ValueError(
                     f"{name} {getattr(self, name)!r} is a multiple of a forecast distance and "
                     "cannot be negative (0 switches it off)"
                 )
-        if (float(self.gm3_hold_minutes) != int(self.gm3_hold_minutes)
-                or not 1 <= int(self.gm3_hold_minutes) <= 390):
+        if (float(self.next2h_hold_minutes) != int(self.next2h_hold_minutes)
+                or not 1 <= int(self.next2h_hold_minutes) <= 390):
             raise ValueError(
-                f"gm3_hold_minutes {self.gm3_hold_minutes!r} is a whole number of minutes, "
+                f"next2h_hold_minutes {self.next2h_hold_minutes!r} is a whole number of minutes, "
                 "1 to 390"
             )
-        self.gm3_hold_minutes = int(self.gm3_hold_minutes)
+        self.next2h_hold_minutes = int(self.next2h_hold_minutes)
 
     @property
     def strategy(self) -> str:
@@ -1341,13 +1341,17 @@ def as_config(value) -> AppleTraderConfig:
     agent started before the save keeps publishing configs of the old one into
     the state -- which `isinstance` refuses and `**` cannot unpack. Rebuilt by
     field name; a field the class no longer has is dropped and one it gained
-    takes its default.
+    takes its default. A field or model renamed since (`renames`) comes back
+    under its new name.
     """
     if isinstance(value, AppleTraderConfig):
         return value
     if is_dataclass(value) and not isinstance(value, type):
         known = {f.name for f in fields(AppleTraderConfig)}
-        value = {f.name: getattr(value, f.name) for f in fields(value) if f.name in known}
+        value = {renames.current_names(f.name): getattr(value, f.name) for f in fields(value)}
+        value = {k: v for k, v in value.items() if k in known}
+        if isinstance(value.get("model_key"), str):
+            value["model_key"] = renames.current_names(value["model_key"])
     return AppleTraderConfig(**value)
 
 
@@ -1714,17 +1718,17 @@ def _probability_signature(c: AppleTraderConfig) -> str:
 
 
 def _room_signature(c: AppleTraderConfig) -> str:
-    """`config_signature` for GoodMoments3's rules: only the fields they read.
+    """`config_signature` for Next2h's rules: only the fields they read.
 
     `rr=1.1` is how many times the room down the room up must be, `take=0.75U`
     the take as a share of the room **U**p, `stop=3D` the stop in rooms
     **D**own (`off` at 0), `hold=120m` the clock from the decision."""
-    take = f"{c.gm3_take_k:g}U" if c.gm3_take_k else "off"
-    stop = f"{c.gm3_stop_k:g}D" if c.gm3_stop_k else "off"
+    take = f"{c.next2h_take_k:g}U" if c.next2h_take_k else "off"
+    stop = f"{c.next2h_stop_k:g}D" if c.next2h_stop_k else "off"
     skip = ",skip=" + "+".join(event_days.TOKENS[e] for e in c.skip_events) if c.skip_events else ""
     return (
-        f"{c.model_key}_{c.ticker}(rr={c.gm3_rr:g},take={take},stop={stop},"
-        f"hold={c.gm3_hold_minutes}m,size={c.position_pct:g}%"
+        f"{c.model_key}_{c.ticker}(rr={c.next2h_rr:g},take={take},stop={stop},"
+        f"hold={c.next2h_hold_minutes}m,size={c.position_pct:g}%"
         f"{_down_gamma_token(c)}{_spy_fall_token(c)}{_spy_drop_token(c)}{skip})"
     )
 
@@ -2033,17 +2037,17 @@ def _dayrange_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
 def _room_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
     signal = "Signal"
     return [
-        (signal, "Entry: room up at least", f"{c.gm3_rr:g} × the room down"),
+        (signal, "Entry: room up at least", f"{c.next2h_rr:g} × the room down"),
         (signal, "Position size", f"{c.position_pct:g}% of cash"),
         (signal, "Take-profit", (
-            f"{c.gm3_take_k:g} × the room up over the decision bar's close" if c.gm3_take_k
+            f"{c.next2h_take_k:g} × the room up over the decision bar's close" if c.next2h_take_k
             else "off"
         )),
         (signal, "Stop", (
-            f"{c.gm3_stop_k:g} × the room down under the decision bar's close" if c.gm3_stop_k
+            f"{c.next2h_stop_k:g} × the room down under the decision bar's close" if c.next2h_stop_k
             else "off"
         )),
-        (signal, "Out after", f"{c.gm3_hold_minutes} min"),
+        (signal, "Out after", f"{c.next2h_hold_minutes} min"),
         (signal, SPY_DROP_LABEL, _spy_drop_words(c)),
         ("Circuit breaker", SPY_FALL_LABEL, _spy_fall_words(c)),
     ]
@@ -6845,51 +6849,51 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
         return " · ".join(parts)
 
 
-# --- GoodMoments3's rules (`GoodMoments3Trader`) --------------------------------
+# --- Next2h's rules (`Next2hTrader`) --------------------------------
 
 
-def _goodmoments3():
-    """`agent_stonks.goodmoments3_model`, imported on first use (LightGBM, SciPy)."""
-    from . import goodmoments3_model
+def _next2h():
+    """`agent_stonks.next2h_model`, imported on first use (LightGBM, SciPy)."""
+    from . import next2h_model
 
-    return goodmoments3_model
+    return next2h_model
 
 
-def gm3_wants_long(config: AppleTraderConfig, fc: "dict | None") -> bool:
+def next2h_wants_long(config: AppleTraderConfig, fc: "dict | None") -> bool:
     """Whether a forecast calls for a buy: both rooms positive and the room up at least
-    `gm3_rr` times the room down -- `trading._run`'s long test, read the same way."""
+    `next2h_rr` times the room down -- `trading._run`'s long test, read the same way."""
     if not fc:
         return False
     up, down = fc.get("U"), fc.get("D")
     if up is None or down is None or not (math.isfinite(up) and math.isfinite(down)):
         return False
-    return up > 0 and down > 0 and up >= config.gm3_rr * down
+    return up > 0 and down > 0 and up >= config.next2h_rr * down
 
 
-def gm3_exits(config: AppleTraderConfig, ref: float, up: float, down: float) -> dict:
+def next2h_exits(config: AppleTraderConfig, ref: float, up: float, down: float) -> dict:
     """The take and the stop of a position decided at a bar that closed at `ref`, in
-    prices: `gm3_take_k` of the room up over it and `gm3_stop_k` rooms down under it, as
+    prices: `next2h_take_k` of the room up over it and `next2h_stop_k` rooms down under it, as
     the notebook hangs them (`trading._run`: off the decision bar's close, not the fill).
     None for one switched off."""
     return {
-        "take": float(ref * math.exp(config.gm3_take_k * up)) if config.gm3_take_k else None,
-        "stop": float(ref * math.exp(-config.gm3_stop_k * down)) if config.gm3_stop_k else None,
+        "take": float(ref * math.exp(config.next2h_take_k * up)) if config.next2h_take_k else None,
+        "stop": float(ref * math.exp(-config.next2h_stop_k * down)) if config.next2h_stop_k else None,
     }
 
 
-class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
-    """GoodMoments3's rules: room up against room down, two hours at a time.
+class Next2hTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
+    """Next2h's rules: room up against room down, two hours at a time.
 
     At the close of every bar from 09:34 to 13:59 the model forecasts the next two hours'
-    highest high and lowest low (`goodmoments3_model`), as log distances from the bar's
+    highest high and lowest low (`next2h_model`), as log distances from the bar's
     close: the room up **U** and the room down **D**. Notebook 5's chosen rule set, long
     only:
 
-    * **enter** at market while flat when U is at least `gm3_rr` (1.1) × D, both positive;
-    * **take** at the decision bar's close × exp(`gm3_take_k` (0.75) × U) and **stop** at
-      its close × exp(−`gm3_stop_k` (3) × D), both checked against every bar from the
+    * **enter** at market while flat when U is at least `next2h_rr` (1.1) × D, both positive;
+    * **take** at the decision bar's close × exp(`next2h_take_k` (0.75) × U) and **stop** at
+      its close × exp(−`next2h_stop_k` (3) × D), both checked against every bar from the
       first after the decision on -- a bar touching both is a stop;
-    * **out after** `gm3_hold_minutes` (120): sold at the close of the bar that many
+    * **out after** `next2h_hold_minutes` (120): sold at the close of the bar that many
       minutes after the decision, the end of the window the forecasts were about.
 
     After a sale the same bar's forecast can buy again, as the notebook decides again at
@@ -6899,7 +6903,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
     --------------------
     * **The tape.** The notebook reads SIP at the bar's close; a basic plan has SIP 15
       minutes late, so the session so far is SIP to 15 bars back and IEX since, and the
-      forecasts differ a little (`goodmoments3_model`, as GoodMoments does).
+      forecasts differ a little (`next2h_model`, as GoodMoments does).
     * **Fills.** The notebook buys at the next bar's open and fills a take or a stop at its
       level (or a worse open); here every order is a market order sent once the bar has
       closed, so a take or a stop fills wherever the price is after the bar that touched
@@ -6921,11 +6925,11 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
     EXIT_FLATTEN = "flatten"
 
     def __init__(self, config: "AppleTraderConfig | None" = None) -> None:
-        super().__init__(config or AppleTraderConfig(model_key=apple_models.GOODMOMENTS3_KEY))
+        super().__init__(config or AppleTraderConfig(model_key=apple_models.NEXT2H_KEY))
         # The session's ADR and the chart's record of what was read each bar; None before
         # the first forecast.
         self.session: "dict | None" = None
-        # The newest bar's forecast (`goodmoments3_model.forecast_at`), or None.
+        # The newest bar's forecast (`next2h_model.forecast_at`), or None.
         self.forecast: "dict | None" = None
         self._sit_out_noted: "dict" = {}
         # Never set: a stop is not a reason to stop. Kept because the live loop reads it
@@ -6998,7 +7002,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
             # adopted at this bar, its clock started here and its take and stop hung off
             # this bar's forecast once it is read.
             self.entry = {"price": float(last["close"]), "bars": 0, "ts": ts,
-                          "decided": minute, "due": minute + self.config.gm3_hold_minutes,
+                          "decided": minute, "due": minute + self.config.next2h_hold_minutes,
                           "adopted": True, "take": None, "stop": None}
         if position <= 0:
             self.entry = None
@@ -7013,7 +7017,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
             # Only a positive room: a take at or under the price would sell an
             # adopted position on the next bar for no reason the rules give.
             up, down = self.forecast["U"], self.forecast["D"]
-            levels = gm3_exits(self.config, float(last["close"]), up, down)
+            levels = next2h_exits(self.config, float(last["close"]), up, down)
             self.entry.update({
                 "take": levels["take"] if math.isfinite(up) and up > 0 else None,
                 "stop": levels["stop"] if math.isfinite(down) and down > 0 else None,
@@ -7033,14 +7037,14 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
             if stop is not None and float(last["low"]) <= float(stop):
                 self._sell(state, tracker, position, self.EXIT_STOP, (
                     f"The {ts:%H:%M} bar traded down to ${float(last['low']):,.2f}, through the "
-                    f"${float(stop):,.2f} stop ({self.config.gm3_stop_k:g} × the room down "
+                    f"${float(stop):,.2f} stop ({self.config.next2h_stop_k:g} × the room down "
                     "under the decision bar's close)."
                 ))
                 sold = True
             elif take is not None and float(last["high"]) >= float(take):
                 self._sell(state, tracker, position, self.EXIT_TAKE, (
                     f"The {ts:%H:%M} bar traded up to ${float(last['high']):,.2f}, through the "
-                    f"${float(take):,.2f} take ({self.config.gm3_take_k:g} × the room up over the "
+                    f"${float(take):,.2f} take ({self.config.next2h_take_k:g} × the room up over the "
                     "decision bar's close)."
                 ))
                 sold = True
@@ -7048,7 +7052,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
                 fill = float(self.entry.get("price") or 0.0)
                 pnl = f" ({(float(last['close']) / fill - 1) * 100:+.2f}%)" if fill else ""
                 self._sell(state, tracker, position, self.EXIT_TIME, (
-                    f"{self.config.gm3_hold_minutes} min since the {_session_clock(self.entry['decided'])} "
+                    f"{self.config.next2h_hold_minutes} min since the {_session_clock(self.entry['decided'])} "
                     f"decision without the take or the stop: the window the forecasts were about "
                     f"is over. Selling at ${float(last['close']):,.2f}{pnl}."
                 ))
@@ -7075,7 +7079,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
         # 3. Flat: the bar's own forecast, as the notebook decides again at an exit bar.
         if self._stopped_by_hand(state, today):
             return done
-        if not gm3_wants_long(self.config, self.forecast):
+        if not next2h_wants_long(self.config, self.forecast):
             return done
         if self._refuse_on_gamma(state, frame, ts):
             return done
@@ -7157,10 +7161,10 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
         if getattr(state, "bar_tape_override", ""):
             return
         today = pd.Timestamp(clock.now().astimezone(market_hours.MARKET_TZ).date())
-        if self._prewarmed == today or not _goodmoments3().is_session(today):
+        if self._prewarmed == today or not _next2h().is_session(today):
             return
         self._prewarmed = today
-        module, ticker = _goodmoments3(), self.ticker
+        module, ticker = _next2h(), self.ticker
         key, secret = self._credentials(state)
 
         def work() -> None:
@@ -7169,12 +7173,12 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
             except Exception:  # noqa: BLE001 -- the first forecast retries and reports
                 pass
 
-        threading.Thread(target=clock.inherit(work), name=f"goodmoments3-warm-{ticker}", daemon=True).start()
+        threading.Thread(target=clock.inherit(work), name=f"next2h-warm-{ticker}", daemon=True).start()
 
     def _plan_session(self, bundle: dict, state: AppState, today) -> bool:
         """The session's ADR, once. False -- and the session blocked, reported once --
         when there is none to be had."""
-        module = _goodmoments3()
+        module = _next2h()
         key, secret = self._credentials(state)
         try:
             if module.is_half_day(today):
@@ -7188,7 +7192,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
         except Exception as exc:  # noqa: BLE001 -- fatal for the session, not the run
             self.blocked = {"date": today, "reason": str(exc)}
             _log(state, {"type": "error", "text": (
-                f"Apple Trader cannot read GoodMoments3's forecasts for {self.ticker} today, so it "
+                f"Apple Trader cannot read Next2h's forecasts for {self.ticker} today, so it "
                 f"will not trade this session: {exc}"
             )})
             return False
@@ -7205,15 +7209,15 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
             self.session["history"] = list(prior["rows"])
             self._resume(state, prior.get("memory"))
         exits = []
-        if self.config.gm3_take_k:
-            exits.append(f"a take {self.config.gm3_take_k:g} × the room up over the decision bar's close")
-        if self.config.gm3_stop_k:
-            exits.append(f"a stop {self.config.gm3_stop_k:g} × the room down under it")
-        exits.append(f"out {self.config.gm3_hold_minutes} min after the decision")
+        if self.config.next2h_take_k:
+            exits.append(f"a take {self.config.next2h_take_k:g} × the room up over the decision bar's close")
+        if self.config.next2h_stop_k:
+            exits.append(f"a stop {self.config.next2h_stop_k:g} × the room down under it")
+        exits.append(f"out {self.config.next2h_hold_minutes} min after the decision")
         _log(state, {"type": "analysis", "text": (
             f"{self.ticker} today: ADR {adr:.2%} (the 14-session mean high-to-low range). From "
             f"09:34 to 13:59 every bar forecasts the next two hours' high and low; buy when the "
-            f"room up is at least {self.config.gm3_rr:g} × the room down; {', '.join(exits)}."
+            f"room up is at least {self.config.next2h_rr:g} × the room down; {', '.join(exits)}."
             + (" An FOMC day: the volatility clock carries past FOMC afternoons' scaling."
                if fomc else "")
         )})
@@ -7222,7 +7226,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
     def _forecast_for(self, bundle: dict, state: AppState, today, minute: int) -> "dict | None":
         """This bar's forecast, or None (outside 09:34-13:59, or when it cannot be made
         -- said once per distinct reason)."""
-        module = _goodmoments3()
+        module = _next2h()
         if not module.FIRST_DECISION <= minute <= module.LAST_DECISION:
             return None
         key, secret = self._credentials(state)
@@ -7233,7 +7237,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
             if note != self._forecast_note:
                 self._forecast_note = note
                 _log(state, {"type": "error", "text": (
-                    f"No GoodMoments3 forecast for {self.ticker} at bar {minute}: {note}"
+                    f"No Next2h forecast for {self.ticker} at bar {minute}: {note}"
                 )})
             return None
         self._forecast_note = None
@@ -7244,25 +7248,25 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
     def _buy(self, state: AppState, tracker: DecisionTracker, bar, ts, minute: int) -> bool:
         fc = self.forecast
         close = float(bar["close"])
-        levels = gm3_exits(self.config, close, fc["U"], fc["D"])
+        levels = next2h_exits(self.config, close, fc["U"], fc["D"])
         exits = []
         if levels["take"] is not None:
             exits.append(f"a take at ${levels['take']:,.2f}")
         if levels["stop"] is not None:
             exits.append(f"a stop at ${levels['stop']:,.2f}")
-        exits.append(f"a sale at {_session_clock(minute + self.config.gm3_hold_minutes)} "
+        exits.append(f"a sale at {_session_clock(minute + self.config.next2h_hold_minutes)} "
                      "if neither comes")
         reasoning = (
             f"Over the next two hours the model sees {self.ticker} reaching "
             f"${fc['pred_high']:,.2f} ({math.exp(fc['U']) - 1:+.2%}) and "
             f"${fc['pred_low']:,.2f} ({math.exp(-fc['D']) - 1:+.2%}) from the ${close:,.2f} close: "
             f"{fc['U'] / fc['D']:.2f} × as much room up as down, at or above the "
-            f"{self.config.gm3_rr:g} entry. Buying; {', '.join(exits)}, or the closing flatten."
+            f"{self.config.next2h_rr:g} entry. Buying; {', '.join(exits)}, or the closing flatten."
         )
         bought = self.buy(state, tracker, close, reasoning)
         if bought:
             self.entry.update({
-                "ts": ts, "decided": minute, "due": minute + self.config.gm3_hold_minutes,
+                "ts": ts, "decided": minute, "due": minute + self.config.next2h_hold_minutes,
                 "U": float(fc["U"]), "D": float(fc["D"]), **levels,
             })
             self._record(state, ts, bar)
@@ -7353,7 +7357,7 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
             "pred_low": fc.get("pred_low"),
             "ratio": fc.get("ratio"),
             # The ratio a buy needed on this bar.
-            "rr": self.config.gm3_rr,
+            "rr": self.config.next2h_rr,
             "take": entry.get("take"),
             "stop": entry.get("stop"),
             "due": entry.get("due"),
@@ -7367,11 +7371,11 @@ class GoodMoments3Trader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTr
             parts.append(
                 f"next 2 h high ${fc['pred_high']:,.2f} / low ${fc['pred_low']:,.2f} "
                 f"(room up {fc['U'] * 1e4:.0f} bps, down {fc['D'] * 1e4:.0f} bps, "
-                f"ratio {fc['ratio']:.2f}, entry {self.config.gm3_rr:g})"
+                f"ratio {fc['ratio']:.2f}, entry {self.config.next2h_rr:g})"
             )
-        elif minute < _goodmoments3().FIRST_DECISION:
+        elif minute < _next2h().FIRST_DECISION:
             parts.append("first forecast at 09:34")
-        elif minute > _goodmoments3().LAST_DECISION:
+        elif minute > _next2h().LAST_DECISION:
             parts.append("no new forecasts after 13:59")
         else:
             parts.append("no forecast")
@@ -7705,7 +7709,7 @@ def build_trader(config: AppleTraderConfig, bundle: "dict | None" = None):
     if config.strategy == apple_models.STRATEGY_PROBABILITY:
         return GoodMomentsTrader(config)
     if config.strategy == apple_models.STRATEGY_ROOM:
-        return GoodMoments3Trader(config)
+        return Next2hTrader(config)
     return DayRangeTrader(config)
 
 
@@ -7781,24 +7785,24 @@ def _probability_armed_summary(config: AppleTraderConfig, model, bundle: dict) -
 
 
 def _room_armed_summary(config: AppleTraderConfig, model, bundle: dict) -> str:
-    """`_armed_summary` for GoodMoments3's rules."""
+    """`_armed_summary` for Next2h's rules."""
     test = bundle.get("test") or {}
     quality = (
         f"; notebook test {int(test['trades'])} trades, {test['P&L']:+,.0f} $ at $10,000 a trade"
         if test.get("trades") and test.get("P&L") is not None else ""
     )
     exits = []
-    if config.gm3_take_k:
-        exits.append(f"at a take {config.gm3_take_k:g} × the room up over the decision bar's close")
-    if config.gm3_stop_k:
-        exits.append(f"at a stop {config.gm3_stop_k:g} × the room down under it")
-    exits.append(f"{config.gm3_hold_minutes} minutes after the decision")
+    if config.next2h_take_k:
+        exits.append(f"at a take {config.next2h_take_k:g} × the room up over the decision bar's close")
+    if config.next2h_stop_k:
+        exits.append(f"at a stop {config.next2h_stop_k:g} × the room down under it")
+    exits.append(f"{config.next2h_hold_minutes} minutes after the decision")
     exits.append("at the closing flatten")
     return (
         f"Apple Trader armed on {model.label} (fitted {bundle.get('trained_at') or 'unknown'}"
         f"{quality}): at the close of every bar from 09:34 to 13:59 it forecasts how far "
         f"{config.ticker} reaches up and down over the next two hours, and while flat buys when "
-        f"the room up is at least {config.gm3_rr:g} × the room down. It sells "
+        f"the room up is at least {config.next2h_rr:g} × the room down. It sells "
         f"{', '.join(exits[:-1])}, or {exits[-1]}; after a sale it decides again on the same bar."
         + _down_gamma_sentence(config) + _spy_fall_sentence(config) + _spy_drop_sentence(config)
     )

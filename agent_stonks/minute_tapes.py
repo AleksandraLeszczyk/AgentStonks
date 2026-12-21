@@ -6,7 +6,7 @@ per-minute models read exactly that: `live_tapes` fetches today's two tapes cut
 at those lines, and `raw_history` keeps every finished session's whole, so a
 replay can cut them at the same lines minute by minute.
 
-Read by GoodMoments (`goodmoments_model`, `goodmoments_context`), GoodMoments3,
+Read by GoodMoments (`goodmoments_model`, `goodmoments_context`), Next2h,
 the HighLow_1h / HighLow_4h window forecasts (`highlow_window_model`) and the
 SPY circuit breaker (`market_fall`). Written for Fast&Furious (2026-10-13) and
 moved here, unchanged, when that model was removed on 2026-12-20; the cache

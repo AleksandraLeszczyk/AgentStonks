@@ -3358,7 +3358,7 @@ def _keep_tuning_breach_switch(key: str) -> None:
 def _tuning_breach_rows(job: dict) -> "list[dict] | None":
     """One row per session of the job: what the tape did to its morning
     forecast (`special_days.forecast_breach`), or None for a model that makes
-    no range forecast -- GoodMoments, GoodMoments3 -- where nothing can be
+    no range forecast -- GoodMoments, Next2h -- where nothing can be
     breached. A hybrid's is its levels model's, which its buy level hangs off.
     Each session's forecast is `_tuning_forecast`'s, cached as the session
     chart caches it."""

@@ -156,7 +156,7 @@ def _saved_path(env_prefix: str, pattern: str, ticker: str, default: "str | None
 
     `<ENV>_<TICKER>` relocates one ticker's file; the bare `<ENV>` names a
     single file and so can only answer for the default ticker -- the app's,
-    or `default` for a model whose store has its own (GoodMoments3's AMD).
+    or `default` for a model whose store has its own (Next2h's AMD).
     Pinned against the real `model_path` functions by
     `tests/test_model_catalogue.py`.
     """
@@ -910,7 +910,7 @@ def _goodmoments_spec(ticker: str) -> ModelSpec:
     )
 
 
-_GOODMOMENTS3_CAVEATS = {
+_NEXT2H_CAVEATS = {
     "AMD": (
         "The forecasts beat the volatility clock alone by only 1-1.4% on the 2026 test (each "
         "misses by about 59 bps): most of what can be known about the next two hours is the "
@@ -953,9 +953,9 @@ _GOODMOMENTS3_CAVEATS = {
 }
 
 
-def _goodmoments3_spec(ticker: str) -> ModelSpec:
-    """GoodMoments3: one JSON pack carrying both sides, the rules and the check rows."""
-    path = _saved_path("APPLE_GOODMOMENTS3_MODEL", "goodmoments3_{ticker}.json", ticker, default="AMD")
+def _next2h_spec(ticker: str) -> ModelSpec:
+    """Next2h: one JSON pack carrying both sides, the rules and the check rows."""
+    path = _saved_path("APPLE_NEXT2H_MODEL", "next2h_{ticker}.json", ticker, default="AMD")
     files = (ModelFile("pack", path),)
     pack = _read_json(path)
     high, low = pack.get("high") or {}, pack.get("low") or {}
@@ -977,7 +977,7 @@ def _goodmoments3_spec(ticker: str) -> ModelSpec:
         if test.get(name) is not None:
             metrics[f"rules · test · {name}"] = test[name]
     trained = hmeta.get("trained_on") or []
-    model = apple_models.get(apple_models.GOODMOMENTS3_KEY)
+    model = apple_models.get(apple_models.NEXT2H_KEY)
     test_high = (hmeta.get("test") or {}).get("MAE (bps)")
 
     def described(side: dict, meta: dict) -> str:
@@ -1005,11 +1005,11 @@ def _goodmoments3_spec(ticker: str) -> ModelSpec:
                   if library(side) in lib_names]
     headline_rule = (rules.get("headline") or {})
     return ModelSpec(
-        key=apple_models.GOODMOMENTS3_KEY,
+        key=apple_models.NEXT2H_KEY,
         label=model.label,
         summary=model.summary,
         ticker=ticker,
-        project="GoodMoments3, mirrors `goodmoments3`",
+        project="Next2h, mirrors `next2h`",
         predicts=(
             "At the close of every bar from 09:34 to 13:59, **how far the price reaches up and "
             "down over the next two hours**: the highest high and the lowest low of the next 120 "
@@ -1027,8 +1027,8 @@ def _goodmoments3_spec(ticker: str) -> ModelSpec:
         ),
         family="Volatility clock" + "".join(f" + {lib} ({name})" for name, lib in with_trees),
         consumers=(
-            "Apple Trader — room strategy (GoodMoments3 rules)",
-            "Chart overlay — GoodMoments3 2-hour high and low, buy signals",
+            "Apple Trader — room strategy (Next2h rules)",
+            "Chart overlay — Next2h 2-hour high and low, buy signals",
         ),
         # what the trees split on (a whole-pool model takes 87 and reads 8: AAPL's low)
         features=tuple(dict.fromkeys([*(high.get("splits_on", high.get("features")) or []),
@@ -1065,7 +1065,7 @@ def _goodmoments3_spec(ticker: str) -> ModelSpec:
         requires=model.requires,
         available=available,
         unavailable_reason=reason,
-        caveat=_GOODMOMENTS3_CAVEATS.get(ticker.upper(), (
+        caveat=_NEXT2H_CAVEATS.get(ticker.upper(), (
             "Most of what can be known about the next two hours is the time of day and how "
             "volatile today has been: the models beat the volatility clock alone by little."
         )),
@@ -1246,7 +1246,7 @@ _BUILDERS = {
     apple_models.HIGHLOW_CHAIN_KEY: _highlow_chain_spec,
     apple_models.MEDIANMOVE_KEY: _medianmove_spec,
     apple_models.GOODMOMENTS_KEY: _goodmoments_spec,
-    apple_models.GOODMOMENTS3_KEY: _goodmoments3_spec,
+    apple_models.NEXT2H_KEY: _next2h_spec,
     INTRADAY_VOL_KEY: _intraday_vol_spec,
 }
 

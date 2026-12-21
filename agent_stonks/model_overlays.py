@@ -52,7 +52,7 @@ Ten overlays
                      draws what a *model* said, this one draws what an *agent*
                      would do about it, so it takes a configuration and asks
                      `apple_trader.session_levels` rather than deriving the
-                     levels itself. Under GoodMoments and GoodMoments3, which
+                     levels itself. Under GoodMoments and Next2h, which
                      rest no levels, it is the running agent's take and stop. Live, minutes no running agent rested them
                      (before ▶ Start, since ▶ Stop) are drawn gray.
 
@@ -130,7 +130,7 @@ HIGHLOW2_RANGE_KEY = "highlow2_range"
 HIGHLOW_CHAIN_RANGE_KEY = "highlow_chain_range"
 MEDIANMOVE_RANGE_KEY = "medianmove_range"
 GOODMOMENTS_SIGNAL_KEY = "goodmoments_signal"
-GOODMOMENTS3_RANGE_KEY = "goodmoments3_range"
+NEXT2H_RANGE_KEY = "next2h_range"
 
 
 @dataclass(frozen=True)
@@ -276,23 +276,23 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
             apple_models.GOODMOMENTS_KEY, apple_models.HIGHLOW_GOODMOMENTS_KEY,
         ),
     ),
-    GOODMOMENTS3_RANGE_KEY: ModelOverlay(
-        key=GOODMOMENTS3_RANGE_KEY,
-        label="GoodMoments3 2-hour high and low (buy signals)",
-        name="GoodMoments3",
+    NEXT2H_RANGE_KEY: ModelOverlay(
+        key=NEXT2H_RANGE_KEY,
+        label="Next2h 2-hour high and low (buy signals)",
+        name="Next2h",
         summary=(
-            "GoodMoments3's two forecasts, made at the close of every bar from 09:34 to 13:59: "
+            "Next2h's two forecasts, made at the close of every bar from 09:34 to 13:59: "
             "the highest high and the lowest low of the next two hours, from that bar's price, "
             "as a band -- and a ▲ on the candles at the bar where the room up first reaches the "
             "entry's multiple of the room down; its hover shows both rooms."
         ),
         requires=(
-            "SciPy (LightGBM for AMD's), the GoodMoments3 pack, Alpaca SIP and IEX minute bars "
+            "SciPy (LightGBM for AMD's), the Next2h pack, Alpaca SIP and IEX minute bars "
             "(with the pre-market; the peer's and the ETFs' where the pack reads them), the "
             "shared option cache and, for AMD, Yahoo's analyst actions"
         ),
-        tickers=apple_models.GOODMOMENTS3_TICKERS,
-        models=(apple_models.GOODMOMENTS3_KEY,),
+        tickers=apple_models.NEXT2H_TICKERS,
+        models=(apple_models.NEXT2H_KEY,),
     ),
     TRADER_LEVELS_KEY: ModelOverlay(
         key=TRADER_LEVELS_KEY,
@@ -679,12 +679,12 @@ def compute(
             )
         return memo["goodmoments"]
 
-    def goodmoments3_forecast() -> dict:
-        if "goodmoments3" not in memo:
-            memo["goodmoments3"] = _goodmoments3_forecast(
+    def next2h_forecast() -> dict:
+        if "next2h" not in memo:
+            memo["next2h"] = _next2h_forecast(
                 symbol, session, day, credentials, trader_config
             )
-        return memo["goodmoments3"]
+        return memo["next2h"]
 
     def trader_forecast() -> dict:
         model_key = trader_model(trader_config, symbol)
@@ -798,7 +798,7 @@ def compute(
                 getattr(recorded[1], "model_key", None)
             ) == apple_models.STRATEGY_PROBABILITY else None,
         ),
-        GOODMOMENTS3_RANGE_KEY: lambda: _goodmoments3_range_items(goodmoments3_forecast()),
+        NEXT2H_RANGE_KEY: lambda: _next2h_range_items(next2h_forecast()),
         TRADER_LEVELS_KEY: trader_items,
     }
 
@@ -1489,7 +1489,7 @@ def _resting_items(
 # The overlay that draws each per-minute model's signals.
 _SIGNAL_OVERLAYS = {
     apple_models.GOODMOMENTS_KEY: GOODMOMENTS_SIGNAL_KEY,
-    apple_models.GOODMOMENTS3_KEY: GOODMOMENTS3_RANGE_KEY,
+    apple_models.NEXT2H_KEY: NEXT2H_RANGE_KEY,
 }
 
 
@@ -1543,7 +1543,7 @@ def _signal_trader_items(
     symbol: str, recorded: "tuple[list[dict], object] | None", model_key: str,
     walked: "list[dict] | str | None" = None, idle: bool = False,
 ) -> "tuple[list[dict], str]":
-    """`trader_levels` under a per-minute model (GoodMoments, GoodMoments3):
+    """`trader_levels` under a per-minute model (GoodMoments, Next2h):
     the running agent's take and stop while it holds a position. It rests no buy or sell; its entries are the signals its own
     overlay draws.
 
@@ -1597,12 +1597,12 @@ def _signal_trader_items(
                 TRADER_LEVELS_KEY, "Take-profit", stamps, takes,
                 MODEL_OVERLAY_COLORS["trader_levels"], step=True,
                 note=(
-                    f"Apple Trader's take, {getattr(config, 'gm3_take_k', 0):g} × the forecast "
+                    f"Apple Trader's take, {getattr(config, 'next2h_take_k', 0):g} × the forecast "
                     "room up over the decision bar's close"
                 ),
             ))
         stop_note = (
-            f"Apple Trader's stop, {getattr(config, 'gm3_stop_k', 0):g} × the forecast room "
+            f"Apple Trader's stop, {getattr(config, 'next2h_stop_k', 0):g} × the forecast room "
             "down under the decision bar's close"
         )
     stops = [row.get("stop") for row in rows]
@@ -1764,41 +1764,41 @@ def _goodmoments_signal_items(
     return items, ""
 
 
-# --- GoodMoments3 -----------------------------------------------------------
+# --- Next2h -----------------------------------------------------------
 
 
-def _goodmoments3_forecast(
+def _next2h_forecast(
     symbol: str,
     session: pd.DataFrame,
     day: pd.Timestamp,
     credentials: "tuple[str, str] | None",
     config=None,
 ) -> dict:
-    """Every decision minute's GoodMoments3 forecasts of the session so far.
+    """Every decision minute's Next2h forecasts of the session so far.
 
     Each minute's is the one made at that bar's close from the model's own tape
     (SIP to 15 minutes back, IEX since), so a past session is drawn with what
     the model said at each minute and a live one with what it has said so far.
     The entry is the configured run's when the chart's configuration is a
-    GoodMoments3 one on this symbol, the symbol's notebook rule otherwise
+    Next2h one on this symbol, the symbol's notebook rule otherwise
     (AMD's 1.1, MU's 0.933, GOOG's 1.037, AAPL's 1.047: `apple_trader.gm_rules_for`).
 
     Returns `{"fc", "stamps", "rr", "problem"}`.
     """
     from .apple_trader import gm_rules_for
-    from .config import APPLE_TRADER_GM3_RR
+    from .config import APPLE_TRADER_NEXT2H_RR
 
-    model_key = apple_models.GOODMOMENTS3_KEY
-    rr = float(gm_rules_for(symbol, model_key).get("gm3_rr", APPLE_TRADER_GM3_RR))
+    model_key = apple_models.NEXT2H_KEY
+    rr = float(gm_rules_for(symbol, model_key).get("next2h_rr", APPLE_TRADER_NEXT2H_RR))
     if (config is not None and getattr(config, "model_key", None) == model_key
             and str(getattr(config, "ticker", symbol)).upper() == str(symbol).upper()):
-        rr = float(config.gm3_rr)
+        rr = float(config.next2h_rr)
     out = {"fc": None, "stamps": [], "rr": rr, "problem": ""}
     try:
         bundle = apple_models.load(model_key, symbol)
         if bundle is None:
             return {**out, "problem": apple_models.unavailable_reason(model_key, symbol)}
-        module = importlib.import_module(".goodmoments3_model", __package__)
+        module = importlib.import_module(".next2h_model", __package__)
         # Closed bars only: a live buffer's newest row can be the minute still
         # trading, whose forecast does not exist yet.
         closed = session[session.index + pd.Timedelta(minutes=1) <= pd.Timestamp(clock.now())]
@@ -1819,17 +1819,17 @@ def _goodmoments3_forecast(
     return {**out, "fc": fc, "stamps": [open_ts + pd.Timedelta(minutes=int(m)) for m in fc.index]}
 
 
-def _goodmoments3_range_items(result: dict) -> "tuple[list[dict], str]":
+def _next2h_range_items(result: dict) -> "tuple[list[dict], str]":
     """The next two hours' forecast high and low from each bar's price, and a ▲ at
     the first bar of each run where the room up is at least the entry's multiple
     of the room down -- where a flat run buys (a held one waits for its exit)."""
-    overlay = OVERLAYS[GOODMOMENTS3_RANGE_KEY]
+    overlay = OVERLAYS[NEXT2H_RANGE_KEY]
     if result["problem"]:
         return [], f"{overlay.label}: {result['problem']}"
     fc, stamps, rr = result["fc"], result["stamps"], float(result["rr"])
-    color = MODEL_OVERLAY_COLORS["goodmoments3"]
+    color = MODEL_OVERLAY_COLORS["next2h"]
     items: "list[dict]" = [_band(
-        GOODMOMENTS3_RANGE_KEY, "2-hour high and low", stamps,
+        NEXT2H_RANGE_KEY, "2-hour high and low", stamps,
         fc["pred_low"], fc["pred_high"], color,
         lower_label="Forecast 2-hour low", upper_label="Forecast 2-hour high",
         note="where the next two hours' high and low are forecast to land, from each "
@@ -1843,7 +1843,7 @@ def _goodmoments3_range_items(result: dict) -> "tuple[list[dict], str]":
         if not now or was:
             continue
         items.append(_event(
-            GOODMOMENTS3_RANGE_KEY,
+            NEXT2H_RANGE_KEY,
             f"Buy signal: room up {row['ratio']:.2f} × the room down",
             stamp, color, icon="▲", price=float(row["price"]), line=False,
             note=(
