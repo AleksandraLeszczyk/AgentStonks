@@ -939,6 +939,17 @@ _GOODMOMENTS3_CAVEATS = {
         "lost on validation, it turns negative at 3 bps a side, and it was positive in only 1 "
         "of 5 random seeds. Holding GOOG made +$1,356. No edge."
     ),
+    "AAPL": (
+        "The forecasts beat the per-minute median of past targets (−2.5% high, −2.6% low on "
+        "the 2026 test), but the high is the clock alone and the low only 0.3% better than "
+        "it. GOOG was tried as AAPL's peer and none of its features reaches either model. "
+        "AAPL's forecasts hardly ever show more room up than down (the ratio tops out at "
+        "1.015 on the test), so the long-only rule run here, declared before the test at "
+        "1.047, made no test trade, and none of its 45 rule sets made money on validation. "
+        "The notebook's headline rule sold short on 5 test sessions of high implied "
+        "volatility (+$404); holding AAPL made +$2,256. No long edge: lower the entry only "
+        "as an experiment."
+    ),
 }
 
 
@@ -972,15 +983,18 @@ def _goodmoments3_spec(ticker: str) -> ModelSpec:
     def described(side: dict, meta: dict) -> str:
         k = f"k = {float(side.get('k') or float('nan')):.4f}"
         lib, params = library(side), meta.get("params") or {}
+        feats, used = side.get("features") or [], side.get("splits_on")
+        on = (f"{len(feats)} features (its trees split on {len(used)}: {', '.join(used)})"
+              if used is not None and len(used) < len(feats) else f"{len(feats)} features")
         if lib == "lgb":
             return (f"LightGBM, {str(meta.get('objective', '?')).upper()} loss, on "
-                    f"{len(side['features'])} features, {params.get('num_leaves', '?')} leaves, "
+                    f"{on}, {params.get('num_leaves', '?')} leaves, "
                     f"{side.get('n_trees', '?')} trees, leaves of at least "
                     f"{params.get('min_child_samples', '?')} rows, learning rate "
                     f"{params.get('learning_rate', '?')}, {k}")
         if lib == "xgb":
             return (f"XGBoost, {str(meta.get('objective', '?')).upper()} loss, on "
-                    f"{len(side['features'])} features, depth {params.get('max_depth', '?')}, "
+                    f"{on}, depth {params.get('max_depth', '?')}, "
                     f"{side.get('n_trees', '?')} trees, child weight at least "
                     f"{params.get('min_child_weight', '?')}, learning rate "
                     f"{params.get('learning_rate', '?')}, {k}")
@@ -1016,7 +1030,9 @@ def _goodmoments3_spec(ticker: str) -> ModelSpec:
             "Apple Trader — room strategy (GoodMoments3 rules)",
             "Chart overlay — GoodMoments3 2-hour high and low, buy signals",
         ),
-        features=tuple(dict.fromkeys([*(high.get("features") or []), *(low.get("features") or [])])),
+        # what the trees split on (a whole-pool model takes 87 and reads 8: AAPL's low)
+        features=tuple(dict.fromkeys([*(high.get("splits_on", high.get("features")) or []),
+                                      *(low.get("splits_on", low.get("features")) or [])])),
         inputs=(
             "Today's session as the basic plan shows it at each bar's close — SIP to 15 minutes "
             "back, IEX since (IEX volume scaled to SIP's) — and this morning's pre-market the same "

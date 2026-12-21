@@ -1076,9 +1076,17 @@ APPLE_TRADER_GM3_HOLD_MINUTES = 120
 # 90th), kappa 1, lam 3 -> 318 test trades, 61% winners, +1.0 bps a trade, +$304 (Sharpe 0.32)
 # against +$1,356 holding GOOG; beats 87% of placebos, but 97% of its family lost on validation,
 # and at 3 bps a side it loses (-$332). Positive in 1 of 5 seeds (GOOG notebook 6): no edge.
+# AAPL (2026-12-20): AAPL notebook 5's headline on AMD's grid was rr 1.15, kappa 0.5, a 2x stop
+# on both sides -- all 35 test trades short, +$404 on 5 sessions of high implied volatility. Its
+# long-only rule on AAPL's own ratio (median 1.02 on validation, a few values only: the high is
+# the clock alone, the low the clock times 22 shallow trees) was declared BEFORE the test: rr
+# 1.047 (the 75th percentile), kappa 1, lam 3 -- none of the family's 45 rule sets made money on
+# validation (the pick lost $6 on 179 trades), and on the test it made NO trade: the refitted
+# models' ratio never passes 1.015. Holding AAPL made +$2,256. Kept as declared; not an edge.
 APPLE_TRADER_GM3_RULES_BY_TICKER = {
     "MU": {"gm3_rr": 0.933, "gm3_take_k": 1.0},
     "GOOG": {"gm3_rr": 1.037, "gm3_take_k": 1.0},
+    "AAPL": {"gm3_rr": 1.047, "gm3_take_k": 1.0},
 }
 # Flatten this many minutes before the close: the day-range forecast is a
 # statement about one session, and the momentum regime does not survive the

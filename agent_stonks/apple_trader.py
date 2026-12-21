@@ -469,7 +469,7 @@ def gm_rules_for(ticker: str, model_key: "str | None" = None) -> dict:
     (`config.APPLE_TRADER_GM_RULES_BY_TICKER`: NVDA's +0.10 entry, MU's +0.08
     entry and -0.02 exit), as `AppleTraderConfig` fields -- and GoodMoments3's
     where a stock's rule is not AMD's (`config.APPLE_TRADER_GM3_RULES_BY_TICKER`:
-    MU's and GOOG's long-only rules on their own ratios); empty for any other model or
+    MU's, GOOG's and AAPL's long-only rules on their own ratios); empty for any other model or
     symbol, which keep the fields' defaults. The stop is `gm_stop_for`'s. Not
     read by `AppleTraderConfig` itself: a stored record carries every field, so
     only a fresh configuration (`default_config`, `shipped_config`) asks."""

@@ -1,5 +1,5 @@
 """A stock's highest and lowest price over the next two hours, at every minute 09:35-14:00
-(GoodMoments3: AMD, MU and GOOG, each with its own models).
+(GoodMoments3: AMD, MU, GOOG and AAPL, each with its own models).
 
 FinNotebooks' `GoodMoments3` project fits two independent models of one question, asked at the
 close of every bar m from 09:34 (m = 4) to 13:59 (m = 269), so every window ends by 16:00:
@@ -14,8 +14,11 @@ by today's pace (the session's, the last hour's and yesterday's realised volatil
 norms) -- times what the trees add. Each stock's notebooks chose per side on validation: AMD's
 high is LightGBM on nine features and its low the clock times a constant; MU's is the mirror
 image, its high the clock alone and its low XGBoost on eight features; GOOG's as MU's, its low
-XGBoost on thirteen. Every feature these models read is computed here (`FEATURE_COLS`, plus the
-peer's correlation `corr_<peer>` and gap `<peer>_gap`, `peer_cols`).
+XGBoost on thirteen; AAPL's as MU's, its low LightGBM fitted on the whole pool of 87 features, of
+which its 22 trees split on eight. Every feature these models split on is computed here
+(`FEATURE_COLS`, plus the peer's correlation `corr_<peer>` and gap `<peer>_gap`, `peer_cols`); a
+feature a booster takes but never splits on is passed as missing (`splits_on`), which leaves its
+forecast as it is -- the export checks that on every row of the notebook's panel.
 
 Notebook 5's rule trades the two side by side: long when the forecast room up `U = up * ADR` is at
 least `rr` times the room down `D = dn * ADR`, a take at `close * exp(kappa * U)`, a stop at
@@ -67,7 +70,8 @@ What the live path has to supply
 --------------------------------
 * ~130 calendar days of SIP and IEX minute bars before the session (shared with
   GoodMoments: `minute_tapes.raw_history`): 22 sessions for the daily statistics and the
-  norms, and every option contract's 120-day window for the option row.
+  norms (61 where the 60-session move or range regime is read: MU, AAPL), and every option
+  contract's 120-day window for the option row.
 * Last night's option row (the call wall within 15% of spot, dealer gamma on a price grid, the
   30-day implied volatility), as GoodMoments builds and caches it (`goodmoments_model.positioning`).
 * Yahoo's analyst actions (`goodmoments_model.analysts`): the count of the last 7 days.
@@ -136,9 +140,11 @@ MARKET_OPEN_MIN = 9 * 60 + 30
 
 L = SIP_DELAY = 15
 # Sessions before the day the features read: the 20-session norm of yesterday's volatility,
-# shifted twice, reaches 21 back; the ADR 14, the norms 20 -- and the 60-day momentum (MU) 61.
+# shifted twice, reaches 21 back; the ADR 14, the norms 20 -- and the 60-day momentum (MU,
+# AAPL) 61, the 60-session range the ADR regime divides by (AAPL) 60.
 MIN_PRIOR_SESSIONS = 22
 MOM_60D_SESSIONS = 61
+LONG_WINDOW_COLS = {"mom_60d", "adr_regime"}
 # Asked for, in calendar days: the sessions above and the option contracts' 120-day windows
 # (the option row's strike band), as GoodMoments asks -- one cache serves both.
 HISTORY_CALENDAR_DAYS = 130
@@ -150,14 +156,19 @@ CACHE_LAYOUT = 2                    # 2: the pre-market bars carry their volume
 
 # --- what the shipped models read --------------------------------------------------------
 
-# The stock's own (AMD's high reads nine of them, MU's low six, GOOG's low ten), then the market's
-# and the sector's move today; the peer's correlation and gap (`peer_cols`) are the pack's own peer's.
+# The stock's own (AMD's high reads nine of them, MU's low six, GOOG's low ten, AAPL's low eight),
+# then the market's and the sector's move today; the peer's correlation and gap (`peer_cols`) are
+# the pack's own peer's.
 FEATURE_COLS = [
     "vol_clock", "n_actions_7d", "rv_sess", "rel_vol", "d_call_wall_s", "gex_1m", "d_low", "y_rv",
     "pm_range", "sig_fwd", "mom_1d", "mom_60d", "iv_adr", "pm_vol_rel",
     "rv_1h", "range_sofar", "d_y_open", "d_gamma_flip", "gex_15m", "pc_volume",
     "qqq_mom_today", "smh_mom_today",
+    "adr_regime", "y_range", "d_sma_c28",
 ]
+# The daily statistic (`daily_row`) behind each feature that is one, checked before a session.
+DAILY_KEYS = {"mom_1d": "mom_1d", "mom_60d": "mom_60d", "adr_regime": "adr_regime",
+              "y_range": "y_range", "d_sma_c28": "sma_c28"}
 CONTEXT_COLS = {"qqq_mom_today": "QQQ", "smh_mom_today": "SMH"}
 OPTION_COLS = {"d_call_wall_s", "gex_1m", "iv_adr", "d_gamma_flip", "gex_15m", "pc_volume"}
 ANALYST_COLS = {"n_actions_7d"}
@@ -238,12 +249,26 @@ def walk_xgb(model: dict, X) -> np.ndarray:
     return out
 
 
+def splits_on(side: dict) -> "list[str]":
+    """The features a side's trees split on, in its features' order: a LightGBM booster's with a
+    split in its first `n_trees` trees, an XGBoost export's named by an inner node; none for the
+    clock alone. A feature the trees never split on cannot move a forecast."""
+    feats = side["features"]
+    if side.get("library") == "lgb":
+        counts = side["booster"].feature_importance("split", iteration=side["n_trees"])
+        return [f for f, n in zip(feats, counts) if n > 0]
+    if side.get("library") == "xgb":
+        used = {int(i) for left, _, feat, _, _ in side["xgb"]["trees"] for i in feat[left != -1]}
+        return [f for i, f in enumerate(feats) if i in used]
+    return []
+
+
 def _side(spec: dict, allowed: "list[str] | None" = None) -> "dict | None":
-    """One side of the pack as the forecast reads it, or None when it reads a feature this module
-    does not compute, or its trees do not load (LightGBM not installed, a broken export) or name
-    other features."""
+    """One side of the pack as the forecast reads it, or None when its trees split on a feature
+    this module does not compute, or do not load (LightGBM not installed, a broken export) or name
+    other features, or the pack's own `splits_on` (written by the export) disagrees."""
     feats = list(spec.get("features") or [])
-    if set(feats) - set(allowed or FEATURE_COLS) or spec.get("scale") != "vol_clock":
+    if spec.get("scale") != "vol_clock":
         return None
     library = spec.get("library") or ("lgb" if spec.get("booster") else None)
     booster = xgb = None
@@ -265,7 +290,7 @@ def _side(spec: dict, allowed: "list[str] | None" = None) -> "dict | None":
                 return None
         else:
             return None
-    return {
+    side = {
         "features": feats,
         "k": float(spec["k"]),
         "g_floor": float(spec.get("g_floor", 1e-3)),
@@ -275,6 +300,12 @@ def _side(spec: dict, allowed: "list[str] | None" = None) -> "dict | None":
         "xgb": xgb,
         "meta": dict(spec.get("meta") or {}),
     }
+    side["splits_on"] = splits_on(side)
+    if set(side["splits_on"]) - set(allowed or FEATURE_COLS):
+        return None
+    if "splits_on" in spec and list(spec["splits_on"]) != side["splits_on"]:
+        return None
+    return side
 
 
 def _build_bundle(path: Path) -> "dict | None":
@@ -296,7 +327,7 @@ def _build_bundle(path: Path) -> "dict | None":
     high, low = _side(raw.get("high") or {}, allowed), _side(raw.get("low") or {}, allowed)
     if high is None or low is None:
         return None
-    read = set(high["features"]) | set(low["features"]) | {"vol_clock"}
+    read = set(high["splits_on"]) | set(low["splits_on"]) | {"vol_clock"}
     fomc = raw.get("fomc") or {}
     window = (high["meta"].get("trained_on") or [None, None])[-1]
     peer_read = [c for c in peer_cols(peer) if c in read]
@@ -323,7 +354,7 @@ def _build_bundle(path: Path) -> "dict | None":
         "reads_peer_corr": peer_col(peer) in peer_read,
         "reads_peer_gap": peer_gap_col(peer) in peer_read,
         "context": tuple(sym for col, sym in CONTEXT_COLS.items() if col in read),
-        "min_prior": MOM_60D_SESSIONS if "mom_60d" in read else MIN_PRIOR_SESSIONS,
+        "min_prior": MOM_60D_SESSIONS if read & LONG_WINDOW_COLS else MIN_PRIOR_SESSIONS,
         "trained_at": f"through {window}" if window else None,
         "created": raw.get("created"),
         "path": str(path),
@@ -424,8 +455,9 @@ def daily_row(daily: pd.DataFrame, day: pd.Timestamp) -> "dict[str, float]":
     """What the features read of the sessions before `day` (`build_grid`'s daily columns): the
     ADR, yesterday's realised volatility over its 20-session norm, the 20-session mean dollar
     volume gamma is scaled by, yesterday's and the last 60 sessions' moves (in ADRs, the 60-day
-    one over sqrt(60)) and yesterday's open. `daily` is every session's candle, half days
-    included."""
+    one over sqrt(60)), yesterday's open, the ADR over the 60-session mean range (`adr_regime`),
+    yesterday's range in ADRs (`y_range`) and the 28-session mean close (`d_sma_c28`'s
+    reference). `daily` is every session's candle, half days included."""
     d = _with_day(daily, day)
     lr = np.log(d["high"] / d["low"])
     adr = lr.rolling(ADR_WINDOW).mean().shift(1)
@@ -434,9 +466,14 @@ def daily_row(daily: pd.DataFrame, day: pd.Timestamp) -> "dict[str, float]":
     dc = d["close"]
     mom_1d = np.log(dc.shift(1) / dc.shift(2)) / adr
     mom_60d = np.log(dc.shift(1) / dc.shift(61)) / (adr * np.sqrt(60))
+    adr_regime = adr / lr.rolling(60).mean().shift(1)
+    y_range = lr.shift(1) / adr
+    sma_c28 = dc.rolling(28).mean().shift(1)
     return {"adr": float(adr.iloc[-1]), "y_rv": float(y_rv.iloc[-1]), "adv_dollar": float(adv.iloc[-1]),
             "mom_1d": float(mom_1d.iloc[-1]), "mom_60d": float(mom_60d.iloc[-1]),
-            "y_open": float(d["open"].shift(1).iloc[-1])}
+            "y_open": float(d["open"].shift(1).iloc[-1]),
+            "adr_regime": float(adr_regime.iloc[-1]), "y_range": float(y_range.iloc[-1]),
+            "sma_c28": float(sma_c28.iloc[-1])}
 
 
 def peer_corr(daily: pd.DataFrame, peer_daily: pd.DataFrame, day: pd.Timestamp) -> float:
@@ -620,6 +657,9 @@ def session_features(
         f["rel_vol"] = s["cum_vol"] / norms["cum_vol"]
         f["mom_1d"] = float(drow.get("mom_1d", np.nan))
         f["mom_60d"] = float(drow.get("mom_60d", np.nan))
+        f["adr_regime"] = float(drow.get("adr_regime", np.nan))
+        f["y_range"] = float(drow.get("y_range", np.nan))
+        f["d_sma_c28"] = np.log(c / float(drow.get("sma_c28", np.nan))) / adr
 
         if position is not None:
             f["d_call_wall"] = np.log(c / float(position.get("call_wall", np.nan))) / adr
@@ -662,15 +702,26 @@ def model_input(frame: pd.DataFrame, cols: "list[str] | None" = None) -> pd.Data
     return frame[list(cols)].astype("float32")
 
 
+def _tree_input(side: dict, X: pd.DataFrame) -> pd.DataFrame:
+    """The booster's columns in its order: the features its trees split on from `X`, every other
+    one missing (a whole-pool model's 79 unread features: AAPL's low)."""
+    used = set(side.get("splits_on", side["features"]))
+    return pd.DataFrame(
+        {c: X[c].to_numpy() if c in used else np.full(len(X), np.nan, dtype=np.float32)
+         for c in side["features"]},
+        index=X.index,
+    ).astype("float32")
+
+
 def predict_side(side: dict, X: pd.DataFrame) -> np.ndarray:
     """One side's forecast in ADRs: `k * vol_clock * clip(trees, floor)` on float32 features --
     `VolClockModel.predict`'s arithmetic, operand for operand (XGBoost's trees answer in float32,
     and so then does the product, as in the notebook)."""
     g = np.ones(len(X))
     if side.get("library") == "lgb":
-        g = side["booster"].predict(X[side["features"]], num_iteration=side["n_trees"])
+        g = side["booster"].predict(_tree_input(side, X), num_iteration=side["n_trees"])
     elif side.get("library") == "xgb":
-        g = walk_xgb(side["xgb"], X[side["features"]].to_numpy())
+        g = walk_xgb(side["xgb"], _tree_input(side, X).to_numpy())
     return side["k"] * X["vol_clock"].to_numpy() * np.clip(g, side["g_floor"], None)
 
 
@@ -678,7 +729,7 @@ def forecast_frame(bundle: dict, frame: pd.DataFrame) -> pd.DataFrame:
     """Both forecasts of the rows of `frame`: `up` and `dn` in ADRs, `U` and `D` the room up and
     down in log price (`trading.room`: times the ADR as the panel stores it), the forecast high
     and low in dollars from the bar's price, and the ratio the rule reads."""
-    reads = bundle.get("reads") or ["vol_clock", *bundle["high"]["features"], *bundle["low"]["features"]]
+    reads = bundle.get("reads") or ["vol_clock", *bundle["high"]["splits_on"], *bundle["low"]["splits_on"]]
     X = model_input(frame, list(dict.fromkeys(["vol_clock", *reads])))
     out = pd.DataFrame(index=frame.index)
     out["price"] = frame["price"]
@@ -910,7 +961,7 @@ def _session_day(bundle: dict, symbol: str, day: pd.Timestamp, key: "str | None"
     drow = daily_row(daily, day)
     norms = minute_norms(minutes, report, day)
     reads = set(bundle.get("reads") or ())
-    wanted = ["adr", "y_rv", "adv_dollar"] + [c for c in ("mom_1d", "mom_60d") if c in reads]
+    wanted = ["adr", "y_rv", "adv_dollar"] + [key for col, key in DAILY_KEYS.items() if col in reads]
     missing = [c for c in wanted if not np.isfinite(drow[c])]
     if missing or not np.isfinite(norms["ev"]).all() or not np.isfinite(norms["cum_vol"]).all():
         raise ValueError(

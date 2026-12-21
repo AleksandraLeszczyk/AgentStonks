@@ -6,9 +6,10 @@ the room down), the take and the stop hung off the decision bar's close, the
 stop before the take, the two-hour clock, the decision again on the exit bar
 -- plus how the strategy is kept apart from the others (the signature, the
 settings, Orchestra, the tuning axes, a restart). `TestNotebookParity` drives
-the trader through each stock's test sessions (AMD's and MU's 199, GOOG's 184)
-on its notebook's own forecasts and bars and asks for the rule's test trades
-back (AMD's 68, MU's 420, GOOG's 318). The forecast itself is pinned by
+the trader through each stock's test sessions (AMD's and MU's 199, GOOG's and
+AAPL's 184) on its notebook's own forecasts and bars and asks for the rule's
+test trades back (AMD's 68, MU's 420, GOOG's 318; AAPL's rule makes none, so its
+pack's parity rule's 776). The forecast itself is pinned by
 `tests/test_goodmoments3_model.py`.
 """
 
@@ -358,12 +359,12 @@ class TestStrategy:
         with pytest.raises(ValueError):
             gm3_config(**{field: value})
 
-    def test_the_model_is_amds_mus_and_googs_and_runs_its_own_rules(self):
+    def test_the_model_is_amds_mus_googs_and_aapls_and_runs_its_own_rules(self):
         assert apple_models.strategy(apple_models.GOODMOMENTS3_KEY) == apple_models.STRATEGY_ROOM
-        for ticker in ("AMD", "MU", "GOOG"):
+        for ticker in ("AMD", "MU", "GOOG", "AAPL"):
             assert apple_models.GOODMOMENTS3_KEY in apple_models.keys_for(ticker)
-        assert apple_models.GOODMOMENTS3_KEY not in apple_models.keys_for("AAPL")
         assert apple_models.GOODMOMENTS3_KEY not in apple_models.keys_for("GOOGL")
+        assert apple_models.GOODMOMENTS3_KEY not in apple_models.keys_for("NVDA")
 
     def test_a_new_mu_run_starts_on_mus_long_only_rule(self):
         """MU's notebook picked a rule that mostly sells short; a new run starts on its
@@ -382,6 +383,15 @@ class TestStrategy:
         c = at.shipped_config("GOOG", apple_models.GOODMOMENTS3_KEY)
         assert (c.gm3_rr, c.gm3_take_k, c.gm3_stop_k, c.gm3_hold_minutes) == (1.037, 1.0, 3.0, 120)
         assert config_signature(c).startswith("goodmoments3_GOOG(rr=1.037,take=1U,stop=3D,hold=120m,")
+
+    def test_a_new_aapl_run_starts_on_aapls_long_only_rule(self):
+        """AAPL's notebook picked a rule that sold short on every trade; a new run starts on the
+        long-only rule on AAPL's own ratio its notebook declared before the test (which made no
+        test trade)."""
+        assert at.gm_rules_for("AAPL", apple_models.GOODMOMENTS3_KEY) == {"gm3_rr": 1.047, "gm3_take_k": 1.0}
+        c = at.shipped_config("AAPL", apple_models.GOODMOMENTS3_KEY)
+        assert (c.gm3_rr, c.gm3_take_k, c.gm3_stop_k, c.gm3_hold_minutes) == (1.047, 1.0, 3.0, 120)
+        assert config_signature(c).startswith("goodmoments3_AAPL(rr=1.047,take=1U,stop=3D,hold=120m,")
 
     def test_orchestra_does_not_race_it(self):
         assert apple_models.STRATEGY_ROOM not in orchestra.STRATEGIES
@@ -445,6 +455,14 @@ class TestForm:
         assert (out.ticker, out.gm3_rr, out.gm3_take_k, out.gm3_stop_k) == ("GOOG", 1.037, 1.0, 3.0)
         assert app.number_input(key="t_gm3_rr_goodmoments3_GOOG").value == pytest.approx(1.037)
 
+    def test_aapl_opens_on_its_long_only_rule(self, app):
+        app.selectbox(key="t_ticker").select("AAPL").run()
+        app.selectbox(key="t_model_AAPL").select(apple_models.GOODMOMENTS3_KEY).run()
+        assert not app.exception, app.exception
+        out = app.session_state["out"]
+        assert (out.ticker, out.gm3_rr, out.gm3_take_k, out.gm3_stop_k) == ("AAPL", 1.047, 1.0, 3.0)
+        assert app.number_input(key="t_gm3_rr_goodmoments3_AAPL").value == pytest.approx(1.047)
+
     def test_its_numbers_reach_the_configuration(self, app):
         app.number_input(key="t_gm3_rr_goodmoments3_AMD").set_value(1.2).run()
         app.number_input(key="t_gm3_stop_k_goodmoments3_AMD").set_value(0.0).run()
@@ -459,18 +477,21 @@ class TestForm:
 GM3_DIR = Path(__file__).resolve().parents[2] / "FinNotebooks" / "GoodMoments3"
 GM_DATA = Path(__file__).resolve().parents[2] / "FinNotebooks" / "GoodMoments" / "data"
 # Per stock: its notebook's predictions, its GoodMoments minute bars, and how many test trades
-# the pack's rule made.
+# the pack's rule made -- or, where the pack carries a parity rule (AAPL's rule never trades on
+# the test), that rule's.
 PARITY = {
     "AMD": (GM3_DIR / "data", GM_DATA / "AMD" / "minutes.parquet", 68),
     "MU": (GM3_DIR / "data" / "MU", GM_DATA / "MU" / "minutes.parquet", 420),
     "GOOG": (GM3_DIR / "data" / "GOOG", GM_DATA / "GOOG" / "minutes.parquet", 318),
+    "AAPL": (GM3_DIR / "data" / "AAPL", GM_DATA / "minutes.parquet", 776),
 }
 
 
 class TestNotebookParity:
     @pytest.mark.parametrize("ticker", list(PARITY))
     def test_the_rules_test_trades_come_back(self, monkeypatch, state, ticker):
-        """The rule's test trades (AMD: notebook 5's pick; MU, GOOG: their long-only rules),
+        """The rule's test trades (AMD: notebook 5's pick; MU, GOOG: their long-only rules;
+        AAPL: its pack's parity rule, rr 1.0, since its own makes no test trade),
         decided bar by bar by the app's trader on the notebook's own forecasts
         (`pred_high`/`pred_low` × ADR, `trading.room`) and SIP bars: the same
         sessions, decision minutes, exit minutes and exit reasons. Fills differ
@@ -485,7 +506,10 @@ class TestNotebookParity:
         pack = apple_models.MODELS[apple_models.GOODMOMENTS3_KEY].path(ticker)
         if not ((pred_dir / "pred_high.parquet").exists() and minutes_path.exists() and pack.exists()):
             pytest.skip(f"needs FinNotebooks/GoodMoments3's {ticker} predictions, its minutes and the pack")
-        rules = json.loads(pack.read_text())["rules"]
+        raw = json.loads(pack.read_text())
+        rules, want = raw["rules"], raw["check"]["trades"]
+        if raw["check"].get("parity"):
+            rules, want = {**rules, **raw["check"]["parity"]["rule"]}, raw["check"]["parity"]["trades"]
         state.set_symbols([ticker])
         hi = pd.read_parquet(pred_dir / "pred_high.parquet")
         lo = pd.read_parquet(pred_dir / "pred_low.parquet")
@@ -496,7 +520,7 @@ class TestNotebookParity:
         pred = pred.assign(U=pred["pred_up"] * pred["adr"], D=pred["pred_dn"] * pred["adr"])
         bars = pd.read_parquet(minutes_path)
         days = sorted(pred["date"].unique())
-        want = pd.DataFrame(json.loads(pack.read_text())["check"]["trades"])
+        want = pd.DataFrame(want)
         assert len(want) == n_trades
 
         broker = FakeBroker(100.0)

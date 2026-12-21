@@ -1781,7 +1781,7 @@ def _goodmoments3_forecast(
     the model said at each minute and a live one with what it has said so far.
     The entry is the configured run's when the chart's configuration is a
     GoodMoments3 one on this symbol, the symbol's notebook rule otherwise
-    (AMD's 1.1, MU's 0.933, GOOG's 1.037: `apple_trader.gm_rules_for`).
+    (AMD's 1.1, MU's 0.933, GOOG's 1.037, AAPL's 1.047: `apple_trader.gm_rules_for`).
 
     Returns `{"fc", "stamps", "rr", "problem"}`.
     """
