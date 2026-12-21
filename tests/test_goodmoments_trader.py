@@ -379,16 +379,15 @@ class TestKeptApart:
         assert "highlow2_goodmoments" not in apple_models.keys_for(ticker)
         assert f"{ticker}:goodmoments" in orchestra.all_pairs()
 
-    def test_orchestra_offers_and_takes_it_but_not_goodmoments3(self):
-        # Since 2026-10-25 Orchestra races GoodMoments pairs too
-        # (tests/test_orchestra.py); GoodMoments3's rules it is not written for.
+    def test_orchestra_offers_and_takes_it_and_goodmoments3(self):
+        # Since 2026-10-25 Orchestra races GoodMoments pairs too, and since
+        # 2026-12-20 GoodMoments3 ones (tests/test_orchestra.py).
         assert {"AAPL:goodmoments", "AMD:goodmoments"} <= set(orchestra.all_pairs())
         assert orchestra.OrchestraConfig([gm_config()]).keys == ["AAPL:goodmoments"]
-        assert not [p for p in orchestra.all_pairs() if p.endswith(":goodmoments3")]
-        with pytest.raises(ValueError, match="runs its own"):
-            orchestra.OrchestraConfig(
-                [AppleTraderConfig(ticker="MU", model_key=apple_models.GOODMOMENTS3_KEY)]
-            )
+        assert "MU:goodmoments3" in orchestra.all_pairs()
+        assert orchestra.OrchestraConfig(
+            [AppleTraderConfig(ticker="MU", model_key=apple_models.GOODMOMENTS3_KEY)]
+        ).keys == ["MU:goodmoments3"]
 
     def test_tuning_offers_its_axes_only_on_it(self):
         from ml_lab import tuning

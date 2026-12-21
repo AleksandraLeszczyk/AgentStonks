@@ -5,8 +5,9 @@ model or market data: when a forecast is a buy (room up at least `gm3_rr` ×
 the room down), the take and the stop hung off the decision bar's close, the
 stop before the take, the two-hour clock, the decision again on the exit bar
 -- plus how the strategy is kept apart from the others (the signature, the
-settings, Orchestra, the tuning axes, a restart). `TestNotebookParity` drives
-the trader through each stock's test sessions (AMD's and MU's 199, GOOG's and
+settings, the tuning axes, a restart) and that Orchestra offers it.
+`TestNotebookParity` drives the trader through each stock's test sessions
+(AMD's and MU's 199, GOOG's and
 AAPL's 184) on its notebook's own forecasts and bars and asks for the rule's
 test trades back (AMD's 68, MU's 420, GOOG's 318; AAPL's rule makes none, so its
 pack's parity rule's 776). The forecast itself is pinned by
@@ -393,8 +394,13 @@ class TestStrategy:
         assert (c.gm3_rr, c.gm3_take_k, c.gm3_stop_k, c.gm3_hold_minutes) == (1.047, 1.0, 3.0, 120)
         assert config_signature(c).startswith("goodmoments3_AAPL(rr=1.047,take=1U,stop=3D,hold=120m,")
 
-    def test_orchestra_does_not_race_it(self):
-        assert apple_models.STRATEGY_ROOM not in orchestra.STRATEGIES
+    def test_orchestra_races_it(self):
+        """Since 2026-12-20 (the user's request): every stock with a pack is a pair."""
+        assert apple_models.STRATEGY_ROOM in orchestra.STRATEGIES
+        offered = orchestra.all_pairs()
+        for ticker in apple_models.GOODMOMENTS3_TICKERS:
+            assert f"{ticker}:{apple_models.GOODMOMENTS3_KEY}" in offered
+        assert orchestra.pair_fields(apple_models.GOODMOMENTS3_KEY) == orchestra.ROOM_PAIR_FIELDS
 
     def test_tuning_offers_only_its_own_axes(self):
         key = apple_models.GOODMOMENTS3_KEY

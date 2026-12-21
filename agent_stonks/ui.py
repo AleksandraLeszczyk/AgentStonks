@@ -2851,13 +2851,15 @@ def _orchestra_board(state: AppState) -> None:
     """Where every pair of today's Orchestra stands (`AppState.orchestra`):
     its status and how far its last close is above its buy level, counted in
     its own level unit so pairs at different prices compare -- and for a
-    GoodMoments pair its edge against the entry it needs."""
+    GoodMoments pair its edge against the entry it needs, for a GoodMoments3
+    pair its room ratio against its entry."""
     race = getattr(state, "orchestra", None) or {}
     board = race.get("board") or []
     if not board or state.llm_personality != ORCHESTRA_KEY:
         return
     split = race.get("mode") == "split"
     signals = any(row.get("kind") == "signal" for row in board)
+    rooms = any(row.get("kind") == "room" for row in board)
     holder = race.get("holder")
     labels = race.get("labels") or {}
     holders = [labels.get(k, k) for k in race.get("holders") or []]
@@ -2889,6 +2891,7 @@ def _orchestra_board(state: AppState) -> None:
                 "Buy": row["buy"],
                 "Sell": row["sell"],
                 **({"Edge": row.get("edge"), "Entry": row.get("entry")} if signals else {}),
+                **({"Room ratio": row.get("ratio"), "Entry ratio": row.get("rr")} if rooms else {}),
                 **({"Tuning $/session": row.get("profit_per_session")} if profits else {}),
                 **(
                     {
@@ -2933,6 +2936,15 @@ def _orchestra_board(state: AppState) -> None:
                 format="%+.3f",
                 help="The edge a GoodMoments pair's buy needs now — its entry, raised by its "
                 "circuit breaker after a stop.",
+            ),
+            "Room ratio": st.column_config.NumberColumn(
+                format="%.3f",
+                help="A GoodMoments3 pair's last forecast: the room up over the next two hours "
+                "÷ the room down.",
+            ),
+            "Entry ratio": st.column_config.NumberColumn(
+                format="%.3f",
+                help="The room ratio a GoodMoments3 pair's buy needs — its entry.",
             ),
         },
     )
@@ -4679,7 +4691,9 @@ _ORCHESTRA_COPY = dc_replace(
             "for in the Pre-Market tab; without it no pair is left out as bearish — the "
             "earnings calendar, and the opening gap on the daily ADR.\n"
             "- Ranks what is left by what a target exit pays as a share of the price "
-            "(`buy − sell` ADRs over the price; a GoodMoments pair's take), best first.\n"
+            "(`buy − sell` ADRs over the price; a GoodMoments pair's take; a GoodMoments3 "
+            "pair's take × the room up its first forecast typically gave on its notebook's "
+            "test sessions, since its own comes a bar after the pick), best first.\n"
             "- Nothing is read before the pick, so a GoodMoments pair — which could buy "
             "from 09:30 — trades from 09:34.\n"
             "- The Candidates tab shows the pick — provisional until 09:34, then the "
@@ -4715,6 +4729,23 @@ _ORCHESTRA_COPY = dc_replace(
             "- A stop pauses only that pair's buys for 15 bars; it does not stop the agent.\n"
             "- Read once, at ▶ Start."
         ),
+        "room_pairs": (
+            "The GoodMoments3 pairs forecast, at the close of every bar from **09:34 to "
+            "13:59**, how far the price reaches up and down over the next two hours — the "
+            "room up and the room down — and buy at the market when there is enough more "
+            "room up.\n\n"
+            "- **Entry** — the room up a buy needs, as a multiple of the room down.\n"
+            "- **Take / Stop** — the take as a share of the room up over the decision bar's "
+            "close, the stop as rooms down under it (0 = off).\n"
+            "- **Out after** — sold this many minutes after the decision if neither came.\n"
+            "- Each starts from the pair's base configuration, else its stock's shipped rule.\n"
+            "- **Budget %** (Split only) — the pair's share of the budget.\n"
+            "- The position size, the days off, the negative-gamma rule and the SPY breakers "
+            "below are Orchestra's. The time limit is not: the pair's own clock is Out after.\n"
+            "- A stop stands nothing down: the pair decides again on the same bar, as after "
+            "any sale.\n"
+            "- Read once, at ▶ Start."
+        ),
     },
     help={
         **_APPLE_TRADER_COPY.help,
@@ -4725,7 +4756,7 @@ _ORCHESTRA_COPY = dc_replace(
             "only one pair per symbol. When two buys fill on the same bar, the pair with the "
             "higher average profit a session in ML Lab's tuning goes first. A stop-out stands "
             "that pair down for the day and the others race on (a GoodMoments pair's stop "
-            "only pauses that pair).\n\n"
+            "only pauses that pair, a GoodMoments3 pair's not even that).\n\n"
             "**Split** — every pair trades at once, each on its own share of the budget "
             "(the Budget % column). A pair sizes every buy off the cash its share has "
             "left, and holds only the shares it bought itself. The budget is what the "
@@ -4741,7 +4772,8 @@ _ORCHESTRA_COPY = dc_replace(
             "The (ticker, model) pairs Orchestra watches — AAPL on HighLow and AAPL on "
             "HighLow2 are two pairs. Day-range pairs (HighLow, HighLow2) rest levels under "
             "their 9:35 forecast; GoodMoments pairs (GoodMoments and the hybrid on it) "
-            "buy on their edge. The defaults are the pairs ML Lab's "
+            "buy on their edge; GoodMoments3 pairs on their two-hour room up against room "
+            "down. The defaults are the pairs ML Lab's "
             "tuning has picked levels for. In a race, buys that fill on the same bar go "
             "to the pair with the higher average profit a session in ML Lab's tuning "
             "first (listed under the picker), whatever order they are picked in. Every "
@@ -4816,6 +4848,25 @@ _ORCHESTRA_COPY = dc_replace(
             "after the opening window a buy also needs the bar's close at or under the voting "
             "model's buy level — this × the pair's level unit under that model's predicted "
             "high, moved with the forecast through a breach."
+        ),
+        "pair_gm3_rr": (
+            "Per pair: buy when the forecast room up is at least this many times the room "
+            "down (both from the bar's close). Starts from the pair's base, else its stock's "
+            "shipped rule — AMD 1.1, MU 0.933, GOOG 1.037, AAPL 1.047 (AAPL's made no test "
+            "trade). Higher buys less often."
+        ),
+        "pair_gm3_take_k": (
+            "Per pair: sell when a bar trades this share of the forecast room up over the "
+            "decision bar's close. 0 switches it off."
+        ),
+        "pair_gm3_stop_k": (
+            "Per pair: sell when a bar trades this many forecast rooms down under the "
+            "decision bar's close. 0 switches it off. A stop stands nothing down: the pair "
+            "decides again on the same bar."
+        ),
+        "pair_gm3_hold_minutes": (
+            "Per pair: sold at the close of the bar this many minutes after the decision, "
+            "if neither the take nor the stop came — 120 is the forecasts' own two hours."
         ),
         "select_on": (
             "Off, Orchestra races every pair all day. On, it picks the day's "

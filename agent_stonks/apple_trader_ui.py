@@ -1467,8 +1467,8 @@ def orchestra_params(
     """
     from .orchestra import (
         MODE_LABELS, MODE_SPLIT,
-        build_orchestra_config, default_pairs, all_pairs, is_signal, pairs_widget, rank_pairs,
-        racer_key, racer_label, tuning_profits,
+        build_orchestra_config, default_pairs, all_pairs, is_room, is_signal, pairs_widget,
+        rank_pairs, racer_key, racer_label, tuning_profits,
     )
 
     available = {str(s).strip().upper() for s in (symbols or [])}
@@ -1510,16 +1510,18 @@ def orchestra_params(
     # to offer them to before anybody else.
     profits = None if split else tuning_profits()
     if profits is not None and len(pairs) > 1:
-        st.caption(profit_order_caption(pairs, profits, rank_pairs, racer_label))
+        # Escaped: two dollar amounts on one line are otherwise read as LaTeX.
+        st.caption(profit_order_caption(pairs, profits, rank_pairs, racer_label).replace("$", "\\$"))
     # The 09:34 pick narrows a race; a split trades every pair it is given.
     selection = None if split else selection_params(copy, briefing_choices)
 
     defaults = AppleTraderConfig()
     # The day-range pairs rest levels under a forecast; the GoodMoments pairs
-    # read an edge every bar -- each kind gets its own table, with its own
-    # columns.
+    # read an edge every bar, the GoodMoments3 pairs their room up and down --
+    # each kind gets its own table, with its own columns.
     ranged = [key for key in pairs if not is_signal(key)]
-    signals = [key for key in pairs if is_signal(key)]
+    signals = [key for key in pairs if is_signal(key) and not is_room(key)]
+    rooms = [key for key in pairs if is_room(key)]
     # An even split, rounded down to a tenth so it never adds up past 100.
     even = math.floor(1000.0 / len(pairs)) / 10.0
     levels: dict = {}
@@ -1603,6 +1605,8 @@ def orchestra_params(
         )
     if signals:
         levels.update(signal_pair_params(signals, copy, label, split, even, budget_pct))
+    if rooms:
+        levels.update(room_pair_params(rooms, copy, label, split, even, budget_pct))
     if split:
         total = sum(budget_pct.values())
         if total <= 100.0 + 1e-6:
@@ -1645,10 +1649,12 @@ def orchestra_params(
         until_revised = breaker_until_param(defaults, copy, rules, until_col)
         rules["no_buy_spy_fall_k"] = spy_fall_param(defaults, copy)
     else:
-        # GoodMoments pairs alone: what every pair shares is the size, the
-        # time limit, the rapid SPY drop exit, the days off, the negative-gamma
-        # rule and the SPY circuit breaker (`orchestra.SHARED_BY_ALL`); the rest is each
-        # pair's own.
+        # GoodMoments and GoodMoments3 pairs alone: what every pair shares is
+        # the size, the time limit, the rapid SPY drop exit, the days off, the
+        # negative-gamma rule and the SPY circuit breaker
+        # (`orchestra.SHARED_BY_ALL`); the rest is each pair's own. The time
+        # limit only while a GoodMoments pair is picked: GoodMoments3 has its
+        # own clock and reads none.
         sizing = {
             "position_pct": float(col_a.number_input(
                 "Position size (% of cash)",
@@ -1656,7 +1662,10 @@ def orchestra_params(
                 key=copy.key("dayrange_size"),
                 help=copy.help.get("position_pct"),
             )),
-            "time_limit_minutes": time_limit_param(defaults, copy, col_b),
+            "time_limit_minutes": (
+                time_limit_param(defaults, copy, col_b) if signals
+                else defaults.time_limit_minutes
+            ),
             "sell_on_spy_drop_k": spy_drop_param(defaults, copy),
         }
         rules = {
@@ -1779,6 +1788,73 @@ def signal_pair_params(
             ))
         numbers[key] = {
             name: int(value) if name == "gm_confirm_bars" else float(value)
+            for name, value in given.items()
+        }
+    return numbers
+
+
+def room_pair_params(
+    keys: "list[str]", copy: FormCopy, label, split: bool, even: float, budget_pct: dict,
+) -> "dict[str, dict]":
+    """Orchestra's GoodMoments3 pairs, one row each: the numbers Orchestra sets
+    on them (`orchestra.ROOM_PAIR_FIELDS`) -- how much more room up than down a
+    buy needs, the take and the stop as multiples of the two, and the clock --
+    each opening on the pair's own configuration (`default_config`: its base,
+    else the shipped rule for its stock), with the same limits as Apple
+    Trader's form (`room_params`). Everything else a GoodMoments3 pair trades
+    on is that configuration's. Under a split, the pair's share of the budget,
+    written into `budget_pct`. `label` names a pair's row.
+
+    Returns `{racer key: {field: value}}` for `build_orchestra_config`. Keyed
+    by model and ticker, with the pair's base digest, so a new base re-seeds
+    its row as it does the levels'."""
+    section("Room", copy.sections.get("room_pairs"))
+    widths = [1.9, 1, 1, 1, 1] + ([1] if split else [])
+    head = st.columns(widths)
+    head[0].caption("Pair")
+    head[1].caption("Entry", help=copy.help.get("pair_gm3_rr"))
+    head[2].caption("Take", help=copy.help.get("pair_gm3_take_k"))
+    head[3].caption("Stop", help=copy.help.get("pair_gm3_stop_k"))
+    head[4].caption("Out after", help=copy.help.get("pair_gm3_hold_minutes"))
+    if split:
+        head[-1].caption("Budget %", help=copy.help.get("pair_budget_pct"))
+    numbers: "dict[str, dict]" = {}
+    for key in keys:
+        ticker, _, model_key = key.partition(":")
+        pair = default_config(ticker, model_key)
+        suffix = pair_suffix(model_key, ticker)
+        row = st.columns(widths, vertical_alignment="center")
+        row[0].markdown(label(key))
+        given = {
+            "gm3_rr": row[1].number_input(
+                f"{key} entry", min_value=0.5, max_value=3.0, value=float(pair.gm3_rr),
+                step=0.01, format="%.3f", key=copy.key(f"gm3_rr_{model_key}_{ticker}{suffix}"),
+                label_visibility="collapsed",
+            ),
+            "gm3_take_k": row[2].number_input(
+                f"{key} take", min_value=0.0, max_value=2.0, value=float(pair.gm3_take_k),
+                step=0.05, format="%.2f", key=copy.key(f"gm3_take_k_{model_key}_{ticker}{suffix}"),
+                label_visibility="collapsed",
+            ),
+            "gm3_stop_k": row[3].number_input(
+                f"{key} stop", min_value=0.0, max_value=6.0, value=float(pair.gm3_stop_k),
+                step=0.25, format="%.2f", key=copy.key(f"gm3_stop_k_{model_key}_{ticker}{suffix}"),
+                label_visibility="collapsed",
+            ),
+            "gm3_hold_minutes": row[4].number_input(
+                f"{key} out after", min_value=1, max_value=390, value=int(pair.gm3_hold_minutes),
+                step=5, key=copy.key(f"gm3_hold_minutes_{model_key}_{ticker}{suffix}"),
+                label_visibility="collapsed",
+            ),
+        }
+        if split:
+            budget_pct[key] = float(row[-1].number_input(
+                f"{key} budget %", min_value=0.5, max_value=100.0, value=even, step=5.0,
+                format="%.1f", key=copy.key(f"budget_pct_{model_key}_{ticker}"),
+                label_visibility="collapsed",
+            ))
+        numbers[key] = {
+            name: int(value) if name == "gm3_hold_minutes" else float(value)
             for name, value in given.items()
         }
     return numbers

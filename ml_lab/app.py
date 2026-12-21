@@ -4680,7 +4680,7 @@ def _render_ml_orchestra(keys: "list[str]", ticked: "list[int]", window: str) ->
     if left_out:
         st.caption(
             f":material/warning: {', '.join(racer_label(k) for k in left_out)} cannot race "
-            "in Orchestra — GoodMoments3 drives its own rules — so Set Orchestra leaves "
+            "in Orchestra, so Set Orchestra leaves "
             f"{'it' if len(left_out) == 1 else 'them'} out."
         )
     done = st.session_state.pop(_ML_ORCHESTRA_DONE, None)
