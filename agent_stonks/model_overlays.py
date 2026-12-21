@@ -287,8 +287,9 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
             "entry's multiple of the room down; its hover shows both rooms."
         ),
         requires=(
-            "LightGBM, SciPy, the GoodMoments3 pack, Alpaca SIP and IEX minute bars (with the "
-            "pre-market), the shared option cache and Yahoo's analyst actions"
+            "SciPy (LightGBM for AMD's), the GoodMoments3 pack, Alpaca SIP and IEX minute bars "
+            "(with the pre-market; the peer's and the ETFs' where the pack reads them), the "
+            "shared option cache and, for AMD, Yahoo's analyst actions"
         ),
         tickers=apple_models.GOODMOMENTS3_TICKERS,
         models=(apple_models.GOODMOMENTS3_KEY,),
@@ -1780,7 +1781,7 @@ def _goodmoments3_forecast(
     the model said at each minute and a live one with what it has said so far.
     The entry is the configured run's when the chart's configuration is a
     GoodMoments3 one on this symbol, the symbol's notebook rule otherwise
-    (AMD's 1.1, MU's 0.933: `apple_trader.gm_rules_for`).
+    (AMD's 1.1, MU's 0.933, GOOG's 1.037: `apple_trader.gm_rules_for`).
 
     Returns `{"fc", "stamps", "rr", "problem"}`.
     """

@@ -36,15 +36,16 @@ them:
                      `kind="goodmoments"` and the forecasts come from
                      `goodmoments_model` (NVDA's and MU's own features from
                      `goodmoments_context`).
-`goodmoments3`       GoodMoments3 (2026-12-18, AMD and MU): two forecasts at the
+`goodmoments3`       GoodMoments3 (2026-12-18, AMD and MU; GOOG 2026-12-20): two forecasts at the
                      close of every bar from 09:34 to 13:59 -- the highest high
                      and the lowest low of the next two hours -- each the
                      volatility clock (the variance usually still to come,
                      scaled by today's pace) times what a model adds. It drives
                      its own rule set (`STRATEGY_ROOM`): buy when the room up is
-                     at least `gm3_rr` times the room down (AMD 1.1, MU 0.933),
-                     a take at 0.75 (MU 1) of the room up, a stop at 3 times the
-                     room down, out after the two hours (`apple_trader.gm_rules_for`).
+                     at least `gm3_rr` times the room down (AMD 1.1, MU 0.933,
+                     GOOG 1.037), a take at 0.75 (MU, GOOG 1) of the room up, a
+                     stop at 3 times the room down, out after the two hours
+                     (`apple_trader.gm_rules_for`).
                      Its bundle carries `kind="goodmoments3"` and the forecasts
                      come from `goodmoments3_model`.
 `highlow_chain`      HighLow Chain (2026-11-04): HighLow2's forecast at 9:35,
@@ -185,10 +186,11 @@ GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "AMD", "NVDA", "MU")
 # Which symbols GoodMoments3 has a pack for (`goodmoments3_<TICKER>.json`, written
 # by `GoodMoments3/scripts/export_app_model.py` from the notebooks' two saved
 # models): AMD and MU (each fitted through 2025-12-31, scored on 1 Jan - 16 Oct
-# 2026, saved 2026-12-18). Adding one is this tuple plus its pack in
+# 2026, saved 2026-12-18) and GOOG (fitted through 2025-12-31, scored on 2 Jan -
+# 25 Sep 2026, saved 2026-12-20). Adding one is this tuple plus its pack in
 # `Code/Models` -- and a check that both sides read only
 # `goodmoments3_model.mirrored(peer)` (`_build_bundle` refuses one that does not).
-GOODMOMENTS3_TICKERS = ("AMD", "MU")
+GOODMOMENTS3_TICKERS = ("AMD", "MU", "GOOG")
 
 # HighLow + GoodMoments: wherever both are fitted -- AMD first (2026-11-05),
 # then AAPL, NVDA and MU the same day.
@@ -661,17 +663,26 @@ MODELS: "dict[str, AppleModel]" = {
             "mirror image -- the high is the clock alone, the low adds XGBoost on seven more "
             "(implied volatility, the 60-day and yesterday's moves, pre-market volume, the "
             "correlation with LRCX, SMH's move today, the volatility still to come); each misses "
-            "by 71-76 bps. It drives its own rules: buy when the room up is at least a set "
+            "by 71-76 bps. GOOG: as MU, the high the clock alone, the low XGBoost on twelve more "
+            "(the session's range, volatility and volume, the distance to yesterday's open and to "
+            "the gamma flip, dealer gamma over 15 minutes, put/call volume, GOOGL's gap, QQQ's and "
+            "SMH's moves today, pre-market volume, yesterday's volatility); each misses by about "
+            "32 bps, and on the test the low model is 1.3% worse than the clock alone. It drives "
+            "its own rules: buy when the room up is at least a set "
             "multiple of the room down, a take at a share of the room up, a stop at a multiple of "
             "the room down, otherwise out after the two hours. AMD (1.1, 0.75, 3): 68 test "
             "trades, +$1,049 at $10,000 a trade (Sharpe 1.52) against +$2,164 holding AMD. MU "
             "(0.933, 1, 3 -- long only, picked after its headline rule's test, which sold short): "
-            "420 trades, +$884 (Sharpe 0.31) against +$3,803 holding MU, no edge beyond luck."
+            "420 trades, +$884 (Sharpe 0.31) against +$3,803 holding MU, no edge beyond luck. "
+            "GOOG (1.037, 1, 3 -- long only, declared before the test; its headline rule sold "
+            "short): 318 trades, +$304 (Sharpe 0.32) against +$1,356 holding GOOG; at 3 bps a "
+            "side it loses, no edge."
         ),
         requires=(
-            "The exported pack (goodmoments3_<TICKER>.json; LightGBM for AMD's, SciPy for both), "
+            "The exported pack (goodmoments3_<TICKER>.json; LightGBM for AMD's, SciPy for all), "
             "Alpaca credentials for ~130 days of SIP and IEX minute bars (MU: LRCX's and SMH's "
-            "too), today's live ones and this morning's pre-market (MU: the 20 sessions' before), "
+            "too; GOOG: GOOGL's, QQQ's and SMH's), today's live ones and this morning's "
+            "pre-market (MU, GOOG: the 20 sessions' before), "
             "the shared option cache (the contract list and daily option bars) and, for AMD, "
             "Yahoo's analyst actions"
         ),

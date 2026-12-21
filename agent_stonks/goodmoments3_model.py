@@ -1,5 +1,5 @@
 """A stock's highest and lowest price over the next two hours, at every minute 09:35-14:00
-(GoodMoments3: AMD and MU, each with its own models).
+(GoodMoments3: AMD, MU and GOOG, each with its own models).
 
 FinNotebooks' `GoodMoments3` project fits two independent models of one question, asked at the
 close of every bar m from 09:34 (m = 4) to 13:59 (m = 269), so every window ends by 16:00:
@@ -13,8 +13,9 @@ clock* -- the variance usually still to come over the next 120 minutes at this t
 by today's pace (the session's, the last hour's and yesterday's realised volatility against their
 norms) -- times what the trees add. Each stock's notebooks chose per side on validation: AMD's
 high is LightGBM on nine features and its low the clock times a constant; MU's is the mirror
-image, its high the clock alone and its low XGBoost on eight features. Every feature either model
-may read is computed here (`FEATURE_COLS`, plus the peer's correlation `corr_<peer>`).
+image, its high the clock alone and its low XGBoost on eight features; GOOG's as MU's, its low
+XGBoost on thirteen. Every feature these models read is computed here (`FEATURE_COLS`, plus the
+peer's correlation `corr_<peer>` and gap `<peer>_gap`, `peer_cols`).
 
 Notebook 5's rule trades the two side by side: long when the forecast room up `U = up * ADR` is at
 least `rr` times the room down `D = dn * ADR`, a take at `close * exp(kappa * U)`, a stop at
@@ -72,9 +73,17 @@ What the live path has to supply
 * Yahoo's analyst actions (`goodmoments_model.analysts`): the count of the last 7 days.
 * This morning's SIP and IEX pre-market bars, 04:00-09:29 -- and, for the pre-market volume
   against its norm (MU), SIP's pre-market of the 20 sessions before (cached once each).
-* The peer's SIP history (LRCX for MU: the 20-session correlation of daily returns) and the
-  sector ETF's (SMH: its move today in units of its usual variance, on its own live tape).
+* The peer's SIP history (LRCX for MU: the 20-session correlation of daily returns; GOOGL for
+  GOOG: its ADR and last close, against which its opening gap is read on its own live tape) and
+  the market's and sector ETF's (QQQ, SMH: the move today in units of the usual variance, on
+  their own live tapes).
 * This session's SIP bars through t-15 and IEX bars through t.
+
+On the joined tape a session's open is IEX's first bar until SIP's covers it (bar 15), then SIP's,
+so the peer's gap -- a constant of the day in the notebook -- can move once at 09:45 by IEX's
+opening print against SIP's. The gamma flip -- the zero crossing of dealer gamma nearest the
+spot -- is read off last night's gamma grid (`gamma_flip`), as GoodMoments' `options.positioning`
+finds it.
 """
 
 from __future__ import annotations
@@ -103,7 +112,7 @@ from . import market_hours  # noqa: E402
 from .model_store import ModelStore  # noqa: E402
 
 MODEL_PATH_ENV = "APPLE_GOODMOMENTS3_MODEL"
-# The one symbol the notebook fitted (`apple_models.GOODMOMENTS3_TICKERS`).
+# The first symbol the notebook fitted, and the default pack (`apple_models.GOODMOMENTS3_TICKERS`).
 DEFAULT_TICKER = "AMD"
 TZ = "America/New_York"
 PACK_LAYOUT = 1
@@ -141,15 +150,16 @@ CACHE_LAYOUT = 2                    # 2: the pre-market bars carry their volume
 
 # --- what the shipped models read --------------------------------------------------------
 
-# The stock's own (AMD's high reads nine of them, MU's low six), then the market's and the sector's
-# move today; the peer's correlation (`peer_col`) is the pack's own peer.
+# The stock's own (AMD's high reads nine of them, MU's low six, GOOG's low ten), then the market's
+# and the sector's move today; the peer's correlation and gap (`peer_cols`) are the pack's own peer's.
 FEATURE_COLS = [
     "vol_clock", "n_actions_7d", "rv_sess", "rel_vol", "d_call_wall_s", "gex_1m", "d_low", "y_rv",
     "pm_range", "sig_fwd", "mom_1d", "mom_60d", "iv_adr", "pm_vol_rel",
+    "rv_1h", "range_sofar", "d_y_open", "d_gamma_flip", "gex_15m", "pc_volume",
     "qqq_mom_today", "smh_mom_today",
 ]
 CONTEXT_COLS = {"qqq_mom_today": "QQQ", "smh_mom_today": "SMH"}
-OPTION_COLS = {"d_call_wall_s", "gex_1m", "iv_adr"}
+OPTION_COLS = {"d_call_wall_s", "gex_1m", "iv_adr", "d_gamma_flip", "gex_15m", "pc_volume"}
 ANALYST_COLS = {"n_actions_7d"}
 PREMARKET_COLS = {"pm_range", "pm_vol_rel"}
 
@@ -159,9 +169,19 @@ def peer_col(peer: "str | None") -> "str | None":
     return f"corr_{peer.lower()}" if peer else None
 
 
+def peer_gap_col(peer: "str | None") -> "str | None":
+    """The peer's opening-gap column (`build_grid`'s `<peer>_gap`)."""
+    return f"{peer.lower()}_gap" if peer else None
+
+
+def peer_cols(peer: "str | None") -> "list[str]":
+    """The peer features mirrored here: its correlation and its gap."""
+    return [peer_col(peer), peer_gap_col(peer)] if peer else []
+
+
 def mirrored(peer: "str | None" = None) -> "list[str]":
     """Every feature a pack with this peer may read."""
-    return FEATURE_COLS + ([peer_col(peer)] if peer else [])
+    return FEATURE_COLS + peer_cols(peer)
 
 
 # --- the saved pack -------------------------------------------------------------------------
@@ -279,6 +299,7 @@ def _build_bundle(path: Path) -> "dict | None":
     read = set(high["features"]) | set(low["features"]) | {"vol_clock"}
     fomc = raw.get("fomc") or {}
     window = (high["meta"].get("trained_on") or [None, None])[-1]
+    peer_read = [c for c in peer_cols(peer) if c in read]
     return {
         "kind": "goodmoments3",
         "high": high,
@@ -298,7 +319,9 @@ def _build_bundle(path: Path) -> "dict | None":
         "reads_analysts": bool(read & ANALYST_COLS),
         "reads_premarket": bool(read & PREMARKET_COLS),
         "reads_pm_volume": "pm_vol_rel" in read,
-        "peer": peer if peer_col(peer) in read else None,
+        "peer": peer if peer_read else None,
+        "reads_peer_corr": peer_col(peer) in peer_read,
+        "reads_peer_gap": peer_gap_col(peer) in peer_read,
         "context": tuple(sym for col, sym in CONTEXT_COLS.items() if col in read),
         "min_prior": MOM_60D_SESSIONS if "mom_60d" in read else MIN_PRIOR_SESSIONS,
         "trained_at": f"through {window}" if window else None,
@@ -400,8 +423,9 @@ def _with_day(daily: pd.DataFrame, day: pd.Timestamp) -> pd.DataFrame:
 def daily_row(daily: pd.DataFrame, day: pd.Timestamp) -> "dict[str, float]":
     """What the features read of the sessions before `day` (`build_grid`'s daily columns): the
     ADR, yesterday's realised volatility over its 20-session norm, the 20-session mean dollar
-    volume gamma is scaled by, and yesterday's and the last 60 sessions' moves (in ADRs, the
-    60-day one over sqrt(60)). `daily` is every session's candle, half days included."""
+    volume gamma is scaled by, yesterday's and the last 60 sessions' moves (in ADRs, the 60-day
+    one over sqrt(60)) and yesterday's open. `daily` is every session's candle, half days
+    included."""
     d = _with_day(daily, day)
     lr = np.log(d["high"] / d["low"])
     adr = lr.rolling(ADR_WINDOW).mean().shift(1)
@@ -411,7 +435,8 @@ def daily_row(daily: pd.DataFrame, day: pd.Timestamp) -> "dict[str, float]":
     mom_1d = np.log(dc.shift(1) / dc.shift(2)) / adr
     mom_60d = np.log(dc.shift(1) / dc.shift(61)) / (adr * np.sqrt(60))
     return {"adr": float(adr.iloc[-1]), "y_rv": float(y_rv.iloc[-1]), "adv_dollar": float(adv.iloc[-1]),
-            "mom_1d": float(mom_1d.iloc[-1]), "mom_60d": float(mom_60d.iloc[-1])}
+            "mom_1d": float(mom_1d.iloc[-1]), "mom_60d": float(mom_60d.iloc[-1]),
+            "y_open": float(d["open"].shift(1).iloc[-1])}
 
 
 def peer_corr(daily: pd.DataFrame, peer_daily: pd.DataFrame, day: pd.Timestamp) -> float:
@@ -421,6 +446,37 @@ def peer_corr(daily: pd.DataFrame, peer_daily: pd.DataFrame, day: pd.Timestamp) 
     peer_close = peer_daily["close"].reindex(d.index)
     corr = np.log(d["close"]).diff().rolling(NORM_SESSIONS).corr(np.log(peer_close).diff()).shift(1)
     return float(corr.iloc[-1])
+
+
+def peer_row(daily: pd.DataFrame, peer_daily: pd.DataFrame, day: pd.Timestamp) -> "dict[str, float]":
+    """What the peer's gap reads of the sessions before `day`: the peer's own ADR and its last
+    close, from its candles on the stock's sessions (`build_grid`'s `p_daily`, reindexed onto
+    them, so a session the peer missed is a missing row)."""
+    d = _with_day(daily, day)
+    p = peer_daily.reindex(d.index)
+    adr = np.log(p["high"] / p["low"]).rolling(ADR_WINDOW).mean().shift(1)
+    return {"adr": float(adr.iloc[-1]), "y_close": float(p["close"].shift(1).iloc[-1])}
+
+
+def peer_gap(s_open: np.ndarray, prow: dict) -> np.ndarray:
+    """The peer's opening gap in its own ADRs (`build_grid`'s `<peer>_gap`), per minute as its
+    open is known at the bar's close (`goodmoments_model.session_stats`' `s_open`)."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.log(np.asarray(s_open, dtype=float) / prow["y_close"]) / prow["adr"]
+
+
+def gamma_flip(position: dict) -> float:
+    """The price where last night's dealer gamma changes sign nearest the spot, linear between
+    the two grid points around the crossing, NaN when it never does (GoodMoments'
+    `options.positioning`'s `gamma_flip`, read off the row's `gex` grid)."""
+    gex = np.asarray(position["gex"], dtype=float)
+    grid = _gm().GEX_GRID
+    cross = np.where(np.diff(np.sign(gex)) != 0)[0]
+    if not len(cross):
+        return float("nan")
+    i = cross[np.argmin(np.abs(grid[cross]))]
+    x = grid[i] - gex[i] * (grid[i + 1] - grid[i]) / (gex[i + 1] - gex[i])
+    return float(position["spot"] * np.exp(x))
 
 
 def pm_volume_norm(volumes: "list[float]") -> float:
@@ -535,8 +591,8 @@ def session_features(
     `minute_norms`, `ratio` today's FOMC scaling (None on any other day), `position` last night's
     option row (None: the option columns NaN), `events` the analyst table (None: NaN) and `pm`
     the pre-market's `premarket_extremes` (None: NaN). `extra` are columns made from other
-    tapes, per minute or for the day -- `pm_vol_rel`, `corr_<peer>`, `smh_mom_today` -- written
-    as given."""
+    tapes, per minute or for the day -- `pm_vol_rel`, `corr_<peer>`, `<peer>_gap`,
+    `qqq_mom_today`, `smh_mom_today` -- written as given."""
     n = SESSION_MINUTES
     minute = np.arange(n)
     adr = float(drow["adr"])
@@ -559,6 +615,8 @@ def session_features(
         pace = np.clip(np.cbrt(f["rv_sess"] * f["rv_1h"] * f["y_rv"]), *PACE_CLIP)
         f["vol_clock"] = f["sig_fwd"] * pace
         f["d_low"] = np.log(c / s["lo"]) / adr
+        f["range_sofar"] = np.log(s["hi"] / s["lo"]) / adr
+        f["d_y_open"] = np.log(c / float(drow.get("y_open", np.nan))) / adr
         f["rel_vol"] = s["cum_vol"] / norms["cum_vol"]
         f["mom_1d"] = float(drow.get("mom_1d", np.nan))
         f["mom_60d"] = float(drow.get("mom_60d", np.nan))
@@ -570,10 +628,16 @@ def session_features(
             g0, dg = gex_grid[0], gex_grid[1] - gex_grid[0]
             x = np.clip((np.log(c / position["spot"]) - g0) / dg, 0, len(gex_grid) - 1 - 1e-9)
             i = np.nan_to_num(np.floor(x)).astype(int)
-            f["gex_1m"] = (grid[i] * (1 - (x - i)) + grid[i + 1] * (x - i)) / float(drow["adv_dollar"])
+            gex = (grid[i] * (1 - (x - i)) + grid[i + 1] * (x - i)) / float(drow["adv_dollar"])
+            f["gex_1m"] = gex
+            # the mean of the last 15 bars' (from the open when fewer), `build_grid`'s nancumsum
+            f["gex_15m"] = _past_sum(np.nancumsum(gex), 15) / np.minimum(minute + 1, 15)
+            f["d_gamma_flip"] = np.log(c / gamma_flip(position)) / adr
+            f["pc_volume"] = np.log(float(position.get("pc_volume", np.nan)))
             f["iv_adr"] = float(position.get("iv_30d", np.nan)) / np.sqrt(252) / adr
         else:
-            f["d_call_wall"] = f["gex_1m"] = f["iv_adr"] = np.nan
+            f["d_call_wall"] = f["gex_1m"] = f["gex_15m"] = f["d_gamma_flip"] = np.nan
+            f["pc_volume"] = f["iv_adr"] = np.nan
         f["d_call_wall_s"] = f["d_call_wall"] / f["vol_clock"]
 
         if events is not None and len(events):
@@ -593,7 +657,8 @@ def model_input(frame: pd.DataFrame, cols: "list[str] | None" = None) -> pd.Data
     """The features as the notebook's panel stores them, and its trees were fitted on: float32.
     `cols` are the ones wanted (default: every mirrored one `frame` has, a peer's included)."""
     if cols is None:
-        cols = [c for c in frame.columns if c in FEATURE_COLS or str(c).startswith("corr_")]
+        cols = [c for c in frame.columns
+                if c in FEATURE_COLS or str(c).startswith("corr_") or str(c).endswith("_gap")]
     return frame[list(cols)].astype("float32")
 
 
@@ -793,6 +858,8 @@ class _Day:
     premarket_complete: bool = False
     pm_norm: float = float("nan")
     corr: float = float("nan")
+    peer_day: "dict | None" = None      # the peer's ADR and last close (`peer_row`), for its gap
+    peer_k: float = float("nan")
     context: "dict[str, dict]" = field(default_factory=dict)
     notes: "list[str]" = field(default_factory=list)
 
@@ -858,9 +925,16 @@ def _session_day(bundle: dict, symbol: str, day: pd.Timestamp, key: "str | None"
         peer = bundle["peer"]
         peer_raw = _tapes().raw_history(peer, before - timedelta(days=HISTORY_CALENDAR_DAYS), before, key, secret)
         peer_minutes, _ = _gm().clean_sessions(peer_raw["sip"], min_bars=0)
-        built.corr = peer_corr(daily, _gm().daily_candles(peer_minutes), day)
-        if not np.isfinite(built.corr):
-            raise ValueError(f"{peer}'s history before {day.date()} has gaps: no 20-session correlation.")
+        peer_daily = _gm().daily_candles(peer_minutes)
+        if bundle.get("reads_peer_corr", True):
+            built.corr = peer_corr(daily, peer_daily, day)
+            if not np.isfinite(built.corr):
+                raise ValueError(f"{peer}'s history before {day.date()} has gaps: no 20-session correlation.")
+        if bundle.get("reads_peer_gap"):
+            built.peer_day = peer_row(daily, peer_daily, day)
+            if not all(np.isfinite(list(built.peer_day.values()))):
+                raise ValueError(f"{peer}'s history before {day.date()} has gaps: no ADR or last close.")
+            built.peer_k = _gm().iex_scale(peer_raw["sip"], peer_raw["iex"], report, day)
     for sym in bundle.get("context") or ():
         ctx_raw = _tapes().raw_history(sym, before - timedelta(days=HISTORY_CALENDAR_DAYS), before, key, secret)
         ctx_minutes, _ = _gm().clean_sessions(ctx_raw["sip"], min_bars=0)
@@ -969,7 +1043,12 @@ def session_forecasts(
         if bundle.get("reads_pm_volume"):
             extra["pm_vol_rel"] = premarket_volume(sip_pm, iex_pm, ctx.k, L) / ctx.pm_norm
     if bundle.get("peer"):
-        extra[peer_col(bundle["peer"])] = ctx.corr
+        peer = bundle["peer"]
+        if bundle.get("reads_peer_corr", True):
+            extra[peer_col(peer)] = ctx.corr
+        if bundle.get("reads_peer_gap"):
+            stats = _context_stats(peer, {"k": ctx.peer_k}, day, last, live, key, secret)
+            extra[peer_gap_col(peer)] = peer_gap(stats["s_open"], ctx.peer_day)
     for sym, inputs in ctx.context.items():
         extra[f"{sym.lower()}_mom_today"] = context_mom_today(
             _context_stats(sym, inputs, day, last, live, key, secret), inputs["ev"])
@@ -1055,8 +1134,8 @@ def is_fomc_scaled(bundle: dict, ticker: str, session_date,
 def warm(bundle: dict, ticker: str, session_date,
          key: "str | None" = None, secret: "str | None" = None) -> None:
     """Fill what the session's first forecast reads, ahead of it: the minute history (the
-    peer's and the sector ETF's too, and the past pre-markets, where the pack reads them), last
-    night's option table and the analyst table."""
+    peer's and the market's and sector ETF's too, and the past pre-markets, where the pack reads
+    them), last night's option table and the analyst table."""
     symbol = str(ticker).upper()
     day = _normal_day(session_date)
     ctx = _session_day(bundle, symbol, day, key, secret)

@@ -6,9 +6,10 @@ the room down), the take and the stop hung off the decision bar's close, the
 stop before the take, the two-hour clock, the decision again on the exit bar
 -- plus how the strategy is kept apart from the others (the signature, the
 settings, Orchestra, the tuning axes, a restart). `TestNotebookParity` drives
-the trader through each stock's 199 test sessions on its notebook's own
-forecasts and bars and asks for the rule's test trades back (AMD's 68, MU's
-420). The forecast itself is pinned by `tests/test_goodmoments3_model.py`.
+the trader through each stock's test sessions (AMD's and MU's 199, GOOG's 184)
+on its notebook's own forecasts and bars and asks for the rule's test trades
+back (AMD's 68, MU's 420, GOOG's 318). The forecast itself is pinned by
+`tests/test_goodmoments3_model.py`.
 """
 
 import json
@@ -357,11 +358,12 @@ class TestStrategy:
         with pytest.raises(ValueError):
             gm3_config(**{field: value})
 
-    def test_the_model_is_amds_and_mus_and_runs_its_own_rules(self):
+    def test_the_model_is_amds_mus_and_googs_and_runs_its_own_rules(self):
         assert apple_models.strategy(apple_models.GOODMOMENTS3_KEY) == apple_models.STRATEGY_ROOM
-        assert apple_models.GOODMOMENTS3_KEY in apple_models.keys_for("AMD")
-        assert apple_models.GOODMOMENTS3_KEY in apple_models.keys_for("MU")
+        for ticker in ("AMD", "MU", "GOOG"):
+            assert apple_models.GOODMOMENTS3_KEY in apple_models.keys_for(ticker)
         assert apple_models.GOODMOMENTS3_KEY not in apple_models.keys_for("AAPL")
+        assert apple_models.GOODMOMENTS3_KEY not in apple_models.keys_for("GOOGL")
 
     def test_a_new_mu_run_starts_on_mus_long_only_rule(self):
         """MU's notebook picked a rule that mostly sells short; a new run starts on its
@@ -372,6 +374,14 @@ class TestStrategy:
         c = at.shipped_config("MU", apple_models.GOODMOMENTS3_KEY)
         assert (c.gm3_rr, c.gm3_take_k, c.gm3_stop_k, c.gm3_hold_minutes) == (0.933, 1.0, 3.0, 120)
         assert config_signature(c).startswith("goodmoments3_MU(rr=0.933,take=1U,stop=3D,hold=120m,")
+
+    def test_a_new_goog_run_starts_on_googs_long_only_rule(self):
+        """GOOG's notebook picked a rule that mostly sells short too; a new run starts on the
+        long-only rule on GOOG's own ratio its notebook declared before the test."""
+        assert at.gm_rules_for("GOOG", apple_models.GOODMOMENTS3_KEY) == {"gm3_rr": 1.037, "gm3_take_k": 1.0}
+        c = at.shipped_config("GOOG", apple_models.GOODMOMENTS3_KEY)
+        assert (c.gm3_rr, c.gm3_take_k, c.gm3_stop_k, c.gm3_hold_minutes) == (1.037, 1.0, 3.0, 120)
+        assert config_signature(c).startswith("goodmoments3_GOOG(rr=1.037,take=1U,stop=3D,hold=120m,")
 
     def test_orchestra_does_not_race_it(self):
         assert apple_models.STRATEGY_ROOM not in orchestra.STRATEGIES
@@ -427,6 +437,14 @@ class TestForm:
         assert (out.ticker, out.gm3_rr, out.gm3_take_k, out.gm3_stop_k) == ("MU", 0.933, 1.0, 3.0)
         assert app.number_input(key="t_gm3_rr_goodmoments3_MU").value == pytest.approx(0.933)
 
+    def test_goog_opens_on_its_long_only_rule(self, app):
+        app.selectbox(key="t_ticker").select("GOOG").run()
+        app.selectbox(key="t_model_GOOG").select(apple_models.GOODMOMENTS3_KEY).run()
+        assert not app.exception, app.exception
+        out = app.session_state["out"]
+        assert (out.ticker, out.gm3_rr, out.gm3_take_k, out.gm3_stop_k) == ("GOOG", 1.037, 1.0, 3.0)
+        assert app.number_input(key="t_gm3_rr_goodmoments3_GOOG").value == pytest.approx(1.037)
+
     def test_its_numbers_reach_the_configuration(self, app):
         app.number_input(key="t_gm3_rr_goodmoments3_AMD").set_value(1.2).run()
         app.number_input(key="t_gm3_stop_k_goodmoments3_AMD").set_value(0.0).run()
@@ -445,13 +463,14 @@ GM_DATA = Path(__file__).resolve().parents[2] / "FinNotebooks" / "GoodMoments" /
 PARITY = {
     "AMD": (GM3_DIR / "data", GM_DATA / "AMD" / "minutes.parquet", 68),
     "MU": (GM3_DIR / "data" / "MU", GM_DATA / "MU" / "minutes.parquet", 420),
+    "GOOG": (GM3_DIR / "data" / "GOOG", GM_DATA / "GOOG" / "minutes.parquet", 318),
 }
 
 
 class TestNotebookParity:
     @pytest.mark.parametrize("ticker", list(PARITY))
     def test_the_rules_test_trades_come_back(self, monkeypatch, state, ticker):
-        """The rule's test trades (AMD: notebook 5's pick; MU: its long-only rule),
+        """The rule's test trades (AMD: notebook 5's pick; MU, GOOG: their long-only rules),
         decided bar by bar by the app's trader on the notebook's own forecasts
         (`pred_high`/`pred_low` × ADR, `trading.room`) and SIP bars: the same
         sessions, decision minutes, exit minutes and exit reasons. Fills differ

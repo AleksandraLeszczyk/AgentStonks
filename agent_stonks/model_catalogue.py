@@ -929,6 +929,16 @@ _GOODMOMENTS3_CAVEATS = {
         "3 bps a side, and far behind holding MU (+$3,803). Only 24% of its rule sets made "
         "money on validation."
     ),
+    "GOOG": (
+        "The high forecast beats the per-minute median of past targets (−3.8% on the 2026 "
+        "test) but it is the clock alone; the low model chosen on validation is 1.3% worse "
+        "than the plain clock on the test. GOOG's forecasts rarely show more room up than "
+        "down, so the notebook's headline rule sold short into a rising stock (−$716). The "
+        "long-only rule run here was declared before the test: 318 trades, +$304 at $10,000 a "
+        "trade (Sharpe 0.32), beating 87% of placebos (p ≈ 0.13), yet 97% of its rule sets "
+        "lost on validation, it turns negative at 3 bps a side, and it was positive in only 1 "
+        "of 5 random seeds. Holding GOOG made +$1,356. No edge."
+    ),
 }
 
 
