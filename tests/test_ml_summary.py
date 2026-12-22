@@ -454,7 +454,7 @@ class TestSummaryFilters:
         opened.multiselect[0].set_value(["MU"])
         self.run(opened)
         assert opened.info[0].value == (
-            "No tuning job has replayed a base configuration on MU in this window. "
+            "No tuning job has replayed a current configuration on MU in this window. "
             "The Tuning filter hides 1 untuned pair."
         )
 
@@ -518,7 +518,7 @@ class TestSummaryFilters:
         app.segmented_control[1].set_value("goodmoments")
         self.run(app)
         assert app.info[0].value == (
-            "No tuning job has replayed GoodMoments's base configuration on MU in this window."
+            "No tuning job has replayed GoodMoments's current configuration on MU in this window."
         )
 
     def test_set_orchestra_warns_of_the_pairs_the_filter_hides(self, app):

@@ -1028,11 +1028,20 @@ def _tuning_short_label(job: dict, described: "dict[str, str] | None" = None) ->
     return " · ".join(p for p in (spec["base"]["ticker"], model, about, started) if p)
 
 
+def _tuning_sweep_name(item: dict, labels: dict[str, str]) -> str:
+    """One sweep item by name: a job by its label, a pair's current configuration
+    (`tuning.start_sweep`) by the pair."""
+    base = item.get("base")
+    if base:
+        return f"{_ml_pair(base['model_key'], base['ticker'])} · current configuration"
+    return labels.get(item["job_id"], f"{item['job_id']} (deleted)")
+
+
 def _tuning_sweep_rows(queue: dict, labels: dict[str, str]) -> list[dict]:
     return [
         {
             "Status": _TUNE_SWEEP_STATUS.get(item["status"], item["status"]),
-            "Job": labels.get(item["job_id"], f"{item['job_id']} (deleted)"),
+            "Job": _tuning_sweep_name(item, labels),
             "Datasets": ", ".join(d["name"] for d in item["datasets"]),
             "Note": item.get("detail") or "",
         }
@@ -1049,14 +1058,20 @@ def _render_tuning_sweep_card(queue: dict, labels: dict[str, str], active: list[
     started = (queue.get("created_at") or "")[:16].replace("T", " ")
     with st.container(border=True):
         st.markdown(
-            f"**Sweeping missing datasets** · {len(items)} job{'s' if len(items) != 1 else ''}, "
+            f"**Sweeping missing datasets** · {_tuning_sweep_size(items)}, "
             f"one at a time · started {started} UTC"
         )
-        st.progress(min(done / max(len(items), 1), 1.0), text=f"{done} of {len(items)} jobs done")
+        st.progress(min(done / max(len(items), 1), 1.0), text=f"{done} of {len(items)} done")
         with st.container(horizontal=True, vertical_alignment="center"):
-            if current is not None:
+            if current is not None and current.get("base"):
+                run = base_replays.status() or {}
+                st.caption(
+                    "Now replaying the current configurations: "
+                    f"{int(run.get('done') or 0)} of {int(run.get('total') or 0)} replays"
+                )
+            elif current is not None:
                 names = ", ".join(d["name"] for d in current["datasets"])
-                st.caption(f"Now {labels.get(current['job_id'], current['job_id'])} — {names}")
+                st.caption(f"Now {_tuning_sweep_name(current, labels)} — {names}")
             elif active:
                 st.caption("Waiting for the running tuning job to finish before the next one.")
             else:
@@ -1071,13 +1086,26 @@ def _render_tuning_sweep_card(queue: dict, labels: dict[str, str], active: list[
                 sim_tuning.stop_sweep()
                 st.toast("Sweep stopped", icon=":material/stop_circle:")
                 st.rerun()
-        with st.expander(f"Sweep queue ({len(items)} jobs)", icon=":material/list:"):
+        with st.expander(f"Sweep queue ({_tuning_sweep_size(items)})", icon=":material/list:"):
             st.dataframe(_tuning_sweep_rows(queue, labels), hide_index=True)
 
 
+def _tuning_sweep_size(items: list[dict]) -> str:
+    """What a sweep takes on: "14 current configurations and 8 jobs"."""
+    bases = sum(1 for item in items if item.get("base"))
+    jobs = len(items) - bases
+    parts = []
+    if bases:
+        parts.append(f"{bases} current configuration{'s' if bases != 1 else ''}")
+    if jobs:
+        parts.append(f"{jobs} job{'s' if jobs != 1 else ''}")
+    return " and ".join(parts) or "0 jobs"
+
+
 def _tuning_sweep_summary(queue: dict, labels: dict[str, str]) -> str:
-    """The last sweep: when, how its jobs ended, and which did not finish --
-    those have their datasets now, so this section no longer offers them."""
+    """The last sweep: when, how its items ended, and which did not finish --
+    a job has its datasets now, so this section no longer offers it, while a
+    current configuration is offered again."""
     started = (queue.get("created_at") or "")[:16].replace("T", " ")
     counts: dict[str, int] = {}
     for item in queue["items"]:
@@ -1095,14 +1123,20 @@ def _tuning_sweep_summary(queue: dict, labels: dict[str, str]) -> str:
     ended = "stopped" if queue.get("error") == sim_tuning.STOPPED_ERROR else (
         f"failed ({queue['error']})" if queue.get("error") else "finished"
     )
+    failed = [i for i in queue["items"] if i["status"] == sim_tuning.FAILED]
     unfinished = [
-        f"{labels.get(i['job_id'], i['job_id'])} ({i.get('detail') or 'did not finish'})"
-        for i in queue["items"] if i["status"] == sim_tuning.FAILED
+        f"{_tuning_sweep_name(i, labels)} ({_markdown_text(i.get('detail') or 'did not finish')})"
+        for i in failed
     ]
+    rest = []
+    if any(not i.get("base") for i in failed):
+        rest.append("**Sweep missing** on a job's results replays the rest of it")
+    if any(i.get("base") for i in failed):
+        rest.append("a current configuration still missing is offered again below")
     return (
         f"Last sweep, started {started} UTC, {ended}: " + " · ".join(parts) + "."
-        + (f" Not finished: {'; '.join(unfinished)} — **Sweep missing** on its results "
-           "replays the rest." if unfinished else "")
+        + (f" Not finished: {'; '.join(unfinished)} — {', and '.join(rest)}."
+           if unfinished else "")
     )
 
 
@@ -1156,12 +1190,19 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
     Each job takes the chosen datasets that carry its ticker and that it does
     not have, swept with its own configuration, grid and cash -- what "Add and
     sweep" does for one job. The jobs run one after another (`tuning.run_sweep`).
+
+    A pair's current configuration no job's grid holds is a row of its own
+    (`base_replays.sweep_plan`): its job having the dataset says nothing about
+    it, and Insights reads that configuration's replays only.
     """
     agent_note(
         "Adds datasets the tuning jobs don't have yet to every job that can take them — "
         "a dataset goes to the jobs whose ticker it carries — and sweeps each with its own "
         "configuration, grid and cash, as **Add and sweep** on a job's results does. "
-        "The jobs run one at a time, each on its own workers."
+        "The jobs run one at a time, each on its own workers. A pair whose *current* "
+        "configuration no job's grid holds has a row for it too, one replay a dataset: "
+        "Insights shows a pair off replays of its current configuration, not of its job's "
+        "grid."
     )
     queue = sim_tuning.get_sweep()
     described = job_descriptions.descriptions(jobs)
@@ -1179,12 +1220,20 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
     stored = sorted((j for j in jobs if not sim_tuning.is_derived(j)), key=_tuning_job_order)
     by_name = {d.name: d for d in sim_data.list_datasets()}
     specs = {name: _tuning_dataset_spec(d) for name, d in by_name.items()}
+    bases = ml_summary.stored_bases()
+    of_bases = base_replays.sweep_plan(
+        base_replays.pending(ml_summary.base_series(stored, bases), list(by_name.values()), bases),
+        stored,
+    )
     lacking = {
-        d["name"] for item in sim_tuning.sweep_plan(stored, list(specs.values()))
+        d["name"] for item in of_bases + sim_tuning.sweep_plan(stored, list(specs.values()))
         for d in item["datasets"]
     }
     if not lacking:
-        st.caption("Every tuning job has every stored dataset that carries its ticker.")
+        st.caption(
+            "Every tuning job has every stored dataset that carries its ticker, and every "
+            "current configuration is replayed on them."
+        )
         return
     # Newest first, the newest picked: the weekly case is one new week.
     options = sorted(lacking, key=lambda n: (str(by_name[n].end), n), reverse=True)
@@ -1193,17 +1242,29 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
         format_func=lambda n: _tuning_describe_dataset(by_name[n]),
         # A new set of options draws a fresh widget, back on the newest.
         key="tune_sweep_datasets_" + hashlib.sha1("|".join(options).encode()).hexdigest()[:8],
-        help="Every stored dataset at least one job lacks. A job takes those of them that "
-        "carry its ticker.",
+        help="Every stored dataset at least one job lacks, or at least one current "
+        "configuration has not been replayed on. A job takes those of them that carry its ticker.",
     )
     if not chosen:
         st.caption("Pick a dataset to sweep.")
         return
-    plan = sim_tuning.sweep_plan(stored, [specs[n] for n in chosen])
+    # The current configurations first: a minute's work, against the jobs' hours.
+    plan = [
+        {**item, "datasets": todo} for item in of_bases
+        if (todo := [d for d in item["datasets"] if d["name"] in chosen])
+    ] + sim_tuning.sweep_plan(stored, [specs[n] for n in chosen])
+    keys = [_tuning_sweep_key(item) for item in plan]
     by_id = {j["job_id"]: j for j in stored}
     signature = sim_results.store_signature()
     costs = {}
     for item in plan:
+        if item.get("base"):
+            count = len(item["datasets"])
+            costs[_tuning_sweep_key(item)] = {
+                "replays": count, "reused": 0, "note": "",
+                "seconds": base_replays.estimate_seconds(count),
+            }
+            continue
         job = by_id[item["job_id"]]
         key = json.dumps(
             [job["job_id"], job["status"], job.get("progress"), job["spec"]],
@@ -1215,30 +1276,33 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
     frame = pd.DataFrame(
         [
             {
-                "job_id": item["job_id"],
+                "key": key,
                 "Sweep": True,
-                "Job": _tuning_short_label(by_id[item["job_id"]]),
-                "About": _tuning_about(by_id[item["job_id"]], described),
+                "Job": _tuning_sweep_name(item, {}) if item.get("base")
+                else _tuning_short_label(by_id[item["job_id"]]),
+                "About": "What Insights shows; no tuning job's grid holds it"
+                if item.get("base") else _tuning_about(by_id[item["job_id"]], described),
                 "Adds": ", ".join(d["name"] for d in item["datasets"]),
-                "Replays": costs[item["job_id"]]["replays"],
-                "Time": _tuning_duration(costs[item["job_id"]]["seconds"], short=True),
-                "Note": costs[item["job_id"]]["note"],
+                "Replays": costs[key]["replays"],
+                "Time": _tuning_duration(costs[key]["seconds"], short=True),
+                "Note": costs[key]["note"],
             }
-            for item in plan
+            for key, item in zip(keys, plan)
         ]
-    ).set_index("job_id")
+    ).set_index("key")
     digest = hashlib.sha1(
-        json.dumps([[i["job_id"], [d["name"] for d in i["datasets"]]] for i in plan]).encode()
+        json.dumps([[k, [d["name"] for d in i["datasets"]]] for k, i in zip(keys, plan)]).encode()
     ).hexdigest()[:8]
     edited = st.data_editor(
         frame, key=f"tune_sweep_jobs_{digest}", hide_index=True,
         disabled=[c for c in frame.columns if c != "Sweep"],
         column_config={
             "Sweep": st.column_config.CheckboxColumn(
-                "Sweep", help="Untick a job to leave it out of this sweep.", width="small",
+                "Sweep", help="Untick a row to leave it out of this sweep.", width="small",
             ),
             "Job": st.column_config.TextColumn(
-                "Job", help="Ticker, model and when it started (UTC).",
+                "Job", help="Ticker, model and when the job started (UTC), or the pair whose "
+                "current configuration is replayed on its own.",
             ),
             "About": st.column_config.TextColumn(
                 "About", help="The parameters it tunes; where the pair has several jobs, what "
@@ -1254,20 +1318,20 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
             "Note": st.column_config.TextColumn("Note"),
         },
     )
-    picked = [item for item in plan if bool(edited["Sweep"].get(item["job_id"]))]
-    replays = sum(costs[i["job_id"]]["replays"] for i in picked)
-    reused = sum(costs[i["job_id"]]["reused"] for i in picked)
-    seconds = sum(costs[i["job_id"]]["seconds"] for i in picked)
+    picked = [item for item in plan if bool(edited["Sweep"].get(_tuning_sweep_key(item)))]
+    replays = sum(costs[_tuning_sweep_key(i)]["replays"] for i in picked)
+    reused = sum(costs[_tuning_sweep_key(i)]["reused"] for i in picked)
+    seconds = sum(costs[_tuning_sweep_key(i)]["seconds"] for i in picked)
     waiting = any(j["status"] == sim_tuning.RUNNING for j in stored)
     if picked:
         st.caption(
-            f"{replays:,} replays over {len(picked)} job{'s' if len(picked) != 1 else ''}"
+            f"{replays:,} replays over {_tuning_sweep_size(picked)}"
             + (f", {reused:,} more already in the run store" if reused else "")
-            + f" · {_tuning_duration(seconds)}, one job after another."
+            + f" · {_tuning_duration(seconds)}, one after another."
             + (" It starts once the tuning job running now finishes." if waiting else "")
         )
     if st.button(
-        f"Sweep {len(picked)} job{'s' if len(picked) != 1 else ''}",
+        f"Sweep {_tuning_sweep_size(picked)}",
         icon=":material/play_arrow:", type="primary", key="tune_sweep_go",
         disabled=not picked,
     ):
@@ -1277,11 +1341,16 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
             st.error(str(exc))
         else:
             st.toast(
-                f"Sweeping {', '.join(chosen)} over {len(picked)} job"
-                f"{'s' if len(picked) != 1 else ''}",
+                f"Sweeping {', '.join(chosen)} over {_tuning_sweep_size(picked)}",
                 icon=":material/playlist_add:",
             )
             st.rerun()
+
+
+def _tuning_sweep_key(item: dict) -> str:
+    """A sweep item's row in the table: its job, or its pair."""
+    base = item.get("base")
+    return f"base:{base['model_key']}:{base['ticker']}" if base else item["job_id"]
 
 
 def _tuning_dataset_spec(dataset) -> dict:
@@ -4105,7 +4174,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Tab — insights: the models' base configurations, read off the tuning jobs
+# Tab — insights: the models' current configurations, read off the tuning jobs
 # ---------------------------------------------------------------------------
 
 _ML_WINDOWS = {
@@ -4222,7 +4291,7 @@ def _ml_filters(
     model = st.segmented_control(
         "Model", models, default=ml_summary.ALL_MODELS, required=True, key=key,
         format_func=lambda m: labels.get(m) or _ml_model(m),
-        help="**Best per instrument** shows each instrument on the one model whose base "
+        help="**Best per instrument** shows each instrument on the one model whose current "
         "configuration made the most a session there over the window, so another window can "
         "show another model. It is picked on the same sessions it is shown over, which "
         "flatters it.",
@@ -4230,7 +4299,7 @@ def _ml_filters(
     tuned = st.segmented_control(
         "Tuning", list(_ML_TUNING), format_func=_ML_TUNING.get,
         default=ml_summary.TUNED, required=True, key="ml_summary_tuning",
-        help="A tuned model has a base configuration set from the Tuning tab on that "
+        help="A tuned model has a current configuration set from the Tuning tab on that "
         "instrument. An untuned one has none and is listed under *Not tuned yet*; it has "
         "numbers too only if a tuning job has replayed it.",
     ) or ml_summary.TUNED
@@ -4239,16 +4308,17 @@ def _ml_filters(
 
 def render_insights_tab() -> None:
     agent_note(
-        "How each model has done lately in its base configuration, instrument by "
+        "How each model has done lately in its current configuration, instrument by "
         "instrument, and how it did on event days — CPI and jobs reports, the day after "
         "earnings, geopolitical and market shocks — against a normal day. Each model "
-        "and instrument is read off replays of exactly its base configuration, the one *Set "
+        "and instrument is read off replays of exactly its current configuration, the one *Set "
         "as current configuration* stored: a tuning job's, or made from here where no job has "
         "one. The Tuning tab names a job by the *best* combination of its grid over every "
-        "dataset, so the two differ where the base is another combination or the window is "
-        "shorter. Special days the base sits out are flat sessions in the profits and "
-        "returns, and show what they would have made in the event table. A pair with no base "
-        "stored is read from the base of its job reaching the latest session."
+        "dataset, so the two differ where the current configuration is another combination or the "
+        "window is shorter. Special days the current configuration sits out are flat sessions "
+        "in the profits and returns, and show what they would have made in the event table. A "
+        "pair with no current configuration set is read from the starting configuration of its "
+        "job reaching the latest session."
     )
     jobs = sim_tuning.list_jobs()
     datasets = sim_data.list_datasets()
@@ -4256,11 +4326,12 @@ def render_insights_tab() -> None:
     every = ml_summary.base_series(jobs, bases)
     untuned = ml_summary.untuned_pairs(every, jobs, datasets)
     _render_ml_replays(base_replays.pending(every, datasets, bases))
-    # A base nothing has replayed yet has no numbers: it is named above.
+    # A configuration nothing has replayed yet has no numbers: it is named above.
     series = [s for s in every if s.daily]
     if not series:
         st.info(
-            "No tuning job has replayed a base configuration yet — start one in the Tuning tab.",
+            "No tuning job has replayed a current configuration yet — start one in the "
+            "Tuning tab.",
             icon=":material/tune:",
         )
         _render_ml_untuned(untuned)
@@ -4306,7 +4377,8 @@ def render_insights_tab() -> None:
         # Untuned pairs mostly have no replay: those are what is listed below.
         st.info(
             "No tuning job has replayed "
-            + (f"{_ml_model(model)}'s base configuration" if one_model else "a base configuration")
+            + (f"{_ml_model(model)}'s current configuration" if one_model
+               else "a current configuration")
             + (f" on {', '.join(tickers)}" if tickers else "") + " in this window."
             # The filter opens on the tuned ones, so what it hides is said here.
             + (
@@ -4324,7 +4396,7 @@ def render_insights_tab() -> None:
 
 
 def _render_ml_replays(pending: "list[dict]") -> None:
-    """The base configurations with sessions nothing has replayed
+    """The current configurations with sessions nothing has replayed
     (`base_replays.pending`), and the button that replays them -- or how far a
     run of them is. Nothing while every one is replayed."""
     if base_replays.active():
@@ -4336,7 +4408,7 @@ def _render_ml_replays(pending: "list[dict]") -> None:
     with st.container(border=True, horizontal=True, vertical_alignment="center"):
         one = len(pending) == 1
         st.markdown(
-            f":material/history: **{len(pending)} base configuration{'' if one else 's'}** "
+            f":material/history: **{len(pending)} current configuration{'' if one else 's'}** "
             f"{'has' if one else 'have'} sessions not replayed yet, so "
             f"{'it is' if one else 'they are'} missing or incomplete below."
         )
@@ -4365,16 +4437,16 @@ def _await_base_replays() -> None:
     done, total = int(run.get("done") or 0), max(int(run.get("total") or 0), 1)
     st.progress(
         min(done / total, 1.0),
-        text=f"Replaying the base configurations: {done} of {total} replays. The numbers "
+        text=f"Replaying the current configurations: {done} of {total} replays. The numbers "
         "below fill in when it is done.",
     )
 
 
 _ML_UNTUNED_STATUS = {
     ml_summary.NO_JOB: "No tuning job",
-    ml_summary.JOB_RUNNING: "Job running, base not replayed yet",
-    ml_summary.NOT_SCORED: "Jobs never scored its base",
-    ml_summary.NO_BASE: "Tuned, no base set",
+    ml_summary.JOB_RUNNING: "Job running, nothing to show yet",
+    ml_summary.NOT_SCORED: "Jobs never scored their starting configuration",
+    ml_summary.NO_BASE: "Tuned, no current configuration set",
 }
 
 
@@ -4384,20 +4456,20 @@ def _render_ml_untuned(pairs: "list[dict]", filtered: bool = False) -> None:
     st.markdown("##### :material/pending_actions: Not tuned yet")
     if not pairs:
         st.caption(
-            "Every pair the filters above leave has a base configuration set from tuning."
+            "Every pair the filters above leave has a current configuration set from tuning."
             if filtered else
-            "Every model has a base configuration set from tuning on every instrument it "
+            "Every model has a current configuration set from tuning on every instrument it "
             "was fitted on."
         )
         return
     agent_note(
-        "Model × instrument pairs the app can trade with no base configuration set: a new "
-        "run of one starts from the shipped defaults (a hybrid, from its two models' "
-        "bases; MedianMove, from its HighLow model's). A pair no tuning job has replayed "
+        "Model × instrument pairs the app can trade with no current configuration set: a new "
+        "run of one starts from the shipped defaults (a hybrid, from its two models' current "
+        "configurations; MedianMove, from its HighLow model's). A pair no tuning job has replayed "
         "is missing above: "
         "start one in the Tuning tab, on a dataset that carries the instrument. A tuned "
-        "one is above, read off its job's base: pick a configuration in the Tuning tab "
-        "and *Set as base configuration*."
+        "one is above, read off its job's starting configuration: pick one in the Tuning "
+        "tab and *Set as current configuration*."
     )
     st.dataframe(pd.DataFrame([
         {
@@ -4413,9 +4485,9 @@ def _render_ml_untuned(pairs: "list[dict]", filtered: bool = False) -> None:
         "model": "Model",
         "status": st.column_config.TextColumn(
             "Why", width="medium",
-            help="No tuning job; a job running that has not replayed the base yet; jobs "
-            "that never scored the base (failed, stopped or every replay an error); or "
-            "tuned, but no pick set as the base configuration.",
+            help="No tuning job; a job running that has not replayed its starting "
+            "configuration yet; jobs that never scored theirs (failed, stopped or every "
+            "replay an error); or tuned, but no pick set as the current configuration.",
         ),
         "datasets": st.column_config.NumberColumn(
             "Datasets",
@@ -4428,7 +4500,7 @@ def _render_ml_untuned(pairs: "list[dict]", filtered: bool = False) -> None:
 
 def _render_ml_models(rows: "list[dict]", weekly: "list[dict]", window: str) -> None:
     models = ml_summary.model_metrics(rows)
-    st.markdown("##### :material/leaderboard: Models in their base configuration")
+    st.markdown("##### :material/leaderboard: Models in their current configuration")
     best_pair = max(rows, key=lambda r: r["per_session"])
     worst_pair = min(rows, key=lambda r: r["per_session"])
     up = sum(1 for r in rows if r["profit"] > 0)
@@ -4448,7 +4520,8 @@ def _render_ml_models(rows: "list[dict]", weekly: "list[dict]", window: str) -> 
         )
         st.metric(
             "Pairs in profit", f"{up} of {len(rows)}", border=True,
-            help="Model × instrument pairs whose base made money over the window.",
+            help="Model × instrument pairs whose current configuration made money over "
+            "the window.",
         )
 
     money = st.column_config.NumberColumn
@@ -4590,15 +4663,15 @@ def _render_ml_pairs(rows: "list[dict]", window: str) -> None:
         "best_day": money("Best day ($)", format="%+.2f"),
         "worst_day": money("Worst day ($)", format="%+.2f"),
         "skips": st.column_config.TextColumn(
-            "Base sits out",
-            help="The days its base configuration makes no trade on by rule (`skip_events`): "
-            "those count as flat sessions above. Where a tuning job replayed the base trading "
-            "them anyway, the event table below shows what they made, marked *left out*.",
+            "Sits out",
+            help="The days its current configuration makes no trade on by rule "
+            "(`skip_events`): those count as flat sessions above. Where a tuning job replayed "
+            "it trading them anyway, the event table below shows what they made, marked *left out*.",
         ),
         "jobs": st.column_config.TextColumn(
             "Tuning jobs",
             help="The jobs whose replays were read, newest first — or, where no job has "
-            "replayed the base itself, the one it was picked from. Click one to open its "
+            "replayed the current configuration itself, the one it was picked from. Click one to open its "
             "results in the Tuning tab (the newest, where there are several).",
         ),
     })
@@ -4744,8 +4817,8 @@ def _render_ml_events(
         )
         agent_note(
             "This is what happened, not an estimate of what an event does. A normal day has "
-            "no event and was traded under a forecast; a session the base sat out by its own "
-            "rule is not counted either way. Events are dated after the fact — the calendar's "
+            "no event and was traded under a forecast; a session the current configuration "
+            "sat out by its own rule is not counted either way. Events are dated after the fact — the calendar's "
             "every row, the day after a report, a shock a pre-market briefing flagged — so a "
             "shock that broke mid-session counts here although no trader could have sat it out."
         )
@@ -4786,9 +4859,9 @@ def _render_ml_events(
     st.plotly_chart(chart_layout(fig, height=max(280, 32 * len(pairs) + 140)))
     if any(r["left_out"] for r in impact):
         st.caption(
-            "\\* Left out by the pair's base configuration: shown from a tuning job's replay "
-            "of it that traded the session, and counted as a flat session in the profits and "
-            "returns above, as the base's rule makes it."
+            "\\* Left out by the pair's current configuration: shown from a tuning job's "
+            "replay of it that traded the session, and counted as a flat session in the profits "
+            "and returns above, as its own rule makes it."
         )
 
     money = st.column_config.NumberColumn
@@ -4805,9 +4878,10 @@ def _render_ml_events(
                 "normal": r["normal_mean"],
                 "delta": r["delta"],
                 "sigma": r["sigma"],
-                "note": "sat out by its base" if r["sat_out"]
+                "note": "sat out by its current configuration" if r["sat_out"]
                 else "no forecast" if r["delta"] is None
-                else "left out by its base; a replay traded it" if r["left_out"] else "",
+                else "left out by its current configuration; a replay traded it"
+                if r["left_out"] else "",
             }
             for r in sorted(impact, key=lambda r: (r["day"], r["ticker"]), reverse=True)
         ]), hide_index=True, column_config={
@@ -4840,12 +4914,14 @@ def _ml_event_line(group: dict) -> str:
     parts = []
     if left:
         parts.append(
-            f"{left} left out by {'its' if left == 1 else 'their'} base, shown as replayed"
+            f"{left} left out by {'its' if left == 1 else 'their'} current "
+            f"configuration{'' if left == 1 else 's'}, shown as replayed"
         )
     if skipped:
         sat = sum(1 for r in skipped if r["sat_out"])
         if sat:
-            parts.append(f"{sat} sat it out by {'its' if sat == 1 else 'their'} base")
+            parts.append(f"{sat} sat it out by {'its' if sat == 1 else 'their'} current "
+                         f"configuration{'' if sat == 1 else 's'}")
         if len(skipped) - sat:
             parts.append(f"{len(skipped) - sat} had no forecast")
     tail = " (" + ", ".join(parts) + ")" if parts else ""

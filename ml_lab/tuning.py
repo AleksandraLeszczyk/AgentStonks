@@ -24,7 +24,8 @@ new dataset (`add_dataset`): the same base configuration and axes are swept
 over it, and the sum and the pick are re-read. A dataset can be dropped again
 (`remove_dataset`), which costs no replay at all. The same chore over every job
 at once is a *sweep* (`start_sweep`): one detached process adds the datasets
-each job lacks and runs the jobs one after another.
+each job lacks and runs the jobs one after another, the base configurations
+no job replays first.
 
 Jobs written before this (2026-09-26) had exactly two datasets, a *tune* and a
 *test* one, under `spec.tune_dataset` / `spec.test_dataset`. `_upgrade` reads
@@ -2998,6 +2999,14 @@ def last_log_line(job_id: str) -> str:
 # from its card stops that job and the sweep moves on; stopping the sweep stops
 # the job it is on and starts no more. A job the sweep never reached is left as
 # it was, so its datasets are still missing and the next sweep offers them.
+#
+# A job's grid need not hold its pair's base configuration: a rule switched on
+# in the stored base that no job tunes leaves the job with every dataset and
+# Insights, which reads the base's replays only, with nothing on them (AMD's
+# HighLow, 2026-12-21). So a sweep also takes the base configurations no job's
+# sweep would answer (`base_replays.sweep_plan`): an item with a `base` --
+# `{"model_key", "ticker"}` -- and no job, all replayed in one go
+# (`base_replays.run`).
 
 #: A sweep item not started yet; one the sweep will not run, and why.
 SWEEP_WAITING = "waiting"
@@ -3089,14 +3098,16 @@ def sweep_active(queue: "dict | None") -> bool:
 
 
 def sweep_current(queue: "dict | None") -> "str | None":
-    """The job a running sweep is on now, or None."""
+    """The job a running sweep is on now, or None (between two, or while it
+    replays base configurations)."""
     if not sweep_active(queue):
         return None
     return next((i["job_id"] for i in queue["items"] if i["status"] == RUNNING), None)
 
 
 def start_sweep(plan: "list[dict]", launch: bool = True) -> dict:
-    """Queue `plan` (`sweep_plan`'s shape) and start the sweep process.
+    """Queue `plan` (`sweep_plan`'s shape, `base_replays.sweep_plan`'s items
+    among them) and start the sweep process.
 
     Raises ValueError while another sweep runs -- two would run their jobs side
     by side, which is what a sweep is there to avoid -- or for an empty plan.
@@ -3113,7 +3124,8 @@ def start_sweep(plan: "list[dict]", launch: bool = True) -> dict:
         "error": None,
         "items": [
             {"job_id": item["job_id"], "datasets": list(item["datasets"]),
-             "status": SWEEP_WAITING, "detail": None}
+             "status": SWEEP_WAITING, "detail": None,
+             **({"base": dict(item["base"])} if item.get("base") else {})}
             for item in plan
         ],
     }
@@ -3147,7 +3159,13 @@ def stop_sweep() -> "dict | None":
             pass
     for item in queue["items"]:
         if item["status"] == RUNNING:
-            stop(item["job_id"])
+            if item.get("base"):
+                # Replayed by the sweep process itself, which is gone.
+                from . import base_replays
+
+                base_replays.mark_stopped(queue.get("pid"))
+            else:
+                stop(item["job_id"])
             item.update(status=FAILED, detail=STOPPED_ERROR)
     queue.update(status=FAILED, error=STOPPED_ERROR, finished_at=_now_iso())
     _write_sweep(queue)
@@ -3157,6 +3175,42 @@ def stop_sweep() -> "dict | None":
 def _run_spawned(record: dict) -> None:
     """Run one job in its own worker and wait for it."""
     _spawn(record).wait()
+
+
+def _sweep_bases(queue: dict, progress: "Callable[[str], None]") -> None:
+    """Replay every base configuration `queue` still waits on, in one run.
+
+    As for a job, what each lacks is read again now: one replayed meanwhile
+    (Insights' button), or whose base was changed or cleared, is not replayed
+    for nothing."""
+    from . import base_replays
+
+    items = [i for i in queue["items"] if i.get("base") and i["status"] == SWEEP_WAITING]
+    plan = []
+    for item, found in zip(items, base_replays.still_pending(items)):
+        if found is None:
+            item.update(status=SWEEP_SKIPPED, detail="it is replayed on these datasets already")
+            continue
+        item.update(status=RUNNING, datasets=found["datasets"], started_at=_now_iso())
+        plan.append((item, found))
+    _write_sweep(queue)
+    if not plan:
+        return
+    progress(f"Replaying {len(plan)} current configuration{'s' if len(plan) != 1 else ''}")
+    failed = base_replays.run([found for _, found in plan], progress=progress)
+    if not sweep_active(get_sweep()):
+        return  # stopped meanwhile, and marked so by the stop
+    for item, found in plan:
+        config = found["config"]
+        kept = {d["name"] for d in base_replays.datasets(config)}
+        if all(d["name"] in kept for d in found["datasets"]):
+            item.update(status=FINISHED, detail=None)
+        else:
+            start = f"{config.ticker} {config.model_key} "
+            why = [line[len(start):] for line in failed if line.startswith(start)]
+            item.update(status=FAILED, detail="; ".join(why) or "not replayed")
+        item["finished_at"] = _now_iso()
+    _write_sweep(queue)
 
 
 def run_sweep(
@@ -3192,6 +3246,14 @@ def run_sweep(
             sleep(SWEEP_POLL_SECONDS)
             continue
         item = queue["items"][index]
+        if item.get("base"):
+            from . import base_replays
+
+            if base_replays.active():  # Insights' button started a run
+                sleep(SWEEP_POLL_SECONDS)
+                continue
+            _sweep_bases(queue, progress)
+            continue
         job = get_job(item["job_id"])
         todo = missing_datasets(job, item["datasets"]) if job else []
         if not todo:

@@ -222,6 +222,161 @@ class TestRun:
         assert not br.active() and br.status()["status"] == tu.FAILED
 
 
+def spec_of(d: Dataset) -> dict:
+    return {"name": d.name, "days": list(d.days), "feed": d.feed, "symbols": list(d.symbols)}
+
+
+def answer(monkeypatch, cells) -> list:
+    """Stand in for the replays: `cells(dataset name)`; the names asked for."""
+    asked = []
+
+    def evaluate(dataset, base, overrides, cash):
+        asked.append((base["ticker"], dataset["name"]))
+        return cells(dataset["name"])
+
+    monkeypatch.setattr(tu, "evaluate", evaluate)
+    monkeypatch.setattr(br.run, "__defaults__", (1, print, lambda s: None))
+    return asked
+
+
+class TestSweep:
+    """"Sweep missing datasets" also takes the base configurations no job's
+    sweep would answer: a job holding every dataset says nothing of a base off
+    its grid (the user's AMD HighLow, 2026-12-21)."""
+
+    W1, W2 = dataset("w", WEEK1), dataset("w2", WEEK2)
+
+    def plan(self, jobs, bases, *datasets) -> list:
+        missing = br.pending(ms.base_series(jobs, bases), list(datasets), bases)
+        return [(i["job_id"], i["base"]["ticker"], [d["name"] for d in i["datasets"]])
+                for i in br.sweep_plan(missing, jobs)]
+
+    def test_a_base_off_its_jobs_grid_is_offered_though_the_job_has_the_dataset(self):
+        jobs = [job("a", WEEK1, grid={0.5: WEEK1})]
+        assert tu.sweep_plan(jobs, [spec_of(self.W1)]) == []  # nothing for the job
+        assert self.plan(jobs, stored(0.55), self.W1) == [(None, "AMD", ["w"])]
+
+    def test_a_dataset_the_jobs_own_sweep_will_answer_is_left_to_it(self):
+        jobs = [job("a", WEEK1, grid={0.5: WEEK1})]
+        assert [i["job_id"] for i in tu.sweep_plan(jobs, [spec_of(self.W2)])] == ["a"]
+        assert self.plan(jobs, stored(0.5), self.W1, self.W2) == []
+        # Off the grid, the job's sweep would not answer it: both are offered.
+        assert self.plan(jobs, stored(0.55), self.W2) == [(None, "AMD", ["w2"])]
+
+    def test_a_stopped_job_with_the_dataset_leaves_its_hole_a_running_one_does_not(self):
+        held = job("a", WEEK1, grid={0.5: WEEK1})
+        held["spec"]["datasets"].append(spec_of(self.W2))  # added, never reached
+        stopped, running = {**held, "status": tu.FAILED}, {**held, "status": tu.RUNNING}
+        assert self.plan([stopped], stored(0.5), self.W1, self.W2) == [(None, "AMD", ["w2"])]
+        assert self.plan([running], stored(0.5), self.W1, self.W2) == []
+
+    @pytest.fixture
+    def queued(self, monkeypatch):
+        """AMD's and MU's bases queued on `w`, read back from the store."""
+        from simlab import data as sim_data
+
+        both = dataset("w", WEEK1, "AMD", "MU")
+        bases = {**stored(0.55), **stored(0.4, ticker="MU")}
+        monkeypatch.setattr(sim_data, "repair_for_replay", lambda *a, **k: None)
+        monkeypatch.setattr(sim_data, "list_datasets", lambda: [both])
+        monkeypatch.setattr(ms, "stored_bases", lambda: bases)
+        plan = br.sweep_plan(br.pending(ms.base_series([], bases), [both], bases), [])
+        assert [i["base"]["ticker"] for i in plan] == ["AMD", "MU"]
+        tu.start_sweep(plan, launch=False)
+        return bases
+
+    @staticmethod
+    def sweep(**kwargs) -> list:
+        queue = tu.run_sweep(progress=lambda m: None, run=lambda r: pytest.fail("no job"),
+                             **{"sleep": lambda s: None, **kwargs})
+        assert queue["status"] == tu.FINISHED
+        return [(i["base"]["ticker"], i["status"], i["detail"]) for i in queue["items"]]
+
+    def test_the_sweep_replays_them_and_insights_has_them(self, queued, monkeypatch):
+        asked = answer(monkeypatch, lambda name: baseline(WEEK1))
+        assert self.sweep() == [("AMD", tu.FINISHED, None), ("MU", tu.FINISHED, None)]
+        assert asked == [("AMD", "w"), ("MU", "w")]
+        assert [(s.ticker, s.daily) for s in ms.base_series([], queued)] == [
+            ("AMD", WEEK1), ("MU", WEEK1),
+        ]
+        assert self.plan([], queued, dataset("w", WEEK1, "AMD", "MU")) == []
+
+    def test_one_replayed_meanwhile_is_skipped(self, queued, monkeypatch):
+        keep(queued[("highlow", "AMD")][0], "w", WEEK1)
+        asked = answer(monkeypatch, lambda name: baseline(WEEK1))
+        amd, mu = self.sweep()
+        assert amd[1] == tu.SWEEP_SKIPPED and "already" in amd[2] and mu[1] == tu.FINISHED
+        assert asked == [("MU", "w")]
+
+    def test_one_that_fails_is_reported_with_why_and_offered_again(self, queued, monkeypatch):
+        answer(monkeypatch, lambda name: {"overrides": {}, "error": "boom"})
+        assert self.sweep() == [("AMD", tu.FAILED, "w: boom"), ("MU", tu.FAILED, "w: boom")]
+        assert len(self.plan([], queued, dataset("w", WEEK1, "AMD", "MU"))) == 2
+
+    def test_it_waits_for_a_run_insights_button_started(self, queued, monkeypatch):
+        import os
+
+        answer(monkeypatch, lambda name: baseline(WEEK1))
+        br._write_status({"status": tu.RUNNING, "pid": os.getpid()})
+        naps = []
+
+        def sleep(seconds):
+            naps.append(seconds)
+            br._write_status({"status": tu.FINISHED})
+
+        assert [s for _, s, _ in self.sweep(sleep=sleep)] == [tu.FINISHED] * 2
+        assert naps == [tu.SWEEP_POLL_SECONDS]
+
+    def test_stopping_the_sweep_stops_them(self, queued):
+        queue = tu.get_sweep()
+        queue["pid"] = 2 ** 22 + 12345  # no such process, so nothing is killed
+        for item in queue["items"]:
+            item["status"] = tu.RUNNING
+        br._write_status({"status": tu.RUNNING, "pid": queue["pid"]})
+        tu._write_sweep(queue)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(tu, "get_sweep", lambda: queue)
+            stopped = tu.stop_sweep()
+        assert {(i["status"], i["detail"]) for i in stopped["items"]} == {
+            (tu.FAILED, tu.STOPPED_ERROR)
+        }
+        assert br.status()["error"] == tu.STOPPED_ERROR
+
+
+def _sweep_section() -> None:
+    from ml_lab import app as ml_app
+
+    ml_app._render_tuning_sweep(ml_app.sim_tuning.list_jobs())
+
+
+def test_the_sweep_table_lists_a_base_no_job_replays(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    from ml_lab import app as ml_app
+
+    jobs = [job("a", WEEK1, grid={0.5: WEEK1})]
+    monkeypatch.setattr(ml_app.sim_tuning, "list_jobs", lambda: jobs)
+    monkeypatch.setattr(ml_app.sim_data, "list_datasets", lambda: [dataset("w", WEEK1)])
+    monkeypatch.setattr(ml_app, "stored_runs", lambda: [])
+    monkeypatch.setattr(ms, "stored_bases", lambda: stored(0.55))
+    started = []
+    monkeypatch.setattr(tu, "start_sweep", lambda plan, launch=True: started.append(plan))
+    app = AppTest.from_function(_sweep_section, default_timeout=60).run()
+    assert not app.exception, app.exception
+    assert app.multiselect[0].value == ["w"]
+    button = app.button(key="tune_sweep_go")
+    assert button.label == "Sweep 1 current configuration"
+    button.click().run()
+    assert not app.exception, app.exception
+    [[item]] = started
+    assert item["base"] == {"model_key": "highlow", "ticker": "AMD"} and item["job_id"] is None
+
+    keep(config_of(stored(0.55)), "w", WEEK1)
+    app.run()
+    assert not app.multiselect
+    assert any("every current configuration is replayed" in c.value for c in app.caption)
+
+
 def _summary_tab() -> None:
     from ml_lab import app as ml_app
 
@@ -261,7 +416,7 @@ class TestButton:
         (2026-12-12, the user's)."""
         assert self.shown(app) == [("MU", pytest.approx(66.67))]
         [line] = [m.value for m in app.markdown if "not replayed yet" in m.value]
-        assert "1 base configuration" in line
+        assert "1 current configuration" in line
         started = []
         monkeypatch.setattr(br, "start", lambda total: started.append(total) or True)
         button = next(b for b in app.button if b.label == "Replay it")

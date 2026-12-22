@@ -253,7 +253,7 @@ def _trades_more_days(replayed, config) -> bool:
     )
 
 
-def _base_matches(job: dict, config) -> "list[tuple[dict, frozenset | None]]":
+def base_matches(job: dict, config) -> "list[tuple[dict, frozenset | None]]":
     """(cell, kinds of special session `config` sits out and the replay
     traded) for every replay of `config` in `job`: None for the replay of
     `config` itself, else the kinds of one that sits out fewer
@@ -326,7 +326,7 @@ def _stored_base(jobs: "list[dict]", config, set_at: str) -> BaseSeries:
     for job in sorted(jobs, key=lambda j: str(j.get("created_at") or "")):
         matched = False
         kinds = None
-        for cell, extra in _base_matches(job, config):
+        for cell, extra in base_matches(job, config):
             left_out = None
             if extra is not None:
                 if kinds is None:

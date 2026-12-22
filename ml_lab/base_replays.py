@@ -22,6 +22,9 @@ tuning job's does: the summary counts those flat and shows what they made.
 A forecast that could not be made because Alpaca refused the request (429) is
 a session with no trade, which reads as one that made nothing. So this runs
 few workers, and a replay with such a session is run again before it is kept.
+
+Two places run it: Insights' button, all that is missing, and the Tuning tab's
+**Sweep missing datasets** (`sweep_plan`), beside the jobs that lack a dataset.
 """
 from __future__ import annotations
 
@@ -152,6 +155,67 @@ def pending(series: list, stored: list, bases: dict) -> "list[dict]":
     return out
 
 
+def sweep_plan(missing: "list[dict]", jobs: "list[dict]") -> "list[dict]":
+    """`tuning.start_sweep` items for what is `missing` (`pending`) and no
+    job's sweep would answer: `{"job_id": None, "base", "datasets"}`.
+
+    A job that has replayed the configuration, a square of its grid, replays it
+    on a dataset it is given too, so a dataset such a job lacks -- the sweep
+    offers it the job -- or is on now is left to the job. One it has and still
+    does not answer (stopped before that square) is not."""
+    from . import ml_summary
+
+    plan = []
+    for entry in missing:
+        config = entry["config"]
+        holding = [
+            job for job in jobs
+            if not tuning.is_derived(job) and _pair_of(job) == (config.model_key, config.ticker)
+            and ml_summary.base_matches(job, config)
+        ]
+        todo = [
+            d for d in entry["datasets"]
+            if not any(
+                d["name"] not in tuning.dataset_names(job["spec"])
+                or job.get("status") == tuning.RUNNING
+                for job in holding
+            )
+        ]
+        if todo:
+            plan.append({
+                "job_id": None, "datasets": todo,
+                "base": {"model_key": config.model_key, "ticker": config.ticker},
+            })
+    return plan
+
+
+def _pair_of(job: dict) -> "tuple[str, str]":
+    base = job["spec"]["base"]
+    return str(base.get("model_key") or ""), str(base.get("ticker") or "").upper()
+
+
+def still_pending(items: "list[dict]") -> "list[dict | None]":
+    """For each sweep item with a `base`, what it still lacks of its datasets
+    (`pending`'s shape), read afresh; None for one that lacks none."""
+    from simlab import data as sim_data
+    from . import ml_summary
+
+    pairs = {(i["base"]["model_key"], i["base"]["ticker"]) for i in items}
+    bases = {key: base for key, base in ml_summary.stored_bases().items() if key in pairs}
+    jobs = [j for j in tuning.list_jobs() if _pair_of(j) in pairs]
+    found = {
+        (p["config"].model_key, p["config"].ticker): p
+        for p in pending(ml_summary.base_series(jobs, bases), sim_data.list_datasets(), bases)
+    }
+    out: "list[dict | None]" = []
+    for item in items:
+        entry = found.get((item["base"]["model_key"], item["base"]["ticker"]))
+        wanted = {d["name"] for d in item["datasets"]}
+        left = [d for d in entry["datasets"] if d["name"] in wanted] if entry else []
+        out.append({**entry, "datasets": left} if left else None)
+    return out
+
+
 def estimate_seconds(replays: int) -> float:
     return SECONDS_PER_REPLAY * replays
 
@@ -173,6 +237,15 @@ def status() -> "dict | None":
 
 def active() -> bool:
     return (status() or {}).get("status") == tuning.RUNNING
+
+
+def mark_stopped(pid: "int | None") -> None:
+    """Mark the run of process `pid` stopped by the user, once it was killed."""
+    found = _read(_status_path())
+    if pid and found.get("status") == tuning.RUNNING and found.get("pid") == pid:
+        found.update(status=tuning.FAILED, error=tuning.STOPPED_ERROR,
+                     finished_at=tuning._now_iso())
+        _write_status(found)
 
 
 def _write_status(record: dict) -> None:
@@ -233,6 +306,7 @@ def run(
     A replay with a session it could not forecast is run again, alone, after
     Alpaca's minute is up, and kept as it is only once that has not helped."""
     from simlab import data as sim_data
+    from simlab import runner  # noqa: F401 -- loads .env: the forecasts read Alpaca
 
     tasks = [(p["config"], p["starting_cash"], d) for p in plan for d in p["datasets"]]
     record = {**(status() or {}), "status": tuning.RUNNING, "pid": os.getpid(), "done": 0,
@@ -281,7 +355,6 @@ def run(
 def main() -> None:
     from simlab import data as sim_data
     from . import ml_summary
-    from simlab import runner  # noqa: F401 -- loads .env: the forecasts read Alpaca
 
     try:
         bases = ml_summary.stored_bases()
