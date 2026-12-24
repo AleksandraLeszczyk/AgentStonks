@@ -37,11 +37,14 @@ def locked(path: Path):
 
 
 def publish_json(path: Path, payload: dict) -> None:
+    # Encode these small snapshots in one pass. Streaming individual tokens
+    # through the temporary file wrapper costs thousands of Python calls.
+    encoded = json.dumps(payload, separators=(",", ":"))
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile("w", dir=path.parent, delete=False, suffix=".tmp") as out:
         tmp = Path(out.name)
         try:
-            json.dump(payload, out, separators=(",", ":"))
+            out.write(encoded)
             out.close()
             tmp.replace(path)
         finally:

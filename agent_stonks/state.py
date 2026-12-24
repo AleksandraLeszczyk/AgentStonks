@@ -2,7 +2,6 @@ import contextlib
 import contextvars
 import json
 import threading
-import time
 from collections import deque
 from datetime import datetime
 from typing import TYPE_CHECKING, Iterable, Iterator

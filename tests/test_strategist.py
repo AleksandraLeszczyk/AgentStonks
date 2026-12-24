@@ -304,7 +304,6 @@ class TestBreakoutActivationGate:
         assert reason is not None and "opening range" in reason
 
     def test_preconditions_pass_with_cached_range(self, monkeypatch):
-        from datetime import datetime, timezone
         from zoneinfo import ZoneInfo
 
         import agent_stonks.technical_analysis as ta_mod

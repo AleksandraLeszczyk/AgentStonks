@@ -46,7 +46,6 @@ import pandas as pd
 
 from . import option_positioning as op
 from .option_positioning import (
-    GEX_GRID,
     OPTION_MAX_DTE,
     OPTION_STRIKE_BAND,
     SMILE_MAX_K,

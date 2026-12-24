@@ -46,6 +46,8 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import cache_files
+
 logger = logging.getLogger(__name__)
 
 BASE_PATH = Path(__file__).resolve().parent.parent / "data" / "apple_trader_base.json"
@@ -54,9 +56,9 @@ _VERSION = 1
 # Serialises the read-merge-write within a process; across processes the write
 # is atomic (`os.replace`), and SimLab is the only writer.
 _write_lock = threading.Lock()
-# ((path, mtime_ns, size), pairs). A pair's numbers are looked up whenever a
+# (file version, pairs). A pair's numbers are looked up whenever a
 # config is built with them left None, so a lookup costs a stat, not a parse;
-# a write from the other app shows up as a new mtime.
+# atomic replacement is visible even if the new file kept its timestamp.
 _cache: "tuple[tuple, dict] | None" = None
 
 
@@ -87,11 +89,9 @@ def load() -> dict:
     """Every stored base, by `pair_key`. Shared with the cache: read, never change."""
     global _cache
     path = BASE_PATH
-    try:
-        status = path.stat()
-    except OSError:
+    stamp = version()
+    if stamp is None:
         return {}
-    stamp = (str(path), status.st_mtime_ns, status.st_size)
     cached = _cache
     if cached is not None and cached[0] == stamp:
         return cached[1]
@@ -101,13 +101,9 @@ def load() -> dict:
 
 
 def version() -> "tuple | None":
-    """The stored bases' file as (path, mtime, size), None while there is none:
-    a new one whenever a base is set or cleared, here or in the other app."""
-    try:
-        status = BASE_PATH.stat()
-    except OSError:
-        return None
-    return (str(BASE_PATH), status.st_mtime_ns, status.st_size)
+    """The same file identity Orchestra uses to invalidate its rankings."""
+    stamp = cache_files.version(BASE_PATH)
+    return stamp if stamp[1] is not None else None
 
 
 def entry(model_key: str, ticker: str) -> "dict | None":

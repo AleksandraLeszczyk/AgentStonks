@@ -1,7 +1,7 @@
 """A tuning job's special sessions: which, what was expected, what came
 (ml_lab/special_days.py)."""
 import json
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -56,6 +56,21 @@ def week(monkeypatch):
 
 
 class TestWhichSessions:
+    def test_history_is_shared_within_one_call_and_kept_separate_by_feed(self, week, monkeypatch):
+        calls = []
+        read = sd.sim_data.load_daily_bars
+
+        def counted(symbol, feed):
+            calls.append((symbol, feed))
+            return read(symbol, feed)
+
+        monkeypatch.setattr(sd.sim_data, "load_daily_bars", counted)
+        week["datasets"].append({**week["datasets"][0], "feed": "iex", "name": "other"})
+        for n in (1, 2):
+            rows = sd.special_days(week)
+            assert calls == [("INTC", "live"), ("INTC", "iex")] * n
+            assert rows[1]["datasets"] == ["w1", "w2", "other"]
+
     def test_the_sessions_a_replays_days_off_check_would_find(self, week):
         rows = sd.special_days(week)
         assert [(r["day"], r["category"]) for r in rows] == [

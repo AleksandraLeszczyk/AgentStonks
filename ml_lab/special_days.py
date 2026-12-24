@@ -119,8 +119,14 @@ def special_days(spec: dict, earnings=None) -> "list[dict]":
     # history had caught up with it when it was last refreshed.
     replayed = {d for dataset in spec["datasets"] for d in dataset["days"]}
     found: "dict[tuple[str, str], dict]" = {}
+    # A job often holds many weeks from the same feed. Read each history
+    # once for this ranking, then let the next call see any corrections.
+    sessions_by_feed = {}
     for dataset in spec["datasets"]:
-        sessions = sorted(set(_sessions(ticker, dataset["feed"])) | replayed)
+        feed = dataset["feed"]
+        if feed not in sessions_by_feed:
+            sessions_by_feed[feed] = sorted(set(_sessions(ticker, feed)) | replayed)
+        sessions = sessions_by_feed[feed]
         for iso in sorted(dataset["days"]):
             day = date.fromisoformat(iso)
             events = {

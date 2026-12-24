@@ -76,7 +76,7 @@ from . import scoring
 from . import stream_common
 from .broker import Broker
 from .config import MAX_BARS
-from .market_hours import MARKET_OPEN, MARKET_TZ
+from .market_hours import MARKET_TZ
 from .news import merge_news
 from .state import AppState, SymbolState, completed_bar_volume_ratio
 

@@ -329,6 +329,7 @@ def pairs_widget() -> str:
 _profits_cache: "tuple[tuple, dict[str, float]] | None" = None
 
 
+_ranking_lock = threading.Lock()
 _ranking_jobs = {}
 _ranking_error = None
 
@@ -338,7 +339,7 @@ def ranking_error() -> str | None:
 
 
 def _profits_stamp(tuning_dir) -> tuple:
-    from ml_lab import tuning
+    from ml_lab import ranking_cache, tuning
     from simlab import data, session_context
     from . import base_configs, cache_files, event_days
 
@@ -348,7 +349,7 @@ def _profits_stamp(tuning_dir) -> tuple:
                             (event_days.VERDICTS_DIR, "*.json"),
                             (data.STORE_DIR / "daily", "**/*.json.gz")):
         paths.extend(sorted(folder.glob(pattern)))
-    return tuning.store_version(), tuple(map(cache_files.version, paths))
+    return tuning.store_version(), tuple(map(cache_files.version, paths)), ranking_cache.VERSION
 
 
 def tuning_profits() -> "dict[str, float]":
@@ -359,31 +360,54 @@ def tuning_profits() -> "dict[str, float]":
     session counted, traded or not; for a pair with none stored, its latest
     job's base. A pair whose configuration has not been replayed is not in it.
 
-    Read again only when a job file or the stored configurations change, so a
-    form can ask on every rerun. Empty, never an error, if the store cannot be
-    read: the order buys are offered in is not worth failing a start over."""
-    global _profits_cache, _ranking_error
-    _ranking_error = None
-    try:
-        from ml_lab import ml_summary
-        from ml_lab import tuning as sim_tuning
+    A restart can reuse the last stable ranking. A changed input runs the
+    Insights reducer again, reusing unaffected jobs' compact summaries.
+    """
+    global _ranking_error
+    with _ranking_lock:
+        _ranking_error = None
+        try:
+            return _read_profits()
+        except Exception as exc:  # A ranking failure must not prevent startup.
+            _ranking_error = "Tuning results unavailable. Race order follows your selected pairs."
+            logger.warning("Could not read the pairs' tuning profits: %s", exc)
+            return {}
 
-        stamp = _profits_stamp(sim_tuning.TUNING_DIR)
-        if _profits_cache is not None and _profits_cache[0] == stamp:
-            return dict(_profits_cache[1])
-        found: "dict[str, float]" = {}
-        for series in ml_summary.base_series(ml_summary.ranking_jobs(stamp[0], _ranking_jobs)):
+
+def _read_profits() -> dict[str, float]:
+    from ml_lab import ml_summary, ranking_cache, tuning
+
+    global _profits_cache, _ranking_jobs, _ranking_error
+    directory = tuning.TUNING_DIR
+    stamp = _profits_stamp(directory)
+    if _profits_cache is not None and _profits_cache[0] == stamp:
+        return dict(_profits_cache[1])
+
+    if _profits_cache is None:
+        jobs, found = ranking_cache.read(directory, stamp)
+    else:
+        jobs, found = _ranking_jobs.copy(), None
+
+    rebuilt = found is None
+    if rebuilt:
+        found = {}
+        summaries = ml_summary.ranking_jobs(stamp[0], jobs)
+        for series in ml_summary.base_series(summaries):
             days = sorted(series.daily)
             row = ml_summary.pair_metrics(series, (days[0], days[-1])) if days else None
             if row is not None:
                 found[f"{series.ticker}:{series.model_key}"] = float(row["per_session"])
-    except Exception as exc:  # noqa: BLE001 -- see the docstring
-        _ranking_error = "Tuning results unavailable. Race order follows your selected pairs."
-        logger.warning("Could not read the pairs' tuning profits: %s", exc)
-        return {}
-    if stamp != _profits_stamp(sim_tuning.TUNING_DIR):
+
+    # A worker can append or replace a job while the ranking is being read.
+    # Never remember an unstable or partially read answer as authoritative.
+    if stamp != _profits_stamp(directory):
         _ranking_error = "Tuning results changed while ranking. Refresh before starting the race."
+    elif len(jobs) != len(stamp[0]):
+        _ranking_error = "Some tuning jobs could not be read. Refresh before starting the race."
     else:
+        if rebuilt:
+            ranking_cache.save(directory, stamp, jobs, found)
+        _ranking_jobs = jobs
         _profits_cache = (stamp, found)
     return dict(found)
 

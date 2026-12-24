@@ -23,10 +23,12 @@ from agent_stonks import medianmove_model as mm
 from agent_stonks import model_overlays as mo
 from agent_stonks.decisions import DecisionTracker
 
-from tests.test_apple_trader import (  # noqa: F401 -- fixtures
-    FORECAST, FakeBroker, Tape, dayrange_config, market_open, state,
-)
-from tests.test_base_configs import _base, form  # noqa: F401 -- fixture
+from tests.test_apple_trader import FORECAST, FakeBroker, Tape, dayrange_config
+from tests.test_base_configs import _base
+
+# Re-export the fixtures under their pytest names for this module's tests.
+from tests.test_apple_trader import market_open as market_open, state as state
+from tests.test_base_configs import form as form
 
 DAY = pd.Timestamp("2026-07-21")
 SIP = {"opening_feed": "sip", "min_bars": 385, "max_first_minute": 0, "broken_dates": ()}

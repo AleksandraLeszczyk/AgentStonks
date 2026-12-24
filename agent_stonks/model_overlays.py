@@ -106,7 +106,7 @@ from __future__ import annotations
 import importlib
 import logging
 from dataclasses import astuple, dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd

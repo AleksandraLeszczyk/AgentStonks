@@ -43,13 +43,13 @@ from __future__ import annotations
 
 import csv
 import statistics
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
 from pathlib import Path
 
 from agent_stonks import candidates, event_days
 
-from . import tuning
+from . import ranking_cache, tuning
 
 WEEK = "week"
 MONTH = "month"
@@ -418,30 +418,35 @@ def base_series(jobs: "list[dict]", bases: "dict | None" = None) -> "list[BaseSe
     return sorted(out, key=lambda s: (s.ticker, s.model_key))
 
 
-def ranking_jobs(versions, cache: dict) -> list[dict]:
+def ranking_jobs(versions, cache: dict[Path, ranking_cache.JobSummary]) -> list[dict]:
     """Keep just the baseline and matching cells for each job in the live app.
 
     The standard base_series reducer still resolves overlapping dates, base
     replays and special days. Only a changed job or pair needs a full decode.
     """
     bases = stored_bases()
+    base_keys = {pair: ranking_cache.fingerprint(asdict(config))
+                 for pair, (config, _) in bases.items()}
     fresh = {}
-    for filename, *stamp in reversed(versions):
+    for filename, *version in reversed(versions):
         path = tuning.TUNING_DIR / filename
+        stamp = ranking_cache.fingerprint(version)
         previous = cache.get(path)
-        if previous is not None:
-            old_stamp, pair, base, summary = previous
-            if old_stamp == stamp and base == repr(bases.get(pair)):
-                fresh[path] = previous
-                continue
+        if (previous is not None and previous.stamp == stamp
+                and previous.base == base_keys.get(previous.pair)):
+            fresh[path] = previous
+            continue
         try:
             job = tuning.get_job(path.stem)
         except (KeyError, TypeError, ValueError):
             continue  # Incomplete legacy records have no usable grid.
-        if not job or not job["spec"].get("base") or tuning.is_derived(job):
+        if not job:
             continue
-        series = _job_base(job)
+        series = _job_base(job) if job["spec"].get("base") and not tuning.is_derived(job) else None
         if not series:
+            # A derived grid or a job without a scored baseline contributes
+            # nothing until its checkpoint or journal changes.
+            fresh[path] = ranking_cache.JobSummary(stamp, None, None, None)
             continue
         pair = series.model_key, series.ticker
         keep = set()
@@ -451,10 +456,10 @@ def ranking_jobs(versions, cache: dict) -> list[dict]:
                    if k in job}
         summary["cells"] = {name: [cell for cell in rows if id(cell) in keep]
                             for name, rows in job["cells"].items()}
-        fresh[path] = stamp, pair, repr(bases.get(pair)), summary
+        fresh[path] = ranking_cache.JobSummary(stamp, pair, base_keys.get(pair), summary)
     cache.clear()
     cache.update(fresh)
-    return [entry[-1] for entry in fresh.values()]
+    return [entry.record for entry in fresh.values() if entry.record is not None]
 
 
 def registry_pairs() -> "list[tuple[str, str]]":

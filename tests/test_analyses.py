@@ -3,7 +3,6 @@
 drawing a record after its name is clicked."""
 
 import json
-import math
 from dataclasses import asdict
 
 import numpy as np

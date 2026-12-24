@@ -37,11 +37,10 @@ from . import finnhub_stream
 from . import scoring
 from . import stream_common
 from .datalog import log_fetch, log_fetch_failure
-from .historical import fetch_intraday_bars
 from .news import (
     YF_NEWS_SOURCE, fetch_news_with_fallback, fetch_yfinance_news, merge_news, published_at,
 )
-from .rest import fetch_bars, fetch_latest_quote, fetch_trades
+from .rest import fetch_latest_quote, fetch_trades
 from .state import AppState, SymbolState, completed_bar_volume_ratio
 from .stream_common import merge_missing_bars  # noqa: F401  (re-export)
 from .ws_reconnect import ReconnectingSocket

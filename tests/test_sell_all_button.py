@@ -1,6 +1,5 @@
 """The sidebar's Sell everything and stop: drawn clickable whatever the page
 knew when it drew the sidebar, and acting on whichever agent runs."""
-import threading
 import time
 
 import pytest

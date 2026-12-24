@@ -11,7 +11,6 @@ from .. import clock, market_hours
 
 _ET = market_hours.MARKET_TZ
 
-from .indicators import atr
 
 
 def session_time_window(latest_bar_ts: "str | None" = None) -> dict:

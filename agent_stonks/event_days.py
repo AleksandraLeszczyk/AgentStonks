@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from . import candidates, historical
+from . import cache_files, candidates, historical
 from .market_hours import MARKET_TZ
 
 EARNINGS = "earnings"
@@ -149,9 +149,8 @@ def load_calendar(path: "Path | None" = None) -> "list[dict]":
     """The calendar's rows that count: our categories, known before the open.
     Re-read when the file changes, so a row added by hand applies at once."""
     path = path or CALENDAR_PATH
-    try:
-        stamp = (str(path), path.stat().st_mtime_ns)
-    except OSError:
+    stamp = cache_files.version(path)
+    if stamp[1] is None:
         return []
     with _calendar_lock:
         if stamp not in _calendar_cache:

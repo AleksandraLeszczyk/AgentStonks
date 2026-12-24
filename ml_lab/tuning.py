@@ -73,7 +73,7 @@ from datetime import date, datetime, timezone
 from itertools import combinations, product
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Optional
+from typing import Callable
 
 from agent_stonks.apple_trader import (
     APPLE_TRADER_KEY,
@@ -2304,7 +2304,8 @@ def keep_parsed_records(keep: bool = True) -> None:
 
 def _file_version(path: Path) -> tuple:
     stat = path.stat()
-    return (stat.st_ino, stat.st_mtime_ns, stat.st_size, cache_files.version(_journal(path)))
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size,
+            cache_files.version(_journal(path)))
 
 
 def store_version() -> tuple:

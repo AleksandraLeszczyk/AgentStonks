@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, fields, replace as dc_replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -159,7 +159,7 @@ from .performance import (
 from .trading_costs import ALPACA_EQUITY_FEES, FEE_LABELS, charged_kinds, estimate_fees
 from .profile_model import predicted_open_profile
 from .report import build_report_html
-from .rest import fetch_bars, fetch_daily_bars, fetch_trades
+from .rest import fetch_trades
 from .state import (
     PRICE_AXIS_ALERT_FIELDS,
     AppState,

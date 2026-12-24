@@ -9,7 +9,6 @@ from dataclasses import asdict, replace
 import pytest
 
 from agent_stonks import event_days
-from agent_stonks.apple_trader import AppleTraderConfig
 from ml_lab import base_replays as br
 from ml_lab import ml_summary as ms
 from ml_lab import tuning as tu

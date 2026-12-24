@@ -426,14 +426,15 @@ tests/          — pytest suite, mirrors most modules 1:1
 ## Running tests
 
 ```bash
-pip install pytest pytest-mock requests-mock
+pip install pytest pytest-mock requests-mock ruff
 pytest tests/ -v
 ```
 
 ### Local checks
 
-With the project virtual environment active, run `./scripts/check.sh -q` for the
-undefined-name check and full test suite. Use `-m "not parity and not archive"`
+With the project virtual environment active, run `./scripts/check.sh -q` for
+Ruff and the full test suite. Ruff checks for unused imports and local variables,
+redefinitions and undefined names. Use `-m "not parity and not archive"`
 to omit notebook and historical checks during development. Set
 `FINNOTEBOOKS_ROOT` to override the default sibling `../FinNotebooks` directory.
 Missing notebook fixtures are reported as skips with `-rs`.
@@ -442,3 +443,12 @@ A running tuning job has a JSON checkpoint and a sibling JSONL journal of new
 results. Keep both together when moving or recovering an unfinished job.
 Completion folds the journal into the usual JSON file. Older simulation records
 remain viewable. A fresh replay records its input version before automatic reuse.
+
+### Orchestra ranking cache
+
+The first lookup saves the ranking and compact job summaries in
+`data/simlab/tuning/.cache/orchestra.json`. After a restart, unchanged inputs
+reuse the saved ranking. Changing a job, its journal or a pair's base configuration
+requires reading only the affected jobs. Calendar, earnings, briefing, daily bar
+and base replay changes update the ranking using the summaries. The cache can
+be deleted safely. The next cold lookup rebuilds it from the original records.

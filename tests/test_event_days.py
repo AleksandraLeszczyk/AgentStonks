@@ -8,7 +8,7 @@ and the briefing verdicts (kept in a temporary file by the suite's
 """
 
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 
 import pandas as pd
 import pytest

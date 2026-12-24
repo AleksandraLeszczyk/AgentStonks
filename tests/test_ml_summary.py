@@ -3,13 +3,16 @@ pair read off the tuning jobs, the week/month windows, and event days set
 against a pair's normal days."""
 from __future__ import annotations
 
-from dataclasses import asdict
+import json
+import os
+from dataclasses import asdict, replace
 
 import pytest
 
-from agent_stonks import event_days
+from agent_stonks import base_configs, event_days, orchestra
 from agent_stonks.apple_trader import AppleTraderConfig
 from ml_lab import ml_summary as ms
+from ml_lab import ranking_cache
 from ml_lab import tuning as tu
 from simlab.data import Dataset
 
@@ -124,8 +127,6 @@ class TestStoredBase:
         assert series.source == ms.NOT_REPLAYED and series.job_ids == []
 
     def test_the_job_named_is_the_one_the_base_was_picked_from(self):
-        from agent_stonks import base_configs
-
         # Both built at another buy level: a level left unset reads the stored base.
         kept = job("a", WEEK1, created="2026-10-01T00:00", buy_k=0.6)
         jobs = [job("b", WEEK1, created="2026-10-20T00:00", buy_k=0.6),
@@ -783,8 +784,6 @@ class TestLeftOutDays:
         """With ML Lab's kept records (`tuning.keep_parsed_records`) a pair's
         replays are matched once per version of the job and of the stored
         bases' file, and read as a fresh job's are."""
-        from agent_stonks import base_configs
-
         tu._write(job("a", WEEK2))
         fresh = self.series(tu.list_jobs())
         tu.keep_parsed_records()
@@ -835,3 +834,115 @@ def test_ranking_summary_redecodes_only_changed_jobs_and_bases(monkeypatch):
     tu.delete_job("one")
     check()
     assert list(cache) == [tu._path("two")]
+
+
+class TestPersistentRankings:
+    @pytest.fixture(autouse=True)
+    def setup_store(self, monkeypatch):
+        self.record = job("amd", WEEK1, buy_k=.5)
+        self.record["progress"] = {"done": 1, "total": 3}
+        tu._write(self.record)
+        self.path = ranking_cache.path(tu.TUNING_DIR)
+        self.reads = []
+        read = tu.get_job
+        monkeypatch.setattr(tu, "get_job", lambda key: self.reads.append(key) or read(key))
+        monkeypatch.setattr(orchestra, "_ranking_jobs", {})
+
+    def restart(self):
+        orchestra._profits_cache = None
+        orchestra._ranking_jobs = {}
+        self.reads.clear()
+        return orchestra.tuning_profits()
+
+    def test_restart_uses_saved_results_without_reducing_the_jobs(self, monkeypatch):
+        first = orchestra.tuning_profits()
+        assert first == {"AMD:highlow": 16.67}
+        assert self.path.is_file() and self.reads == ["amd"]
+        first.clear()  # A caller cannot change either copy.
+        monkeypatch.setattr(ms, "base_series", lambda *_: pytest.fail("unexpected reduction"))
+        assert self.restart() == {"AMD:highlow": 16.67}
+        assert self.reads == []
+
+    def test_journal_base_and_deletion_refresh_only_the_affected_jobs(self):
+        tu._write(job("intc", WEEK2, ticker="INTC"))
+        tu._write({**job("derived", WEEK1), "status": tu.DERIVED})
+        config = stored(.6)[("highlow", "AMD")][0]
+        base_configs.set_base(asdict(config))
+        assert orchestra.tuning_profits() == {"INTC:highlow": 66.67}
+        cell = {**baseline({"2026-10-05": 300}), "overrides": {"buy_k": .6}}
+        tu._append_result(self.record, "w", "cell", cell)
+        assert self.restart() == {"AMD:highlow": 300, "INTC:highlow": 66.67}
+        assert self.reads == ["amd"]
+
+        # Preserve both size and timestamp on replacement, as a restored file can.
+        path = base_configs.BASE_PATH
+        stamp = path.stat()
+        payload = json.loads(path.read_text())
+        payload["pairs"]["highlow/AMD"]["config"]["buy_k"] = .5
+        other = path.with_suffix(".new")
+        other.write_text(json.dumps(payload, indent=1, sort_keys=True))
+        assert other.stat().st_size == stamp.st_size
+        os.utime(other, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        other.replace(path)
+        assert self.restart() == {"AMD:highlow": 16.67, "INTC:highlow": 66.67}
+        assert self.reads == ["amd"]
+        tu.delete_job("intc")
+        assert self.restart() == {"AMD:highlow": 16.67}
+        assert self.reads == []
+        assert "intc.json" not in json.loads(self.path.read_text())["jobs"]
+
+    def test_calendar_and_base_replays_reuse_summaries_but_update_profits(self, tmp_path, monkeypatch):
+        from ml_lab import base_replays
+
+        calendar = tmp_path / "calendar.csv"
+        monkeypatch.setattr(event_days, "CALENDAR_PATH", calendar)
+        config = replace(stored(.5)[("highlow", "AMD")][0], skip_events=(event_days.CPI,))
+        base_configs.set_base(asdict(config))
+        assert orchestra.tuning_profits() == {"AMD:highlow": 16.67}
+        calendar.write_text("date,category,scope,known_before_open\n2026-10-05,cpi,ALL,true\n")
+        assert self.restart() == {"AMD:highlow": -16.67}
+        assert self.reads == []
+        base_replays._keep(config, 100_000, self.record["spec"]["datasets"][0],
+                           baseline({"2026-10-06": 60}))
+        assert self.restart() == {"AMD:highlow": 20}
+        assert self.reads == []
+
+    @pytest.mark.parametrize("damage", ["truncated", "wrong_total", "obsolete"])
+    def test_a_bad_snapshot_is_rebuilt(self, damage, monkeypatch):
+        first = orchestra.tuning_profits()
+        if damage == "truncated":
+            self.path.write_text('{"incomplete"')
+        elif damage == "wrong_total":
+            data = json.loads(self.path.read_text())
+            data["profits"]["AMD:highlow"] = 9999
+            self.path.write_text(json.dumps(data))
+        else:
+            monkeypatch.setattr(ranking_cache, "VERSION", ranking_cache.VERSION + 1)
+        assert self.restart() == first and self.reads == ["amd"]
+        assert self.restart() == first and self.reads == []
+
+    def test_cache_write_failure_preserves_rankings_and_previous_snapshot(self, monkeypatch):
+        orchestra.tuning_profits()
+        before = self.path.read_bytes()
+        tu._write(job("amd", WEEK2))
+
+        def fail(*args):
+            raise OSError("read only")
+
+        monkeypatch.setattr(ranking_cache.cache_files, "publish_json", fail)
+        assert self.restart() == {"AMD:highlow": 66.67}
+        assert self.path.read_bytes() == before and orchestra.ranking_error() is None
+
+    def test_a_concurrent_edit_never_publishes_a_mixed_ranking(self, monkeypatch):
+        reduce_jobs = ms.base_series
+
+        def changed(jobs):
+            tu._write(job("amd", WEEK2))
+            return reduce_jobs(jobs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ms, "base_series", changed)
+            orchestra.tuning_profits()
+        assert orchestra.ranking_error() and not self.path.exists()
+        assert orchestra.tuning_profits() == {"AMD:highlow": 66.67}
+        assert self.path.is_file()
