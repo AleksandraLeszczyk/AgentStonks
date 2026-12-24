@@ -19,7 +19,7 @@ import types
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import lru_cache
-from pathlib import Path
+from tests.notebook_data import ROOT as NOTEBOOK_ROOT
 
 import numpy as np
 import pandas as pd
@@ -36,7 +36,7 @@ from agent_stonks.state import AppState  # noqa: E402
 
 from tests.test_apple_trader import FORECAST, FakeBroker, Tape, dayrange_config  # noqa: E402
 
-FINNOTEBOOKS = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks")
+FINNOTEBOOKS = NOTEBOOK_ROOT
 HL2_DATA = FINNOTEBOOKS / "HighLow2_5m" / "data" / "AAPL"
 CHAIN_BUNDLE = {"kind": "highlow_chain", "opening_minutes": 5}
 
@@ -337,6 +337,7 @@ def _previous_rows(table: pd.DataFrame, dates: pd.DatetimeIndex) -> pd.DataFrame
 
 
 @needs_notebooks
+@pytest.mark.parity
 class TestMirror:
     def test_the_panels_are_the_notebooks_feature_for_feature(self):
         ctx = _notebook_context()
@@ -396,6 +397,7 @@ class TestMirror:
 
 @pytest.mark.skipif(not (HL2_DATA / "options" / "positioning.parquet").exists(),
                     reason="HighLow2_5m's option data is not here")
+@pytest.mark.parity
 def test_the_option_table_is_the_notebooks():
     """HighLow2_5m's cached option bars and contract list, priced with its
     calibration, reproduce its positioning table on every close.

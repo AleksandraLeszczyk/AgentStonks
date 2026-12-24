@@ -341,32 +341,6 @@ def fetch_daily(
     raise RuntimeError(f"every daily bar source failed for {symbol}: {failures}")
 
 
-def fetch_and_log(
-    symbol: str,
-    timeframe: str,
-    key: str,
-    secret: str,
-    feed: str,
-    limit: int = MAX_BARS,
-    lookback_hours: int = 16,
-    what: str = "bars",
-    detail_suffix: str = "",
-) -> "tuple[list[dict], str]":
-    """`fetch_history_bars` plus the standard success log line."""
-    bars, source, failures = fetch_history_bars(
-        symbol, timeframe, key, secret, feed,
-        limit=limit, lookback_hours=lookback_hours, what=what,
-    )
-    log_fetch(
-        what,
-        source,
-        symbol=symbol,
-        detail=f"{len(bars)} {timeframe} bars{detail_suffix}",
-        failures=failures,
-    )
-    return bars, source
-
-
 # -- the live buffer's tiered fetch --------------------------------------------
 #
 # The buffer the live socket fills gets its REST bars by age, because no single

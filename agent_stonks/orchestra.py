@@ -265,6 +265,7 @@ def split_key(key: str) -> "tuple[str, str]":
 SHORT_MODEL_NAMES = {
     "highlow": "HighLow",
     "highlow2": "HighLow2",
+    "highlow3": "HighLow3",
     "highlow_chain": "HighLow Chain",
     "medianmove": "MedianMove",
     "goodmoments": "GoodMoments",
@@ -328,21 +329,26 @@ def pairs_widget() -> str:
 _profits_cache: "tuple[tuple, dict[str, float]] | None" = None
 
 
+_ranking_jobs = {}
+_ranking_error = None
+
+
+def ranking_error() -> str | None:
+    return _ranking_error
+
+
 def _profits_stamp(tuning_dir) -> tuple:
-    """What `tuning_profits` depends on, cheaply: every tuning job file's name
-    and mtime, the replays of the base configurations', and the base
-    configurations' store's."""
-    from . import base_configs
+    from ml_lab import tuning
+    from simlab import data, session_context
+    from . import base_configs, cache_files, event_days
 
-    def mtime(path) -> "int | None":
-        try:
-            return path.stat().st_mtime_ns
-        except OSError:
-            return None
-
-    jobs = tuple(sorted((p.name, mtime(p)) for p in tuning_dir.glob("*.json")))
-    replays = tuple(sorted((p.name, mtime(p)) for p in tuning_dir.glob("bases/*.json")))
-    return jobs, replays, mtime(base_configs.BASE_PATH)
+    paths = [base_configs.BASE_PATH, event_days.CALENDAR_PATH]
+    for folder, pattern in ((tuning_dir / "bases", "*.json"),
+                            (session_context.EARNINGS_DIR, "*.json"),
+                            (event_days.VERDICTS_DIR, "*.json"),
+                            (data.STORE_DIR / "daily", "**/*.json.gz")):
+        paths.extend(sorted(folder.glob(pattern)))
+    return tuning.store_version(), tuple(map(cache_files.version, paths))
 
 
 def tuning_profits() -> "dict[str, float]":
@@ -356,7 +362,8 @@ def tuning_profits() -> "dict[str, float]":
     Read again only when a job file or the stored configurations change, so a
     form can ask on every rerun. Empty, never an error, if the store cannot be
     read: the order buys are offered in is not worth failing a start over."""
-    global _profits_cache
+    global _profits_cache, _ranking_error
+    _ranking_error = None
     try:
         from ml_lab import ml_summary
         from ml_lab import tuning as sim_tuning
@@ -365,15 +372,19 @@ def tuning_profits() -> "dict[str, float]":
         if _profits_cache is not None and _profits_cache[0] == stamp:
             return dict(_profits_cache[1])
         found: "dict[str, float]" = {}
-        for series in ml_summary.base_series(sim_tuning.list_jobs()):
+        for series in ml_summary.base_series(ml_summary.ranking_jobs(stamp[0], _ranking_jobs)):
             days = sorted(series.daily)
             row = ml_summary.pair_metrics(series, (days[0], days[-1])) if days else None
             if row is not None:
                 found[f"{series.ticker}:{series.model_key}"] = float(row["per_session"])
     except Exception as exc:  # noqa: BLE001 -- see the docstring
+        _ranking_error = "Tuning results unavailable. Race order follows your selected pairs."
         logger.warning("Could not read the pairs' tuning profits: %s", exc)
         return {}
-    _profits_cache = (stamp, found)
+    if stamp != _profits_stamp(sim_tuning.TUNING_DIR):
+        _ranking_error = "Tuning results changed while ranking. Refresh before starting the race."
+    else:
+        _profits_cache = (stamp, found)
     return dict(found)
 
 

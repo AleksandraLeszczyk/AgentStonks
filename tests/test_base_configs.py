@@ -283,13 +283,15 @@ class TestForm:
         assert app.selectbox(key=f"t_sell_mode_highlow_AAPL{suffix}").value == "adr"
         assert app.session_state["out"] == _base(sell_gain_k=0.3, sell_gain_unit="adr")
 
-    def test_other_pairs_keep_the_form_as_it_was(self, form):
+    @pytest.mark.parametrize("key", ["highlow2", "highlow3"])
+    def test_other_pairs_keep_the_form_as_it_was(self, form, key):
         base_configs.set_base(asdict(_base()))
         app = form()
-        app.selectbox(key="t_model_AAPL").select("highlow2").run()  # a model with no base
+        app.selectbox(key="t_model_AAPL").select(key).run()  # a model with no base
         assert not app.exception
-        assert app.number_input(key="t_buy_k_highlow2_AAPL").value == pytest.approx(
-            at.dayrange_levels("AAPL", "highlow2")[0]
+        assert app.session_state["out"].model_key == key
+        assert app.number_input(key=f"t_buy_k_{key}_AAPL").value == pytest.approx(
+            at.dayrange_levels("AAPL", key)[0]
         )
         assert app.session_state["out"].limit_entry is True
 

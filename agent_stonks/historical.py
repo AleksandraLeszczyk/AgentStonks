@@ -547,6 +547,20 @@ def market_indicators_nowait(days: int = 365, ttl_sec: int = 300) -> "dict | Non
 _beta_cache: dict[str, dict] = {}
 
 
+def market_beta(sym_close: pd.Series, mkt_close: pd.Series, days: int) -> dict | None:
+    """Estimate beta from already selected closes, usable with a replay clock."""
+    sym_ret = sym_close.pct_change().dropna()
+    mkt_ret = mkt_close.pct_change().dropna()
+    joined = pd.concat([sym_ret, mkt_ret], axis=1, join="inner").dropna()
+    joined.columns = ["sym", "mkt"]
+    if len(joined) >= 20:
+        mkt_var = float(joined["mkt"].var())
+        if mkt_var > 0:
+            cov = float(joined["sym"].cov(joined["mkt"]))
+            return {"beta": cov / mkt_var, "window_days": days, "obs": len(joined)}
+    return None
+
+
 def fetch_market_beta(symbol: str, days: int = 180, ttl_sec: int = 3600) -> "dict | None":
     """Long-term beta of `symbol` to the broad market (SPY) from daily returns.
 
@@ -566,15 +580,7 @@ def fetch_market_beta(symbol: str, days: int = 180, ttl_sec: int = 3600) -> "dic
     try:
         sym_close = fetch_close_series(symbol, days)
         mkt_close = fetch_close_series(SPY_SYMBOL, days)
-        sym_ret = sym_close.pct_change().dropna()
-        mkt_ret = mkt_close.pct_change().dropna()
-        joined = pd.concat([sym_ret, mkt_ret], axis=1, join="inner").dropna()
-        joined.columns = ["sym", "mkt"]
-        if len(joined) >= 20:
-            mkt_var = float(joined["mkt"].var())
-            if mkt_var > 0:
-                cov = float(joined["sym"].cov(joined["mkt"]))
-                value = {"beta": cov / mkt_var, "window_days": days, "obs": len(joined)}
+        value = market_beta(sym_close, mkt_close, days)
     except Exception as exc:
         log_fetch_failure("market beta", [("yfinance", exc)], symbol=symbol)
         value = None
@@ -699,60 +705,6 @@ def _fetch_target_actions(symbol: str) -> pd.DataFrame:
 
     _price_target_cache[symbol] = {"ts": now, "data": df}
     return df
-
-
-def fetch_price_target_history(symbol: str, days: int, max_firms: int = 8) -> pd.DataFrame:
-    """Piecewise history of expert (analyst firm) price targets for `symbol`
-    over the trailing `days`.
-
-    Returns a DataFrame with columns [firm, date, target]: each firm's target
-    changes inside the window, plus the firm's standing target carried in at
-    the window start so its line spans the whole shown range. Limited to the
-    `max_firms` most recently active firms. Never raises -- returns an empty
-    frame when the feed is unavailable.
-    """
-    try:
-        actions = _fetch_target_actions(symbol)
-    except Exception as exc:
-        log_fetch_failure(
-            "price targets",
-            [("yfinance upgrades_downgrades", exc)],
-            symbol=symbol,
-            consequence="no expert target lines",
-        )
-        return pd.DataFrame(columns=_TARGET_COLUMNS)
-    if actions.empty:
-        log_fetch("price targets", "yfinance upgrades_downgrades", symbol=symbol, detail="no target actions on record")
-        return pd.DataFrame(columns=_TARGET_COLUMNS)
-
-    window_start = pd.Timestamp.now() - pd.Timedelta(days=days)
-    latest_by_firm = actions.groupby("firm")["date"].max().sort_values(ascending=False)
-    firms = latest_by_firm.head(max_firms).index
-
-    rows: list[pd.DataFrame] = []
-    for firm in firms:
-        events = actions[actions["firm"] == firm]
-        inside = events[events["date"] >= window_start]
-        before = events[events["date"] < window_start]
-        if not before.empty:
-            # The firm's target standing when the window opens.
-            carry = before.iloc[[-1]].copy()
-            carry["date"] = window_start
-            inside = pd.concat([carry, inside])
-        if not inside.empty:
-            rows.append(inside)
-
-    if not rows:
-        log_fetch("price targets", "yfinance upgrades_downgrades", symbol=symbol, detail=f"no targets within {days}d")
-        return pd.DataFrame(columns=_TARGET_COLUMNS)
-    result = pd.concat(rows).sort_values(["firm", "date"]).reset_index(drop=True)
-    log_fetch(
-        "price targets",
-        "yfinance upgrades_downgrades",
-        symbol=symbol,
-        detail=f"{len(result)} target points from {result['firm'].nunique()} firms over {days}d",
-    )
-    return result
 
 
 # Bulge-bracket firms whose standing price target we surface individually
@@ -957,22 +909,3 @@ def _summarize_analyst_targets(data: dict) -> "tuple[str, list[str]]":
     if not summary_parts:
         return "No analyst price targets available.", []
     return "; ".join(summary_parts) + ".", insights
-
-
-def estimate_total_return(dividend_yield: Optional[float], growth_rate: Optional[float]) -> Optional[float]:
-    """Rough estimate of annual total return on the asset: dividend yield + earnings/revenue growth."""
-    if dividend_yield is None or growth_rate is None:
-        return None
-    return dividend_yield + growth_rate
-
-
-def estimate_dividend_return_10y(
-    dividend_yield: Optional[float], growth_rate: Optional[float], years: int = 10
-) -> Optional[float]:
-    """Cumulative dividends collected over `years`, as a fraction of the current price.
-
-    Assumes the dividend grows annually at `growth_rate` from today's yield.
-    """
-    if dividend_yield is None or growth_rate is None:
-        return None
-    return sum(dividend_yield * (1 + growth_rate) ** t for t in range(years))

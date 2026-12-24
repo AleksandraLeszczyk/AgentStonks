@@ -194,6 +194,7 @@ class TestRecord:
 
 @pytest.mark.skipif(not (hg.ARCHIVE / "tuning" / f"{hg.JOB_A}.json").exists(),
                     reason="the 2026-12-20 archive is not on this machine")
+@pytest.mark.archive
 class TestTheArchive:
     def test_the_archive_passes_its_checks(self):
         job_a, job_b, base = hg.load_job(hg.JOB_A), hg.load_job(hg.JOB_B), hg.load_base()

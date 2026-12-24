@@ -229,6 +229,13 @@ class TestHighLowVotes:
         cycle(trader, state, tracker, bundle)
         errors = _texts(state, "error")
         assert len(errors) == 1 and errors[0].startswith("HighLow cannot forecast today's AMD range")
+        from ml_lab import tuning
+
+        events = [e for e in state.agent_log if e.get("session_outcome")]
+        assert [e["session_outcome"] for e in events] == ["levels_unavailable"]
+        result = SimpleNamespace(agent_log=events, equity=[], decisions=[], starting_cash=100,
+                                 final_value=100, error=None)
+        assert tuning.score(result, [pd.Timestamp(events[0]["session_date"]).date()])["no_forecast_days"] == []
         tape.append(95.0, edge=0.2)
         assert cycle(trader, state, tracker, bundle) == "hold"
         assert any("HighLow has no forecast today (no SIP history)" in t for t in _texts(state, "status"))

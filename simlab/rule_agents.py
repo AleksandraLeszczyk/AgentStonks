@@ -146,6 +146,9 @@ def _build_apple(config: AppleTraderConfig) -> _BundleBound:
     mismatch = config_error(config, bundle)
     if mismatch is not None:
         raise RuntimeError(mismatch)
+    from agent_stonks import model_inputs
+
+    model_inputs.prepare_replay(config)
     return _BundleBound(build_trader(config, bundle), bundle)
 
 

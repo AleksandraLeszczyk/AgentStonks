@@ -212,6 +212,7 @@ class TestRecord:
 @pytest.mark.skipif(not (ff.ARCHIVE / "tuning" / f"{ff.JOB_FINAL}.json").exists()
                     or not (ff.FIRST_ARCHIVE / "tuning" / f"{ff.JOB_FIRST}.json").exists(),
                     reason="the archives are not on this machine")
+@pytest.mark.archive
 class TestTheArchive:
     def jobs(self):
         return ff.load_job(ff.JOB_FIRST, ff.FIRST_ARCHIVE), ff.load_job(ff.JOB_FINAL, ff.ARCHIVE)

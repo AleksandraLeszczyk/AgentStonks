@@ -17,6 +17,7 @@ import re
 import statistics
 from datetime import date, datetime, timedelta
 from itertools import combinations
+from typing import Callable
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -4189,7 +4190,7 @@ _ML_WINDOWS = {
 # #facc15, and Fast&Furious's #f472b6, after #a78bfa, both 2026-12-20), so
 # the ones after it keep theirs.
 _ML_MODEL_COLORS = [
-    "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#facc15", "#b45309", "#22d3ee",
+    "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#facc15", "#b45309", "#22d3ee", "#e879f9",
 ]
 
 

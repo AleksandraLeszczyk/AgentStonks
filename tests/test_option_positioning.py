@@ -12,16 +12,17 @@ reproduce the tables its `highlow3m` package built.
 import json
 from datetime import date, timedelta
 from functools import lru_cache
-from pathlib import Path
+from tests.notebook_data import ROOT as NOTEBOOK_ROOT
 
 import numpy as np
 import pandas as pd
 import pytest
 
+legacy = pytest.importorskip("agent_stonks.legacy_positioning")
 P = pytest.importorskip("agent_stonks.option_positioning")
 hl2 = pytest.importorskip("agent_stonks.highlow2_model")
 
-NOTEBOOK = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/HighLow_3m")
+NOTEBOOK = NOTEBOOK_ROOT / "HighLow_3m"
 
 
 # --- synthetic sessions -------------------------------------------------------
@@ -244,14 +245,17 @@ class TestOptionTables:
         assert len(asks) > 1 and len(bars)
         assert bars["volume"].dtype.kind in "iu" and bars["close"].dtype.kind == "f"
 
+
+@pytest.mark.archive
+class TestLegacyPositioningRows:
     def test_a_close_still_trading_is_refused(self, chain, monkeypatch):
         monkeypatch.setattr(P, "_today_et", lambda: date(2026, 9, 18))
         with pytest.raises(ValueError, match="not final"):
-            P.positioning_rows("SYN", [date(2026, 9, 18)])
+            legacy.positioning_rows("SYN", [date(2026, 9, 18)])
 
     def test_a_cold_build_fetches_each_window_once_and_keeps_its_rows(self, chain):
         day = pd.Timestamp("2026-09-17")
-        rows = P.positioning_rows("SYN", [day])
+        rows = legacy.positioning_rows("SYN", [day])
         assert set(rows) == {"2026-09-17"}
         row = rows["2026-09-17"]
         assert row["spot"] == pytest.approx(chain.closes[day])
@@ -266,15 +270,15 @@ class TestOptionTables:
         assert all(end <= day for _, end, _ in chain.bar_asks)
         asks = (len(chain.contract_asks), len(chain.bar_asks), chain.irx_asks)
 
-        _assert_rows_equal(P.positioning_rows("SYN", [day]), rows)  # from disk, no fetch
+        _assert_rows_equal(legacy.positioning_rows("SYN", [day]), rows)  # from disk, no fetch
         assert (len(chain.contract_asks), len(chain.bar_asks), chain.irx_asks) == asks
         kept = json.loads((P.HISTORY_DIR / "SYN_positioning.json").read_text())["rows"]
         assert set(kept) == {"2026-09-17"}
 
     def test_the_next_close_fetches_only_the_new_day(self, chain):
-        P.positioning_rows("SYN", ["2026-09-17"])
+        legacy.positioning_rows("SYN", ["2026-09-17"])
         before = len(chain.bar_asks)
-        P.positioning_rows("SYN", ["2026-09-18"])
+        legacy.positioning_rows("SYN", ["2026-09-18"])
         new = chain.bar_asks[before:]
         # Old contracts over the one new day; a strike the move brought into the
         # band, or an expiration entering the 120 days, over its whole window.
@@ -284,47 +288,49 @@ class TestOptionTables:
     def test_a_row_is_the_same_whatever_the_cache_has_seen_since(self, chain, cache_dir, monkeypatch):
         """Point in time: the row of a close built from a cache that already
         reaches a week past it equals the one built that evening."""
-        late = P.positioning_rows("SYN", ["2026-09-17", "2026-09-24"])["2026-09-17"]
+        late = legacy.positioning_rows("SYN", ["2026-09-17", "2026-09-24"])["2026-09-17"]
         monkeypatch.setattr(P, "HISTORY_DIR", cache_dir.parent / "fresh")
-        fresh = P.positioning_rows("SYN", ["2026-09-17"])["2026-09-17"]
+        fresh = legacy.positioning_rows("SYN", ["2026-09-17"])["2026-09-17"]
         _assert_rows_equal({"d": late}, {"d": fresh})
 
     def test_a_row_waits_for_its_own_rate_before_it_is_kept(self, chain, monkeypatch):
         """Without a T-bill close dated on or after the close, its rate is
         yesterday's carried forward: the row is used, not kept."""
         chain.irx_through = date(2026, 9, 16)
-        assert "2026-09-17" in P.positioning_rows("SYN", ["2026-09-17"])
+        assert "2026-09-17" in legacy.positioning_rows("SYN", ["2026-09-17"])
         kept = json.loads((P.HISTORY_DIR / "SYN_positioning.json").read_text())["rows"]
         assert "2026-09-17" not in kept
 
     def test_closes_months_apart_are_built_apart(self, chain, monkeypatch):
         spans = []
-        build = P._build_rows
+        build = legacy._build_rows
 
         def spy(symbol, lo, hi, *a, **k):
             spans.append((lo.date(), hi.date()))
             return build(symbol, lo, hi, *a, **k)
 
-        monkeypatch.setattr(P, "_build_rows", spy)
-        P.positioning_rows("SYN", ["2026-06-15", "2026-09-16", "2026-09-17"])
+        monkeypatch.setattr(legacy, "_build_rows", spy)
+        legacy.positioning_rows("SYN", ["2026-06-15", "2026-09-16", "2026-09-17"])
         assert spans == [(date(2026, 6, 15), date(2026, 6, 15)),
                          (date(2026, 9, 16), date(2026, 9, 17))]
 
     def test_a_ticker_without_the_notebooks_settings_is_refused(self, chain):
         with pytest.raises(ValueError, match="option settings"):
-            P.positioning_rows("ZZZ", ["2026-09-17"])
+            legacy.positioning_rows("ZZZ", ["2026-09-17"])
 
     def test_the_contract_list_is_refetched_once_a_close_is_newer_than_it(self, chain, monkeypatch):
         """A contract listed on a session trades on it, so each new close wants
         a list from after it -- and a replay of older closes needs none."""
         monkeypatch.setattr(P, "_today_et", lambda: date(2026, 9, 18))
-        P.positioning_rows("SYN", ["2026-09-17"])
+        legacy.positioning_rows("SYN", ["2026-09-17"])
         monkeypatch.setattr(P, "_today_et", lambda: date(2026, 9, 21))
-        P.positioning_rows("SYN", ["2026-09-18"])
+        legacy.positioning_rows("SYN", ["2026-09-18"])
         assert len(chain.contract_asks) == 2
-        P.positioning_rows("SYN", ["2026-09-16"])
+        legacy.positioning_rows("SYN", ["2026-09-16"])
         assert len(chain.contract_asks) == 2
 
+
+class TestOptionDownload:
     def test_a_dropped_connection_is_retried(self, monkeypatch):
         import requests
 
@@ -372,13 +378,14 @@ def notebook_inputs():
         ignore_index=True,
     )[P._BAR_COLUMNS]
     irx = pd.read_parquet(NOTEBOOK / "data" / "yahoo" / "_IRX.parquet")["close"]
-    table, profile = P.positioning_from(
+    table, profile = legacy.positioning_from(
         contracts, bars, closes.loc[:"2026-09-25"], irx, P.NOTEBOOK_OPTIONS["AAPL"],
     )
     _NOTEBOOK["inputs"] = (closes, table, profile)
     return _NOTEBOOK["inputs"]
 
 
+@pytest.mark.parity
 class TestAgainstTheNotebook:
     """The mirror contract: the notebook's tapes and option bars, through the
     live path's code, reproduce the notebook package's tables to the last digit."""
@@ -396,7 +403,7 @@ class TestAgainstTheNotebook:
         # Past the notebook's 40-session warm-up, which it blanks and this
         # module does not need (its cache always holds a contract's whole life).
         days = want.index[want["history_sessions"] >= 40]
-        cols = [c for c in P._ROW_FIELDS if c != "next_is_opex"]
+        cols = [c for c in legacy._ROW_FIELDS if c != "next_is_opex"]
         np.testing.assert_array_equal(table.loc[days, cols].to_numpy(float),
                                       want.loc[days, cols].to_numpy(float))
         assert (table.loc[days, "next_is_opex"].astype(bool) == want.loc[days, "next_is_opex"]).all()

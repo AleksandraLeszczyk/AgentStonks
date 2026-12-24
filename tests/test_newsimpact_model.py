@@ -16,7 +16,7 @@ notebook's own feature recipe. It is the test that fails if
 """
 
 import json
-from pathlib import Path
+from tests.notebook_data import ROOT as NOTEBOOK_ROOT
 
 import joblib
 import numpy as np
@@ -26,7 +26,7 @@ import pytest
 from agent_stonks import newsimpact_model as M
 from agent_stonks.state import AppState, SymbolState
 
-NOTEBOOK_DATA = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/NewsImpact/data/AAPL")
+NOTEBOOK_DATA = NOTEBOOK_ROOT / "NewsImpact/data/AAPL"
 MARKET_TZ = "America/New_York"
 PRESTATE_INPUTS = ["state_pre", "z_pre_c", "t_pre_c", "n_prior_news_30m", "hour"]
 
@@ -368,6 +368,7 @@ def _notebook_ready() -> bool:
 
 
 @pytest.mark.skipif(not _notebook_ready(), reason="NewsImpact notebook data or the AAPL model is not on this machine")
+@pytest.mark.parity
 def test_reproduces_the_notebooks_momentum_and_probabilities():
     bundle = M.load_bundle("AAPL")
     choice = json.loads((NOTEBOOK_DATA / "label_choice.json").read_text())

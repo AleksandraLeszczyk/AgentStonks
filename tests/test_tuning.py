@@ -3003,6 +3003,32 @@ class TestJob:
         assert again["cells"]["e"][-1]["overrides"] == dropped["overrides"]
         assert again["status"] == tu.FINISHED and tu.missing_replays(again) == 0
 
+    def test_journal_recovery_and_compaction(self, store, stub_model, tuning_dir, monkeypatch):
+        monkeypatch.setattr(tu, "CHECKPOINT_CELLS", 3)
+        spec = self.job_spec()
+        job = tu.submit(spec, runs=[], launch=False)
+        key = job["job_id"]
+
+        def crash(message):
+            if message.startswith("[5/"):
+                raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            tu.run_job(key, progress=crash)
+        tail = tu._journal(tu._path(key))
+        lines = tail.read_bytes().splitlines(keepends=True)
+        assert len(lines) == 2
+        with tail.open("ab") as out:
+            out.write(lines[0] + b'["partial')
+        assert tu.get_job(key)["progress"]["done"] == 5
+        assert tu.list_jobs()[0]["progress"]["done"] == 5
+        done = tu.run_job(key, progress=lambda _: None)
+        assert not tail.exists()
+        assert done["progress"]["done"] == done["progress"]["total"]
+        assert tu.missing_replays(done) == 0
+        assert tu.get_job(key)["best"] == done["best"]
+        assert all(done["baseline"].values())
+
     def test_a_cell_is_exactly_a_simulate_run(self, store, stub_model):
         """What the grid scores is what Simulate would have done with that config."""
         dataset = self.job_spec()["datasets"][0]
@@ -3566,6 +3592,7 @@ def stored_run(
             "cycle_minutes": 5,
             "rule_based": True,
             "rule_config": asdict(config) if rule_config is None else rule_config,
+            "replay_version": tu.replay_version(config, days, feed),
             "fees": trading_costs.fee_model_name(),
         },
         "decisions": [
@@ -3757,6 +3784,13 @@ class TestPriorRuns:
         assert tu.run_is_stale(stale) and not tu.run_is_stale(fresh)
         assert self.cell(job, {"buy_k": 0.5}, [stale]) is None
         assert self.cell(job, {"buy_k": 0.5}, [fresh])["run_id"] == fresh["run_id"]
+
+    def test_a_legacy_run_without_input_versions_is_never_reused(self):
+        job = self.job()
+        run = stored_run(self.config(job, buy_k=0.5), [TUNE_DAY])
+        del run["config_summary"]["replay_version"]
+        assert tu.run_is_stale(run)
+        assert self.cell(job, {"buy_k": 0.5}, [run]) is None
 
     def test_a_run_with_no_usable_timestamp_is_never_reused(self):
         job = self.job()

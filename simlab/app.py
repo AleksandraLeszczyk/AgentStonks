@@ -261,7 +261,7 @@ def _render_apple_rules() -> None:
         + ". Each model was fitted per ticker."
     )
 
-    st.markdown("##### The day-range rules — HighLow, HighLow2")
+    st.markdown("##### The day-range rules")
     st.markdown(
         "One question, asked once. At **9:35** the model forecasts where the session's "
         "high **H** and low will land, from the history up to yesterday plus the first "
@@ -368,7 +368,7 @@ def _render_goodmoments_bundle(bundle: dict) -> None:
 
 
 def _render_range_bundle(bundle: dict) -> None:
-    """A day-range bundle's provenance (HighLow, HighLow2), in its own units.
+    """A day-range bundle's provenance, in its own units.
 
     The error is dollars of misprediction on a price, not an AUC on a label,
     and there is no threshold at all.
@@ -377,7 +377,7 @@ def _render_range_bundle(bundle: dict) -> None:
     test = metadata.get("test_metrics") or {}
     data = metadata.get("data") or {}
     cols = st.columns(4)
-    cols[0].metric("Blend", " + ".join(bundle.get("daily_models") or []))
+    cols[0].metric("Models", " + ".join(bundle.get("daily_models") or []))
     cols[1].metric("Built from", f"first {bundle.get('opening_minutes', 5)} min")
     cols[2].metric("Held-out error", f"${test.get('mae_usd_mean', float('nan')):.2f}")
     cols[3].metric("Fitted through", str(data.get("fit_through", "?")))
@@ -1849,8 +1849,8 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
     fields["help"] = {
         **fields.get("help", {}),
         "pairs": (
-            "The (ticker, model) pairs Orchestra watches: day-range pairs (HighLow, "
-            "HighLow2) rest levels under their 9:35 forecast, GoodMoments pairs "
+            "Orchestra watches (ticker, model) pairs. Day-range pairs "
+            "rest levels under their 9:35 forecast, GoodMoments pairs "
             "(GoodMoments and the hybrid on it) buy on their edge, Next2h pairs on "
             "their two-hour room up against room down. Every pair's symbol "
             "must be in the datasets. The order is the tie-break when two buys fill on one "

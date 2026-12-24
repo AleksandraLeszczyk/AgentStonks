@@ -757,11 +757,6 @@ def app_state() -> AppState:
         return _idle
 
 
-def scope_for(state: object) -> "ReplaySession | None":
-    """The clock scope a page showing `state` runs in (None: the real clock)."""
-    return session_of(state)
-
-
 def prepare(
     symbols: "list[str]",
     day: date,

@@ -158,6 +158,17 @@ def patch_table(market: SimMarket, original=getattr) -> "list[tuple[object, str,
             raise ValueError(f"date must be 'YYYY-MM-DD', got {date!r}") from exc
         return _bars_for_day(symbol, day, clock.now())
 
+    def fake_market_beta(symbol, days=180, ttl_sec=0):
+        now = clock.now()
+        since = (now.astimezone(MARKET_TZ).date() - timedelta(days=days)).isoformat()
+
+        def closes(ticker):
+            return _series([(str(row["t"])[:10], float(row["c"]))
+                            for row in market.completed_daily_bars(ticker, now)
+                            if str(row["t"])[:10] >= since and row.get("c") is not None])
+
+        return historical.market_beta(closes(symbol), closes(historical.SPY_SYMBOL), days)
+
     def fake_daily_volume_bars(symbol, days=90, ttl_sec=0):
         # Live shape: {"t": "YYYY-MM-DD", "v": volume}, today's partial row
         # included (downstream ADV helpers exclude today themselves).
@@ -192,6 +203,7 @@ def patch_table(market: SimMarket, original=getattr) -> "list[tuple[object, str,
     # renumbered, since it counts the rows of the session the frame holds.
     original_minute_frame = original(momentum_regime, "minute_frame")
     day_frames: "dict[str, tuple[dict, dict]]" = {}
+    aligned = {}
 
     def _by_day(bars):
         full = momentum_regime.frame_from_bars(bars)
@@ -215,8 +227,27 @@ def patch_table(market: SimMarket, original=getattr) -> "list[tuple[object, str,
         if series.settle_after is None:
             return frame.iloc[: frame.index.searchsorted(cutoff, side="right")].copy()
         cut = cutoff - series.settle_after
-        head = frame.iloc[: frame.index.searchsorted(cut, side="right")]
+        split = frame.index.searchsorted(cut, side="right")
         recent = frames[1].get(day)
+        # With identical timestamps the settled prefix never needs a concat
+        # or renumbering. Update only rows that aged out of the young window.
+        if recent is not None and frame.index.equals(recent.index):
+            slot = symbol, day
+            if slot not in aligned or split < aligned[slot][0]:
+                # Both feeds have the same session metadata. Keep private
+                # arrays so switching a row to SIP never revises a prior read.
+                young = {c: recent[c].array.copy() for c in recent}
+                settled = {c: frame[c].array for c in ("open", "high", "low", "close", "volume")}
+                aligned[slot] = 0, young, settled
+            previous, current, settled = aligned[slot]
+            if split > previous:
+                for col, values in settled.items():
+                    current[col][previous:split] = values[previous:split]
+                aligned[slot] = split, current, settled
+            end = frame.index.searchsorted(cutoff, side="right")
+            return pd.DataFrame({c: values[:end] for c, values in current.items()},
+                                index=frame.index[:end], copy=True)
+        head = frame.iloc[:split]
         if recent is None:
             return head.copy()
         tail = recent.iloc[
@@ -246,6 +277,7 @@ def patch_table(market: SimMarket, original=getattr) -> "list[tuple[object, str,
         (gamma_history, "refresh_chain", no_chain_refresh),
         (agent_mod, "fetch_bars_window", fake_bars_window),
         (agent_mod, "fetch_corporate_actions", fake_corporate_actions),
+        (historical, "fetch_market_beta", fake_market_beta),
         (historical, "fetch_market_indicators", fake_market_indicators),
         (historical, "fetch_analyst_targets", fake_analyst_targets),
         (historical, "fetch_intraday_volume_bars", fake_intraday_volume_bars),

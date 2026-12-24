@@ -1020,7 +1020,7 @@ def session_forecasts(
     if not wanted:
         return {}, {}
     live = day.date() >= _today_et()
-    memo = (tuple(bundles[h].get("path") for h in heads), symbol, day)
+    memo = (tuple(bundles[h].get("_version", bundles[h].get("path")) for h in heads), symbol, day)
     with _day_lock:
         known = dict(_rows_memo.get(memo) or {})
         refused = dict(_problems_memo.get(memo) or {})

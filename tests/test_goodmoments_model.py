@@ -10,6 +10,7 @@ join; the notebook-backed ones pin the arithmetic to its panel.
 """
 
 import glob
+from tests.notebook_data import ROOT as NOTEBOOK_ROOT
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,7 @@ import pytest
 G = pytest.importorskip("agent_stonks.goodmoments_model")
 C = pytest.importorskip("agent_stonks.goodmoments_context")
 
-NOTEBOOK = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/GoodMoments/data")
+NOTEBOOK = NOTEBOOK_ROOT / "GoodMoments/data"
 TZ = "America/New_York"
 
 
@@ -337,6 +338,7 @@ OPTION_DAYS = {
 }
 
 
+@pytest.mark.parity
 class TestAgainstTheNotebook:
     @pytest.mark.parametrize("ticker", sorted(DAYS))
     def test_the_cleaning_and_the_daily_candles_are_the_notebooks(self, ticker):

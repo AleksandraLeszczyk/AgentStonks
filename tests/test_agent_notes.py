@@ -1,12 +1,11 @@
 """The explanations drawn for AI agents only (`agent_stonks.agent_notes`)."""
-from pathlib import Path
+from importlib import import_module
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 from agent_stonks import agent_notes
 
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def _page():
@@ -33,7 +32,15 @@ def test_the_style_gives_notes_and_only_notes_no_colour():
     assert "color: transparent !important" in rule
 
 
-@pytest.mark.parametrize("app", ["agent_stonks/ui.py", "simlab/app.py", "ml_lab/app.py"])
-def test_every_app_draws_the_style(app):
-    source = (ROOT / app).read_text(encoding="utf-8")
-    assert "agent_note_style()" in source.split("def build_ui()", 1)[1]
+@pytest.mark.parametrize("app", ["agent_stonks.ui", "simlab.app", "ml_lab.app"])
+def test_every_app_draws_the_style(app, monkeypatch):
+    module = import_module(app)
+    calls = []
+
+    def style():
+        calls.append(1)
+        module.st.stop()  # Avoid running any background work after page setup.
+
+    monkeypatch.setattr(module, "agent_note_style", style)
+    page = AppTest.from_string(f"from {app} import build_ui\nbuild_ui()").run()
+    assert not page.exception and calls == [1]

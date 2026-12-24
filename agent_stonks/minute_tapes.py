@@ -6,7 +6,7 @@ per-minute models read exactly that: `live_tapes` fetches today's two tapes cut
 at those lines, and `raw_history` keeps every finished session's whole, so a
 replay can cut them at the same lines minute by minute.
 
-Read by GoodMoments (`goodmoments_model`, `goodmoments_context`), Next2h,
+Read by GoodMoments (`goodmoments_model`, `goodmoments_context`), Next2h, HighLow3,
 the HighLow_1h / HighLow_4h window forecasts (`highlow_window_model`) and the
 SPY circuit breaker (`market_fall`). Written for Fast&Furious (2026-10-13) and
 moved here, unchanged, when that model was removed on 2026-12-20; the cache
@@ -21,16 +21,16 @@ from __future__ import annotations
 
 import json
 import os
-import threading
+from functools import lru_cache
+from uuid import uuid4
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
 
-from . import market_hours
+from . import cache_files, market_hours
 from .model_store import RTH_END, RTH_START
-from .option_positioning import NYSE_HOLIDAYS
 
 L = SIP_DELAY = 15    # SIP is 15 minutes late; the last 15 bars come from IEX
 
@@ -44,14 +44,16 @@ BAR_COLUMNS = ["open", "high", "low", "close", "volume", "vwap"]
 
 def nyse_sessions(dates) -> pd.DatetimeIndex:
     """Weekdays that are not NYSE holidays (half days included), among `dates`."""
+    # option_positioning imports LightGBM. Listing a JSON model that uses
+    # these tapes should never need to import it.
+    from .option_positioning import NYSE_HOLIDAYS
+
     days = pd.DatetimeIndex(dates)
     holidays = pd.DatetimeIndex(pd.to_datetime(list(NYSE_HOLIDAYS)))
     return days[(days.dayofweek < 5) & ~days.isin(holidays)]
 
 
 # --- the minute history: SIP and IEX, regular session ---------------------------------------
-
-_history_lock = threading.Lock()
 
 
 def _tape_path(symbol: str, feed: str) -> Path:
@@ -130,35 +132,82 @@ def _fetch_stretch(symbol: str, first: date, before: date, key: str, secret: str
     return out
 
 
-def _read_tapes(symbol: str) -> "tuple[dict, dict[str, pd.DataFrame]]":
-    """The symbol's cached coverage and bars, or empty ones when unreadable or
-    in another layout."""
+def _manifest(symbol: str) -> dict:
     try:
         index = json.loads(_index_path(symbol).read_text())
-    except (OSError, ValueError):
-        index = {}
-    if index.get("layout") != CACHE_LAYOUT or not index.get("from") or not index.get("through"):
-        return {}, {feed: empty_bars() for feed in FEEDS}
-    bars = {}
-    for feed in FEEDS:
+        if index.get("layout") == CACHE_LAYOUT and index.get("from") and index.get("through"):
+            return index
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {}
+
+
+def _paths(symbol: str, index: dict) -> dict[str, Path]:
+    # Pre-manifest caches keep their original filenames until the first extension.
+    gen = index.get("generation")
+    return {f: _tape_path(symbol, f if not gen else f"{f}_{gen}") for f in FEEDS}
+
+
+@lru_cache(maxsize=16)
+def _sorted_frame(stamp: tuple) -> pd.DataFrame:
+    frame = pd.read_parquet(Path(stamp[0]))
+    return frame if frame.index.is_monotonic_increasing else frame.sort_index()
+
+
+def _read_tapes(symbol: str) -> tuple[dict, dict[str, pd.DataFrame]]:
+    index = _manifest(symbol)
+    if index:
         try:
-            bars[feed] = pd.read_parquet(_tape_path(symbol, feed))
-        except Exception:  # noqa: BLE001 -- a broken file is an empty cache
-            return {}, {feed: empty_bars() for feed in FEEDS}
-    return index, bars
+            return index, {f: _sorted_frame(cache_files.version(p))
+                           for f, p in _paths(symbol, index).items()}
+        except Exception:  # A corrupt generation must be rebuilt as a pair.
+            pass
+    return {}, {feed: empty_bars() for feed in FEEDS}
 
 
-def _write_tapes(symbol: str, index: dict, bars: "dict[str, pd.DataFrame]") -> None:
+def _write_tapes(symbol: str, index: dict, bars: dict[str, pd.DataFrame]) -> None:
+    """Publish the manifest last. Caller holds the symbol lock through the merge."""
     HISTORY_DIR.mkdir(parents=True, exist_ok=True)
-    for feed in FEEDS:
-        path = _tape_path(symbol, feed)
-        tmp = path.with_suffix(".tmp")
-        bars[feed].to_parquet(tmp)
-        tmp.replace(path)
-    path = _index_path(symbol)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"layout": CACHE_LAYOUT, **index}))
-    tmp.replace(path)
+    old = _manifest(symbol)
+    new = {**index, "layout": CACHE_LAYOUT, "generation": uuid4().hex}
+    paths = _paths(symbol, new)
+    try:
+        for feed, path in paths.items():
+            bars[feed].to_parquet(path)
+        cache_files.publish_json(_index_path(symbol), new)
+    except Exception:
+        for path in paths.values():
+            path.unlink(missing_ok=True)
+        raise
+    if old.get("generation"):
+        for path in _paths(symbol, old).values():
+            path.unlink(missing_ok=True)
+
+
+def _slice(frame: pd.DataFrame, first: date, before: date) -> pd.DataFrame:
+    start, end = (pd.Timestamp(d, tz=market_hours.MARKET_TZ) for d in (first, before))
+    return frame.iloc[frame.index.searchsorted(start):frame.index.searchsorted(end)]
+
+
+@lru_cache(maxsize=2048)
+def _range_version(stamp: tuple, first: date, before: date) -> str:
+    import hashlib
+
+    part = _slice(_sorted_frame(stamp), first, before)
+    rows = pd.util.hash_pandas_object(part, index=True)
+    return hashlib.sha256(rows.to_numpy().tobytes()).hexdigest()
+
+
+def history_version(symbol: str, first: date, before: date, feeds=FEEDS) -> tuple:
+    """Fingerprint only relevant sessions, without fetching any missing bars."""
+    if not _index_path(symbol).exists():
+        return ()
+    with cache_files.locked(_index_path(symbol)):
+        paths = _paths(symbol, _manifest(symbol))
+        try:
+            return tuple(_range_version(cache_files.version(paths[f]), first, before) for f in feeds)
+        except (OSError, ValueError, TypeError):
+            return (None,)
 
 
 def _session_close(bars: pd.DataFrame, day: str) -> "float | None":
@@ -189,7 +238,7 @@ def raw_history(symbol: str, first: date, before: date,
     """
     symbol = symbol.upper()
     last_wanted = before - timedelta(days=1)
-    with _history_lock:
+    with cache_files.locked(_index_path(symbol)):
         index, bars = _read_tapes(symbol)
         lo = date.fromisoformat(index["from"]) if index.get("from") else None
         hi = date.fromisoformat(index["through"]) if index.get("through") else None
@@ -226,12 +275,7 @@ def raw_history(symbol: str, first: date, before: date,
                 bars = fetch(first, before)
                 lo, hi = first, last_wanted
             _write_tapes(symbol, {"from": lo.isoformat(), "through": hi.isoformat()}, bars)
-    window = {}
-    for feed in FEEDS:
-        b = bars[feed]
-        stamp = b.index.tz_convert(market_hours.MARKET_TZ).normalize().tz_localize(None)
-        window[feed] = b[(stamp >= pd.Timestamp(first)) & (stamp < pd.Timestamp(before))]
-    return window
+    return {feed: _slice(bars[feed], first, before).copy() for feed in FEEDS}
 
 
 # --- this session's tape -----------------------------------------------------------
@@ -246,6 +290,22 @@ def bar_time(day: date, minute: int) -> datetime:
     return datetime(day.year, day.month, day.day, 9, 30, tzinfo=market_hours.MARKET_TZ) + timedelta(
         minutes=int(minute)
     )
+
+
+def market_window_feed(session_date, want: int, now: "datetime | None" = None) -> str:
+    """HighLow market proxies use SIP once the opening window has cleared
+    the basic plan's delay (09:50 for five bars), IEX before then."""
+    end = bar_time(pd.Timestamp(session_date).date(), want)
+    released = end + timedelta(minutes=SIP_DELAY, seconds=3)
+    return "sip" if (now or datetime.now(timezone.utc)) >= released else "iex"
+
+
+def live_opening(symbol: str, day: date, want: int, feed: str, key=None, secret=None) -> pd.DataFrame:
+    """Today's first `want` bars only. Retry a just-closed IEX bar as for the live tape."""
+    if feed == "iex":
+        return live_tapes(symbol, day, want - 1, key, secret)[1]
+    key, secret = credentials(key, secret)
+    return _fetch(symbol, bar_time(day, 0), bar_time(day, want - 1), key, secret, feed)
 
 
 # Live, IEX's bar t is asked for the moment the caller's bar t has closed, and

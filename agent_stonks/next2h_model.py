@@ -96,6 +96,8 @@ import importlib
 import json
 import os
 import threading
+
+from . import cache_files
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -749,7 +751,6 @@ def forecast_frame(bundle: dict, frame: pd.DataFrame) -> pd.DataFrame:
 
 # --- the pre-market tape ------------------------------------------------------------------------
 
-_pm_lock = threading.Lock()
 
 
 def _premarket_path(symbol: str) -> Path:
@@ -764,10 +765,7 @@ def _read_json(path: Path) -> "dict | None":
 
 
 def _write_json(path: Path, payload: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload))
-    tmp.replace(path)
+    cache_files.publish_json(path, payload)
 
 
 def _bar_time(day: date, bar: int) -> datetime:
@@ -816,28 +814,27 @@ def premarket_bars(symbol: str, day: pd.Timestamp, through: int, key: "str | Non
     basic plan's delay), so they are fetched again until they reach 09:29."""
     symbol = symbol.upper()
     iso = f"{pd.Timestamp(day):%Y-%m-%d}"
-    if not live:
-        with _pm_lock:
-            cache = _read_json(_premarket_path(symbol)) or {}
-            if cache.get("layout") != CACHE_LAYOUT:
-                cache = {"layout": CACHE_LAYOUT, "days": {}}
-            found = cache["days"].get(iso)
-            if found is not None:
-                return (pd.DataFrame(found["sip"], columns=PM_COLS),
-                        pd.DataFrame(found["iex"], columns=PM_COLS), True)
-    key, secret = _tapes().credentials(key, secret)
-    sip_through = -1 if not live else min(int(through) - L, -1)
-    sip, iex = _fetch_premarket(symbol, pd.Timestamp(day).date(), sip_through, key, secret)
-    complete = sip_through >= -1
-    if not live:
-        with _pm_lock:
-            cache = _read_json(_premarket_path(symbol)) or {}
-            if cache.get("layout") != CACHE_LAYOUT:
-                cache = {"layout": CACHE_LAYOUT, "days": {}}
-            cache["days"][iso] = {"sip": sip.to_numpy().tolist(), "iex": iex.to_numpy().tolist()}
-            _write_json(_premarket_path(symbol), cache)
-        complete = True
-    return sip, iex, complete
+    if live:
+        key, secret = _tapes().credentials(key, secret)
+        sip_through = min(int(through) - L, -1)
+        sip, iex = _fetch_premarket(symbol, pd.Timestamp(day).date(), sip_through, key, secret)
+        return sip, iex, sip_through >= -1
+
+    path = _premarket_path(symbol)
+    with cache_files.locked(path):
+        cache = _read_json(path) or {}
+        if cache.get("layout") != CACHE_LAYOUT:
+            cache = {"layout": CACHE_LAYOUT, "days": {}}
+        found = cache["days"].get(iso)
+        if found is not None:
+            return (pd.DataFrame(found["sip"], columns=PM_COLS),
+                    pd.DataFrame(found["iex"], columns=PM_COLS), True)
+        key, secret = _tapes().credentials(key, secret)
+        sip, iex = _fetch_premarket(symbol, pd.Timestamp(day).date(), -1, key, secret)
+        cache["days"][iso] = {"sip": sip.to_numpy().tolist(), "iex": iex.to_numpy().tolist()}
+        _write_json(path, cache)
+        return sip, iex, True
+
 
 
 # --- the FOMC sessions after the notebook's data ----------------------------------------------
@@ -866,7 +863,7 @@ def fomc_rows_before(bundle: dict, symbol: str, day: pd.Timestamp, key: "str | N
     later = [d for d in fomc_dates() if bundle["fomc_through"] < d < day]
     if later:
         symbol = symbol.upper()
-        with _fomc_lock:
+        with _fomc_lock, cache_files.locked(_fomc_path(symbol)):
             cache = _read_json(_fomc_path(symbol)) or {}
             if cache.get("layout") != CACHE_LAYOUT:
                 cache = {"layout": CACHE_LAYOUT, "rows": {}}
@@ -944,7 +941,7 @@ def is_session(session_date) -> bool:
 
 def _session_day(bundle: dict, symbol: str, day: pd.Timestamp, key: "str | None",
                  secret: "str | None") -> _Day:
-    memo = (bundle.get("path"), symbol, day)
+    memo = (bundle.get("_version", bundle.get("path")), symbol, day)
     with _day_lock:
         found = _days.get(memo)
     if found is not None:
@@ -1070,7 +1067,7 @@ def session_forecasts(
     if last < FIRST_DECISION:
         raise ValueError("the first forecast is made at the 09:34 bar's close.")
     live = day.date() >= _today_et()
-    memo = (bundle.get("path"), symbol, day, last if live else None)
+    memo = (bundle.get("_version", bundle.get("path")), symbol, day, last if live else None)
     found = _forecast_memo.get(memo)
     if found is not None:
         return found[found.index <= last].copy()

@@ -4,7 +4,7 @@ The model modules here wrap a bundle the FinNotebooks projects produce, and
 each had grown its own identical copy of the same three concerns: resolve a
 ticker to a path under two environment overrides, load it behind a lock, and
 cache the result -- including the failure -- so a loop that asks every minute
-does not re-hit the filesystem. This is that code, once.
+does not repeatedly deserialize it. This is that code, once.
 
 What is NOT here is what each bundle *is*. A `ModelStore` is handed a `build`
 callable and never inspects what comes back, because the bundles differ in
@@ -28,6 +28,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+from .cache_files import version
 from .market_hours import MARKET_CLOSE, MARKET_OPEN
 
 # The symbol every model here defaults to, and what a request arriving without
@@ -55,7 +56,7 @@ RTH_END = (
 
 
 class ModelStore:
-    """One model family's files, resolved per ticker and loaded at most once.
+    """One model family's files, resolved per ticker and loaded once per file version.
 
     `filename` is a template taking `{ticker}` (already upper-cased), e.g.
     ``"highlow15m_{ticker}.joblib"``. It deliberately mirrors
@@ -88,7 +89,7 @@ class ModelStore:
         # Keyed by path rather than one slot, so a process that runs GOOGL
         # after AAPL does not evict and re-load a bundle each time it switches.
         # Failures cache under the same key, as None.
-        self._cache: "dict[Path, dict | None]" = {}
+        self._cache: dict[Path, tuple[tuple, dict | None]] = {}
 
     @property
     def per_ticker(self) -> bool:
@@ -123,21 +124,30 @@ class ModelStore:
         return base.with_name(f"{base.stem}{suffix}")
 
     def load(self, ticker: "str | None" = None) -> "dict | None":
-        """The built bundle for one ticker, or None when it cannot be had.
-
-        Cached per path after the first attempt, the failure included: a model
-        that is not installed is not installed, and re-checking once a minute
-        for the life of the process buys nothing.
-        """
+        """New callers see replacements. Existing traders retain their bundle."""
         target = self.path(ticker)
         with self._lock:
-            if target in self._cache:
-                return self._cache[target]
-            bundle = self._build(target)
-            self._cache[target] = bundle
-            return bundle
+            for _ in range(2):
+                stamp = bundle_version(target)
+                cached = self._cache.get(target)
+                if cached and cached[0] == stamp:
+                    return cached[1]
+                bundle = self._build(target)
+                if stamp != bundle_version(target):
+                    continue  # A publisher was replacing the pack during load.
+                if isinstance(bundle, dict) and "path" in bundle:
+                    bundle["_version"] = stamp
+                self._cache[target] = stamp, bundle
+                return bundle
+            return None
 
     def reset(self) -> None:
         """Forget every loaded bundle -- for tests that move the model path."""
         with self._lock:
             self._cache.clear()
+
+
+def bundle_version(path: Path) -> tuple:
+    """The pack and its companion files, including checkpoints."""
+    return tuple(version(p) for p in sorted({path, *path.parent.glob(f"{path.stem}_*"),
+                                             path.with_suffix(".json")}))

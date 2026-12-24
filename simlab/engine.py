@@ -89,6 +89,7 @@ class SimulationConfig:
     # which one it was. Two runs of identical rules on `yfinance` and on `iex`
     # are not the same experiment and must not be read as one.
     feed: str = sim_data.DEFAULT_FEED
+    quiet_read: bool = False
 
 
 @dataclass
@@ -188,6 +189,7 @@ class SimulationEngine:
             client = get_agent_client(self.config.provider, self.config.api_key)
 
         error: Optional[str] = None
+        self._replay_version = None
         with simulation_context(self.market):
             try:
                 run_day = self._run_rule_day if self.rule_based else self._run_day
@@ -217,6 +219,7 @@ class SimulationEngine:
                 # Which fees the fills paid (`DecisionTracker.fee_model`). Runs
                 # stored before 2026-12-01 have none: a flat $1.15 a fill.
                 "fees": self.tracker.fee_model,
+                **({"replay_version": self._replay_version} if self._replay_version else {}),
             },
             decisions=[asdict(d) for d in snap["decisions"]],
             agent_log=list(self.app.agent_log),
@@ -425,7 +428,16 @@ class SimulationEngine:
                 f"{', '.join(traded)}; this simulation's symbols are "
                 f"{', '.join(self.app.symbols) or 'none'}."
             )
-        return agent.build(config)
+        from .rule_agents import APPLE_TRADER_KEY
+
+        if self.config.personality == APPLE_TRADER_KEY and not self.config.quiet_read:
+            from .replay_inputs import replay_version
+
+            self._replay_version = replay_version(config, self.market.days, self.market.feed)
+        trader = agent.build(config)
+        if self.config.personality == APPLE_TRADER_KEY and self.config.quiet_read:
+            trader.trader.quiet_read = True
+        return trader
 
     def _run_rule_day(self, day: date, trader: Any) -> None:
         """Score every closed bar of the session, in order.
@@ -436,6 +448,7 @@ class SimulationEngine:
         applied (equity keeps marking) but never scored -- live the loop is
         idle then too.
         """
+        before = self.cycles_run
         for t in self.market.step_times(day):
             if self._stop_requested:
                 return
@@ -449,6 +462,14 @@ class SimulationEngine:
                     f"{day.isoformat()} {t.astimezone(MARKET_TZ).strftime('%H:%M')} — "
                     f"bar {self.cycles_run} ({outcome})"
                 )
+
+        if self.cycles_run == before:
+            self.app.agent_log.append({
+                "ts": self.market.session_close(day).isoformat(), "type": "error",
+                "session_date": day.isoformat(), "session_outcome": "missing_bars",
+                "model": (self.config.rule_config or {}).get("model_key"),
+                "reason": "missing_bars", "text": "No completed regular-session bars.",
+            })
 
     # --------------------------------------------------------- LLM day loop
 

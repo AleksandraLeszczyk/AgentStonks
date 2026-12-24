@@ -8,8 +8,8 @@ the other way round: it asks each model its question about a session and
 returns the answer as **drawing instructions**, so the live chart and SimLab's
 replay chart can show the prediction beside the tape that tested it.
 
-Ten overlays
-------------
+Overlays
+--------
 `profile_range`      the LevelsML density model's predicted price profile,
                      reduced to the three numbers a price axis can carry: its
                      outer quantiles and its point of control. The curve itself
@@ -31,6 +31,7 @@ Ten overlays
                      `highlow_model`. (TimeToChange3's `day_range` was drawn
                      the same way until that model was removed, 2026-10-25.)
 `highlow2_range`     HighLow2's, drawn the same way. See `highlow2_model`.
+`highlow3_range`     HighLow3's AAPL range from the AAPL and QQQ openings.
 `highlow_chain_range` HighLow Chain's: HighLow2's from 9:35, then from 10:30
                      the window models' forecasts made every five minutes
                      (HighLow_1h to 13:30, HighLow_4h to the close), stepped
@@ -127,6 +128,7 @@ INTRADAY_RANGE_KEY = "intraday_range"
 TRADER_LEVELS_KEY = "trader_levels"
 HIGHLOW_RANGE_KEY = "highlow_range"
 HIGHLOW2_RANGE_KEY = "highlow2_range"
+HIGHLOW3_RANGE_KEY = "highlow3_range"
 HIGHLOW_CHAIN_RANGE_KEY = "highlow_chain_range"
 MEDIANMOVE_RANGE_KEY = "medianmove_range"
 GOODMOMENTS_SIGNAL_KEY = "goodmoments_signal"
@@ -223,6 +225,18 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
         ),
         tickers=apple_models.HIGHLOW2_TICKERS,
         models=(apple_models.HIGHLOW2_KEY,),
+    ),
+    HIGHLOW3_RANGE_KEY: ModelOverlay(
+        key=HIGHLOW3_RANGE_KEY,
+        label="Predicted day range (HighLow3)",
+        name="HighLow3",
+        summary=(
+            "HighLow3's AAPL high and low at 09:35 ET, including the opening range. "
+            "The band follows Apple Trader's revisions when a price breaks the range."
+        ),
+        requires=apple_models.get(apple_models.HIGHLOW3_KEY).requires,
+        tickers=apple_models.HIGHLOW3_TICKERS,
+        models=(apple_models.HIGHLOW3_KEY,),
     ),
     HIGHLOW_CHAIN_RANGE_KEY: ModelOverlay(
         key=HIGHLOW_CHAIN_RANGE_KEY,
@@ -688,7 +702,7 @@ def compute(
 
     def trader_forecast() -> dict:
         model_key = trader_model(trader_config, symbol)
-        if model_key in _HIGHLOW_MODULES:
+        if model_key in apple_models.RANGE_MODULES:
             return highlow_forecast(model_key)
         return {"forecast": None, "made_at": None, "problem": _not_a_range_model(model_key)}
 
@@ -784,6 +798,9 @@ def compute(
         HIGHLOW2_RANGE_KEY: lambda: range_items(
             HIGHLOW2_RANGE_KEY, lambda: highlow_forecast(apple_models.HIGHLOW2_KEY)
         ),
+        HIGHLOW3_RANGE_KEY: lambda: range_items(
+            HIGHLOW3_RANGE_KEY, lambda: highlow_forecast(apple_models.HIGHLOW3_KEY)
+        ),
         HIGHLOW_CHAIN_RANGE_KEY: lambda: range_items(
             HIGHLOW_CHAIN_RANGE_KEY, lambda: highlow_forecast(apple_models.HIGHLOW_CHAIN_KEY)
         ),
@@ -842,6 +859,7 @@ def _session_of(
 _RANGE_OVERLAYS = {
     apple_models.HIGHLOW_KEY: HIGHLOW_RANGE_KEY,
     apple_models.HIGHLOW2_KEY: HIGHLOW2_RANGE_KEY,
+    apple_models.HIGHLOW3_KEY: HIGHLOW3_RANGE_KEY,
     apple_models.HIGHLOW_CHAIN_KEY: HIGHLOW_CHAIN_RANGE_KEY,
     apple_models.MEDIANMOVE_KEY: MEDIANMOVE_RANGE_KEY,
 }
@@ -890,7 +908,7 @@ def session_forecast(
     return {**result, "overlay": overlay}
 
 
-# --- day range (HighLow, HighLow2) ------------------------------------------
+# --- day range -------------------------------------------------------------
 
 
 def _session_close(day: pd.Timestamp) -> pd.Timestamp:
@@ -913,23 +931,8 @@ def _not_a_range_model(model_key: "str | None") -> str:
     )
 
 
-# The module behind each HighLow model, imported only once its forecast is
-# drawn (torch and LightGBM for HighLow, LightGBM for HighLow2). Both expose
-# the same `opening_minutes` / `forecast_session` pair.
-_HIGHLOW_MODULES = {
-    apple_models.HIGHLOW_KEY: "highlow_model",
-    apple_models.HIGHLOW2_KEY: "highlow2_model",
-    apple_models.HIGHLOW_CHAIN_KEY: "highlow_chain_model",
-    # No model, but the same pair: torch only through HighLow's history.
-    apple_models.MEDIANMOVE_KEY: "medianmove_model",
-}
 # What the trader-levels note calls the forecast its levels hang off.
-_HIGHLOW_NAMES = {
-    apple_models.HIGHLOW_KEY: OVERLAYS[HIGHLOW_RANGE_KEY].name,
-    apple_models.HIGHLOW2_KEY: OVERLAYS[HIGHLOW2_RANGE_KEY].name,
-    apple_models.HIGHLOW_CHAIN_KEY: OVERLAYS[HIGHLOW_CHAIN_RANGE_KEY].name,
-    apple_models.MEDIANMOVE_KEY: OVERLAYS[MEDIANMOVE_RANGE_KEY].name,
-}
+_HIGHLOW_NAMES = {model: OVERLAYS[key].name for model, key in _RANGE_OVERLAYS.items()}
 
 
 def _highlow_forecast(
@@ -939,7 +942,7 @@ def _highlow_forecast(
     credentials: "tuple[str, str] | None",
     model_key: str = apple_models.HIGHLOW_KEY,
 ) -> dict:
-    """HighLow's (or HighLow2's, `model_key`) forecast for the session, or why
+    """The selected model's forecast for the session, or why
     there is none, as `{"forecast", "made_at", "problem"}`.
 
     Its history is minute bars strictly before `day`, read from the model's
@@ -956,7 +959,7 @@ def _highlow_forecast(
             return failed(apple_models.unavailable_reason(model_key, symbol))
 
         # heavy (LightGBM, and torch for HighLow); only once it is needed
-        module = importlib.import_module(f".{_HIGHLOW_MODULES[model_key]}", __package__)
+        module = apple_models.range_module(model_key)
 
         want = module.opening_minutes(bundle)
         if len(session) < want:
@@ -1010,8 +1013,7 @@ def _day_range_items(
     Falls back to the flat 9:35 forecast when there is no session to walk,
     which is what a caller with bars but no usable window has.
 
-    `key` is the overlay being drawn: `highlow_range` or `highlow2_range`,
-    which differ only in whose forecast `result` holds.
+    `key` identifies the overlay for the model whose forecast `result` holds.
 
     `walked` is a live run's own record (`_recorded_levels`), drawn as given in
     place of the walk.

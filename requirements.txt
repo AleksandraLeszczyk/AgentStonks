@@ -17,6 +17,7 @@ ib_async>=2.1.0
 
 # Testing
 pytest>=7.4.0
+ruff>=0.9
 pytest-mock>=3.12.0
 requests-mock>=1.11.0
 
@@ -26,22 +27,22 @@ requests-mock>=1.11.0
 lightgbm>=4.0.0
 
 # Optional — the pickled scikit-learn parts of the saved models: the day-range
-# bundle behind Apple Trader (agent_stonks/dayrange_model.py) and the
+# bundle behind Apple Trader (agent_stonks/highlow_model.py) and the
 # news-impact model. Unpickling needs the same major version they were fitted
 # with; without these the models report themselves unavailable.
 scikit-learn>=1.9.0
 joblib>=1.4.0
 
-# Optional — PyTorch, for the TimeToChange3 day-range model
-# (agent_stonks/dayrange_model.py), which is the one thing here that needs it
+# Optional — PyTorch, for the HighLow day-range model
+# (agent_stonks/highlow_model.py), which is the one thing here that needs it
 # and LightGBM at once: its blend is one LightGBM pair and two torch networks.
 #
 # NOTE: torch and lightgbm each bundle their own OpenMP runtime and this
 # environment has no system libomp for them to share, and the conflict cuts
 # both ways. A process that imports torch first segfaults when it later loads
-# a LightGBM model, so dayrange_model.py imports lightgbm ahead of torch. That ordering then arms the opposite trap -- with LightGBM's
+# a LightGBM model, so highlow_model.py imports lightgbm ahead of torch. That ordering then arms the opposite trap -- with LightGBM's
 # runtime loaded first, the next torch op that goes parallel takes the process
-# down (a MaxPool1d on a tiny tensor is enough) -- so dayrange_model.py also
+# down (a MaxPool1d on a tiny tensor is enough) -- so highlow_model.py also
 # calls torch.set_num_threads(1) at import, which works whatever the order was.
 torch>=2.6
 

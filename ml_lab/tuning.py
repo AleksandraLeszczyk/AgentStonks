@@ -40,8 +40,8 @@ per dataset, keyed by the dataset's name (`record["cells"][name]`, likewise
 (`python -m ml_lab.tuning <job_id>`) for the same reason experiments do: the
 simulation clock and `simulation_context` are process globals, so one process
 can host one replay at a time. Cells fan out over a spawn-context process pool
-inside that worker, and the record is rewritten after every finished cell,
-which is what the Tuning tab's progress bar reads. The worker replays whatever
+inside that worker. The progress bar reads the checkpoint plus its JSONL
+journal, compacted periodically and at completion. The worker replays whatever
 the record has no answer for yet, which is what makes adding a dataset or
 resuming a stopped job the same operation as running a new one.
 
@@ -67,7 +67,7 @@ import sys
 import threading
 import time
 import uuid
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timezone
 from itertools import combinations, product
@@ -90,7 +90,8 @@ from agent_stonks.config import (
     TAKE_TRIGGERS,
     TAKE_TRIGGER_LABELS,
 )
-from agent_stonks import apple_models, event_days, minute_momentum, trading_costs
+from agent_stonks import apple_models, cache_files, event_days, trading_costs
+from simlab.replay_inputs import replay_inputs as _replay_inputs, replay_version
 from agent_stonks.apple_models import (
     STRATEGY_DAYRANGE, STRATEGY_PROBABILITY, STRATEGY_ROOM,
 )
@@ -775,6 +776,7 @@ def evaluate(dataset: dict, base: dict, overrides: dict, starting_cash: float) -
         starting_cash=float(starting_cash),
         rule_config=asdict(config),
         feed=dataset["feed"],
+        quiet_read=True,
     )
     result = SimulationEngine(market, sim).run()
     return {"overrides": overrides, **score(result, days)}
@@ -808,18 +810,22 @@ def score(result, days: "list[date]") -> dict:
         day = datetime.fromisoformat(str(decision["ts"])).astimezone(MARKET_TZ).date()
         buys_by_day[day.isoformat()] = buys_by_day.get(day.isoformat(), 0) + 1
 
-    no_forecast = {
-        datetime.fromisoformat(str(e["ts"])).astimezone(MARKET_TZ).date().isoformat()
-        for e in result.agent_log
-        if e.get("type") == "error" and "cannot forecast" in str(e.get("text", ""))
-    }
-    # Sessions the days-off rule sat out (`DayRangeTrader._sit_out`): not
-    # traded by choice, which is not the same as not forecast.
-    sat_out = {
-        datetime.fromisoformat(str(e["ts"])).astimezone(MARKET_TZ).date().isoformat()
-        for e in result.agent_log
-        if e.get("type") == "analysis" and "sits out" in str(e.get("text", ""))
-    }
+    no_forecast, sat_out = set(), set()
+    for event in result.agent_log:
+        outcome = event.get("session_outcome")
+        if outcome is None:  # Older archives predate structured planner events.
+            text = str(event.get("text", ""))
+            if event.get("type") == "analysis" and "sits out" in text:
+                outcome = "sat_out"
+            elif event.get("type") == "error" and (
+                "Apple Trader cannot forecast" in text or
+                ("cannot read" in text and "forecasts" in text and "will not trade" in text)
+            ):
+                outcome = "forecast_failed"
+        if outcome in ("forecast_failed", "missing_bars", "sat_out"):
+            stamp = event.get("session_date") or datetime.fromisoformat(
+                str(event["ts"])).astimezone(MARKET_TZ).date().isoformat()
+            (sat_out if outcome == "sat_out" else no_forecast).add(stamp)
     profits = list(daily.values())
     profit = float(result.final_value) - float(result.starting_cash)
     round_trips, wins = _round_trips(fills, float(result.starting_cash))
@@ -984,49 +990,6 @@ def _replay_key(config: AppleTraderConfig, days, feed, starting_cash) -> tuple:
     )
 
 
-def _replay_inputs(config: AppleTraderConfig, days, feed) -> "list[Path]":
-    """Every file a replay of this configuration reads.
-
-    A replay is a pure function of these: the dataset's minute bars and news
-    for each session, the symbol's daily history, the market indicators, and
-    the saved model's bundle with its sidecar checkpoints.
-
-    The last three are the ones that move. The daily history and the
-    indicators are a rolling store shared by every dataset, not part of the
-    dataset, and refreshing them changes what the day-range model forecasts for
-    sessions that were downloaded months ago -- which moves both levels, and so
-    every fill.
-
-    A run with days off (`skip_events`) also reads the days-off calendar, the
-    symbol's kept earnings dates and the briefing verdicts of its own sessions
-    (`event_days`): a row added to the calendar can take a session out of it.
-    One with the negative-gamma rule (`no_buy_down_negative_gamma`) reads the
-    net gamma the live app kept for each session (`gamma_history`).
-    """
-    from simlab import data as sim_data
-    from simlab.session_context import EARNINGS_DIR
-    from agent_stonks import apple_models, event_days, gamma_history
-
-    symbol = config.ticker.upper()
-    paths = [sim_data.market_path(), sim_data.stored_daily_path(symbol, feed)]
-    for day in days or ():
-        stamp = date.fromisoformat(str(day)[:10])
-        paths.extend(sim_data.stored_bars_paths(symbol, stamp, feed))
-        paths.append(sim_data.news_path(symbol, stamp))
-        # The week before each session, which `abs_mean_minute_momentum` (and
-        # so the momentum confirmation's neutral band) is measured from.
-        for prior in minute_momentum.prior_week_days(stamp):
-            paths.append(sim_data.stored_bars_path(symbol, prior, feed))
-    # The saved model the run reads (all three of HighLow Chain's).
-    paths.extend(apple_models.bundle_files(config.model_key, symbol))
-    if config.skip_events:
-        paths += [event_days.CALENDAR_PATH, EARNINGS_DIR / f"{symbol}.json"]
-        paths += [event_days.verdicts_path(date.fromisoformat(str(d)[:10])) for d in days or ()]
-    if config.no_buy_down_negative_gamma:
-        paths += [gamma_history.kept_path(symbol, "1Min", str(d)[:10]) for d in days or ()]
-    return paths
-
-
 def _last_changed(paths: "list[Path]") -> "datetime | None":
     """When any of these files was last written, or None if none exists."""
     newest = None
@@ -1041,27 +1004,7 @@ def _last_changed(paths: "list[Path]") -> "datetime | None":
 
 
 def run_is_stale(record: dict) -> bool:
-    """Whether a stored run was made before something it read last changed.
-
-    The reason a match on the configuration and the sessions is not enough. A
-    replay is deterministic given its inputs, but its inputs are files on disk
-    that outlive the run: re-downloading a symbol's daily history rewrites what
-    the day-range model sees, and a run saved before that describes a forecast
-    the same configuration would no longer produce. Seen in the wild -- a run
-    of 2026-09-09 armed its buy at 315.82 off a predicted high of 318.19, and
-    the same replay after the daily file was refreshed on 2026-09-12 arms it at
-    316.00 off 318.40.
-
-    Modification times, not content hashes: a stored record says when it was
-    written and nothing about what it read, so this is the only signal an
-    already-saved run offers. It errs the safe way -- a re-download that wrote
-    identical bytes makes a run look stale and it is replayed again, which
-    costs seconds and cannot produce a wrong number.
-
-    It cannot see a change in *code*, which no timestamp on a data file
-    reports. A rework of the trader's rules therefore wants the affected runs
-    deleted, or reuse switched off for the job.
-    """
+    """Unversioned runs remain readable but cannot prove replay equivalence."""
     try:
         saved = datetime.fromisoformat(str(record.get("created_at")))
         config = make_config((record.get("config_summary") or {}).get("rule_config") or {}, {})
@@ -1070,7 +1013,10 @@ def run_is_stale(record: dict) -> bool:
     if saved.tzinfo is None:
         return True
     summary = record.get("config_summary") or {}
-    changed = _last_changed(_replay_inputs(config, summary.get("days"), summary.get("feed")))
+    days, feed = summary.get("days"), summary.get("feed")
+    if not summary.get("replay_version") or summary["replay_version"] != replay_version(config, days, feed):
+        return True
+    changed = _last_changed(_replay_inputs(config, days, feed))
     return changed is not None and changed > saved
 
 
@@ -2249,16 +2195,67 @@ def _replace(path: Path, record: dict) -> None:
     tmp.replace(path)
 
 
+# The worker is the only journal writer. A checkpoint is published before
+# truncation, so an interrupted compaction can leave a duplicate prefix.
+CHECKPOINT_CELLS = 512
+
+
+def _journal(path: Path) -> Path:
+    return path.with_suffix(".jsonl")
+
+
+def _checkpoint(path: Path, record: dict) -> None:
+    _replace(path, record)
+    _journal(path).unlink(missing_ok=True)
+
+
 def _write(record: dict) -> None:
-    TUNING_DIR.mkdir(parents=True, exist_ok=True)
-    _replace(_path(record["job_id"]), record)
+    path = _path(record["job_id"])
+    with cache_files.locked(path):
+        _checkpoint(path, record)
+
+
+def _append_result(record: dict, name: str, kind: str, result: dict) -> None:
+    path = _path(record["job_id"])
+    row = json.dumps([name, kind, result], separators=(",", ":"), default=str)
+    with cache_files.locked(path):
+        with _journal(path).open("a", encoding="utf-8") as out:
+            out.write(row + "\n")
+        if record["progress"]["done"] % CHECKPOINT_CELLS == 0:
+            _checkpoint(path, record)
+
+
+def _read_record(path: Path) -> dict:
+    with cache_files.locked(path):
+        record = _upgrade(json.loads(path.read_text()))
+        tail = _journal(path)
+        if not tail.exists():
+            return record
+        seen = {}
+        with tail.open("rb") as rows:
+            for line in rows:
+                if not line.endswith(b"\n"):
+                    break  # Only the last append can be torn.
+                name, kind, result = json.loads(line)
+                if kind == BASELINE:
+                    if record["baseline"].get(name) is None:
+                        record["baseline"][name] = result
+                    continue
+                if name not in seen:
+                    seen[name] = set(_cells_by_key(record, name))
+                key = overrides_key(result["overrides"])
+                if key not in seen[name]:
+                    record["cells"][name].append(result)
+                    seen[name].add(key)
+        record["progress"]["done"] = _answered(record)
+        return record
 
 
 def get_job(job_id: str) -> "dict | None":
     """One job record, parsed afresh: what the write paths change and write
     back, so never the shared copy `list_jobs` may keep."""
     try:
-        return _upgrade(json.loads(_path(job_id).read_text()))
+        return _read_record(_path(job_id))
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -2307,7 +2304,7 @@ def keep_parsed_records(keep: bool = True) -> None:
 
 def _file_version(path: Path) -> tuple:
     stat = path.stat()
-    return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_size, cache_files.version(_journal(path)))
 
 
 def store_version() -> tuple:
@@ -2398,13 +2395,13 @@ def _listed(path: Path) -> dict:
     """The record at `path` as `list_jobs` gives it: upgraded, a dead worker's
     job marked failed -- from the kept parse while its file is unchanged."""
     if not _keep_parsed:
-        return _upgrade(_reap(json.loads(path.read_text())))
+        return _reap(_read_record(path))
     version = _file_version(path)  # before reading: a newer file reads again
     with _parsed_lock:
         hit = _parsed.get(path)
     if hit is not None and hit[0] == version:
         return _reap(hit[1])  # a worker can die without writing a word
-    record = _upgrade(_reap(json.loads(path.read_text())))
+    record = _reap(_read_record(path))
     with _parsed_lock:
         if _keep_parsed:
             _drop_path(path)
@@ -2495,7 +2492,7 @@ def _upgrade(record: dict) -> dict:
 
 
 def delete_job(job_id: str) -> None:
-    for path in (_path(job_id), log_path(job_id), description_path(job_id)):
+    for path in (_path(job_id), _journal(_path(job_id)), log_path(job_id), description_path(job_id)):
         if path.exists():
             path.unlink()
 
@@ -2580,14 +2577,16 @@ def _spawn(record: dict) -> subprocess.Popen:
     """Start the detached worker for this record, write it, and hand back the
     process -- for a caller that waits on it (`run_sweep`)."""
     TUNING_DIR.mkdir(parents=True, exist_ok=True)
-    log = open(log_path(record["job_id"]), "ab")
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "ml_lab.tuning", record["job_id"]],
-        cwd=_PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-    record["pid"] = proc.pid
-    _write(record)
+    path = _path(record["job_id"])
+    # A fast child must not append until its PID is part of the checkpoint.
+    with cache_files.locked(path), log_path(record["job_id"]).open("ab") as log:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "ml_lab.tuning", record["job_id"]],
+            cwd=_PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        record["pid"] = proc.pid
+        _checkpoint(path, record)
     return proc
 
 
@@ -3326,13 +3325,22 @@ def _run_tasks(
         return
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(max_workers=workers, mp_context=context) as pool:
-        futures = {
-            pool.submit(evaluate, by_name[name], spec["base"], overrides, cash): (name, kind)
-            for name, kind, overrides in tasks
-        }
-        for future in as_completed(futures):
-            name, kind = futures[future]
-            on_done(name, kind, future.result())
+        pending = {}
+        remaining = iter(tasks)
+        while True:
+            while len(pending) < workers * 2:
+                task = next(remaining, None)
+                if task is None:
+                    break
+                name, kind, overrides = task
+                future = pool.submit(evaluate, by_name[name], spec["base"], overrides, cash)
+                pending[future] = name, kind
+            if not pending:
+                break
+            finished, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in finished:
+                name, kind = pending.pop(future)
+                on_done(name, kind, future.result())
 
 
 def run_job(job_id: str, progress: "Callable[[str], None]" = print) -> dict:
@@ -3346,6 +3354,8 @@ def run_job(job_id: str, progress: "Callable[[str], None]" = print) -> dict:
     record = get_job(job_id)
     if record is None:
         raise RuntimeError(f"unknown tuning job {job_id}")
+    if _journal(_path(job_id)).exists():
+        _write(record)  # Drop any torn suffix before appending on a restart.
     spec = record["spec"]
     cells = combos(spec)
     workers = max(1, int(spec.get("workers") or 1))
@@ -3356,7 +3366,7 @@ def run_job(job_id: str, progress: "Callable[[str], None]" = print) -> dict:
         else:
             record["cells"][name].append(result)
         record["progress"]["done"] += 1
-        _write(record)
+        _append_result(record, name, kind, result)
         detail = result.get("invalid") or result.get("error") or f"${result.get('profit', 0):+,.2f}"
         progress(
             f"[{record['progress']['done']}/{record['progress']['total']}] {name} "

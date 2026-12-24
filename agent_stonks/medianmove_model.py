@@ -313,6 +313,9 @@ def forecast_session(
     want = opening_minutes(bundle)
     settings = _history_kwargs(bundle)
     window = opening_bars.iloc[:want]
+    from .cache_files import version
+
+    path = _highlow().history_path(ticker)
     memo = (
         str(ticker).upper(), pd.Timestamp(session_date).date(), tuple(settings.values()),
         int(bundle.get("lookback") or LOOKBACK), int(bundle.get("min_sessions") or MIN_SESSIONS),
@@ -320,10 +323,11 @@ def forecast_session(
         tuple(np.round(window[OHLC].to_numpy(dtype=float), 6).ravel()),
     )
     with _forecast_lock:
-        cached = _forecast_cache.get(memo)
+        cached = _forecast_cache.get((memo, version(path)))
     if cached is not None:
         return {**cached, "median_move": dict(cached["median_move"])}
     past = history(bundle, ticker, session_date, key, secret)
+    stamp = version(path)
     thin = None
     if settings["opening_feed"] != OPENING_FEED_SIP:
         thin = _highlow().fetch_opening_window(
@@ -333,5 +337,5 @@ def forecast_session(
     with _forecast_lock:
         if len(_forecast_cache) >= _FORECAST_CACHE_MAX:
             _forecast_cache.clear()
-        _forecast_cache[memo] = {**out, "median_move": dict(out["median_move"])}
+        _forecast_cache[memo, stamp] = {**out, "median_move": dict(out["median_move"])}
     return out

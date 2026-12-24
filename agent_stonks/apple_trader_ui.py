@@ -1468,7 +1468,7 @@ def orchestra_params(
     from .orchestra import (
         MODE_LABELS, MODE_SPLIT,
         build_orchestra_config, default_pairs, all_pairs, is_room, is_signal, pairs_widget,
-        rank_pairs, racer_key, racer_label, tuning_profits,
+        rank_pairs, racer_key, racer_label, ranking_error, tuning_profits,
     )
 
     available = {str(s).strip().upper() for s in (symbols or [])}
@@ -1509,6 +1509,8 @@ def orchestra_params(
     # A race offers buys the most profitable pair first; a split has nobody
     # to offer them to before anybody else.
     profits = None if split else tuning_profits()
+    if not split and ranking_error():
+        st.warning(ranking_error())
     if profits is not None and len(pairs) > 1:
         # Escaped: two dollar amounts on one line are otherwise read as LaTeX.
         st.caption(profit_order_caption(pairs, profits, rank_pairs, racer_label).replace("$", "\\$"))

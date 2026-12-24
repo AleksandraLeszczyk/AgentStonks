@@ -8,6 +8,7 @@ import socket
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -166,8 +167,20 @@ def test_a_crash_loop_is_given_up_on(harness):
     assert "giving up" in h.notices[-1]
 
 
+def test_startup_timeout_is_measured_from_launch(monkeypatch):
+    ticks = iter([100., 101., 103., 103.1])
+    supervisor = run_app.Supervisor([], "local", lambda line: None, startup_grace=3)
+    supervisor.proc = SimpleNamespace(poll=lambda: None)
+    supervisor._stop = SimpleNamespace(wait=lambda _: False)
+    checks = []
+    monkeypatch.setattr(supervisor, "_healthy", lambda: checks.append(1) or False)
+    monkeypatch.setattr(run_app, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    assert supervisor._watch() == "the app never answered in 3 s"
+    assert len(checks) == 3
+
+
 def test_a_server_that_never_answers_is_restarted(harness):
-    h = harness("silent,ok", startup_grace=0.3).start()
+    h = harness("silent,ok", startup_grace=3.0).start()
     h.wait_for("the app is up and answering")
 
     assert h.stop() == 0

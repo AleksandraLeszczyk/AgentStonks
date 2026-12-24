@@ -803,3 +803,35 @@ class TestLeftOutDays:
         """It has no answer for days the base trades."""
         s = self.series([job("a", WEEK2, skip=("cpi", "nfp"))])
         assert s.source == ms.NOT_REPLAYED and s.left_out == {}
+
+
+def test_ranking_summary_redecodes_only_changed_jobs_and_bases(monkeypatch):
+    bases = stored(.5)
+    monkeypatch.setattr(ms, "stored_bases", lambda: bases)
+    cache, reads = {}, []
+    real = tu.get_job
+    monkeypatch.setattr(tu, "get_job", lambda key: reads.append(key) or real(key))
+    one = job("one", WEEK1, grid={.5: WEEK1, .7: WEEK2})
+    two = job("two", WEEK2, ticker="INTC")
+    for record in (one, two):
+        tu._write(record)
+
+    def check():
+        compact = ms.ranking_jobs(tu.store_version(), cache)
+        assert ms.base_series(compact) == ms.base_series(tu.list_jobs())
+
+    check()
+    assert set(reads) == {"one", "two"}
+    reads.clear()
+    check()
+    assert reads == []
+    tu._write(two)
+    check()
+    assert reads == ["two"]
+    reads.clear()
+    bases.update(stored(.7))
+    check()
+    assert reads == ["one"]
+    tu.delete_job("one")
+    check()
+    assert list(cache) == [tu._path("two")]

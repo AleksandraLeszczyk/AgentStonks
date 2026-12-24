@@ -785,6 +785,12 @@ def stop_streams(app: AppState) -> None:
     """Stop everything `launch_stream` and `launch_stream_news` started for
     `app`: both sockets (or its Finnhub subscription), both REST fallbacks and
     the Yahoo news poll (it shares the news fallback's stop event)."""
+    with app.stream_change:
+        app.stream_generation += 1
+        _close_streams(app)
+
+
+def _close_streams(app: AppState) -> None:
     for event in (app.bars_fallback_stop_event, app.news_fallback_stop_event):
         if event:
             event.set()

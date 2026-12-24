@@ -359,6 +359,19 @@ class TestHighLow2:
         assert any("from 9:35 on" in note for note in result["notes"])
 
 
+def test_highlow3_only_scores_days_after_training(store, monkeypatch):
+    from agent_stonks import highlow3_model as hl3
+
+    bundle = {"kind": "highlow3", "opening_minutes": 5, "opening_feed": "sip", "through": DAYS[0]}
+    monkeypatch.setattr(dr.apple_models, "load", lambda *a: bundle)
+    monkeypatch.setattr(hl3, "warm_history", lambda *a: None)
+    monkeypatch.setattr(hl3, "forecast_session", lambda *a: TestHighLow.FORECAST)
+    result = dr.evaluate_highlow3(TICKER, FEED)
+    assert [row["date"] for row in result["rows"]] == [str(DAYS[1])]
+    assert any(str(DAYS[0]) in note for note in result["notes"])
+    assert not any("volume" in note for note in result["notes"])
+
+
 INTRAVOL = {
     "shape": {"params": {"a": 0.6, "b": 3.0, "alpha": 0.45, "c": 0.5, "kappa": 12.0},
               "t_domain": [2.5, 387.5], "sample": ["2023-01-03", "2026-09-11"]},

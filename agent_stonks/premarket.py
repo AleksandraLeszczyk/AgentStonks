@@ -8,7 +8,7 @@ News sources are the same as the live news panel (Alpaca + WorldNews fallback).
 from __future__ import annotations
 
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Literal, Optional
 
 import pandas as pd
@@ -647,7 +647,7 @@ def generate_premarket_analysis(
     sym = symbol.strip().upper()
     phase = phase or market_hours.session_phase()
 
-    # --- News (Alpaca primary, WorldNews 30-day supplement) ---
+    # --- News (Alpaca primary, WorldNews weekly supplement) ---
     news_items: list[dict] = []
     if alpaca_key and alpaca_secret:
         try:
@@ -655,10 +655,9 @@ def generate_premarket_analysis(
         except Exception:
             pass
 
-    # If Alpaca gave nothing, try 30 days of WorldNews directly for broader context
+    # If Alpaca gave nothing, try a week of WorldNews directly
     if not news_items and worldnews_key:
         try:
-            month_ago = (datetime.today() - timedelta(days=30)).strftime("%Y-%m-%d")
             week_news = get_last_week_news(keywords=sym, worldnews_api_key=worldnews_key)
             news_items = [
                 {

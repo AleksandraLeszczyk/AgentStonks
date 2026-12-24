@@ -5,7 +5,8 @@ import os
 import re
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, fields, replace as dc_replace
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -29,7 +30,7 @@ from . import (
     replay,
     session_store,
 )
-from . import apple_trader_ui
+from . import apple_trader_ui, tab_state
 from .agent_notes import agent_note, agent_note_style
 from .background import BackgroundJobs
 from .model_catalogue_ui import model_catalogue_panel
@@ -455,6 +456,8 @@ def _get_state() -> AppState:
     # therefore __getattr__) still points at the pre-edit definition, so reading
     # the new field raises AttributeError instead of falling back to a default.
     # Writing straight into __dict__ sidesteps the class entirely.
+    state.__dict__.setdefault("stream_change", threading.RLock())
+    state.__dict__.setdefault("stream_generation", 0)
     state.__dict__.setdefault("symbols", [])
     state.__dict__.setdefault("symbol_states", {})
     return state
@@ -534,27 +537,6 @@ def _parse_avg_flags(ma_selection: list[str]) -> tuple[bool, bool, bool]:
 
 def _strip_html(text: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", " ", text)).strip()
-
-
-def wrap_text(text: Optional[str], width: int = 80) -> str:
-    """Insert <br> tags to wrap text at the given character width."""
-    if not text:
-        return ""
-    words = text.split()
-    lines: list[str] = []
-    current: list[str] = []
-    length = 0
-    for word in words:
-        if length + len(word) + (1 if current else 0) > width and current:
-            lines.append(" ".join(current))
-            current = [word]
-            length = len(word)
-        else:
-            current.append(word)
-            length += len(word) + (1 if len(current) > 1 else 0)
-    if current:
-        lines.append(" ".join(current))
-    return "<br>".join(lines)
 
 
 _IMPACT_STYLE: dict[str, dict[str, str]] = {
@@ -678,7 +660,7 @@ def _today_range(
     return low, high, open_
 
 
-def _signed_dollars(value: float) -> str:
+def _compact_signed_dollars(value: float) -> str:
     """Compact signed dollar amount: +$1.23B, -$456.70M, +$12.30K."""
     sign = "+" if value >= 0 else "-"
     mag = abs(value)
@@ -838,7 +820,7 @@ def _quote_html(
     # Dollar gamma per 1% move, summed over the nearest expiry's strikes (the
     # same total behind the Options tab's "Net gamma regime").
     gamma_card = (
-        _stat_card("Net Gamma (1%)", _signed_dollars(net_gamma), _momentum_color(net_gamma))
+        _stat_card("Net Gamma (1%)", _compact_signed_dollars(net_gamma), _momentum_color(net_gamma))
         if net_gamma is not None else ""
     )
 
@@ -2631,9 +2613,7 @@ def _trade_sound_fragment() -> None:
 
     On its own fragment because the trade happens on a background thread that
     the Streamlit script never waits for: the only way the page learns about a
-    fill is by looking. It renders nothing visible, and it is mounted from the
-    Agent tab — which Streamlit executes even when another tab is on screen, so
-    the cue still fires for a user who has navigated away.
+    fill is by looking. Mounted independently of the visible tab.
     """
     state = _get_state()
     tracker = state.decision_tracker
@@ -4298,6 +4278,13 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "extended hours included: the first run fetches it (tens of seconds) and "
             "caches it under `data/highlow2/`."
         ),
+        "model_highlow3": (
+            "Requires all five 09:30–09:34 ET bars for both AAPL and QQQ. AAPL uses "
+            "the trader's opening tape. QQQ uses IEX until delayed SIP is available "
+            "around 09:50, so a later chart can differ from the live forecast. "
+            "Alpaca history is cached in `data/minute_tapes/`. The notebook's "
+            "separate trading policy lost 9.71% after costs in its paper simulation."
+        ),
         "model_highlow_chain": (
             "The day-range rules, unchanged, on a forecast that is made again through the "
             "day.\n\n"
@@ -4770,7 +4757,7 @@ _ORCHESTRA_COPY = dc_replace(
         ),
         "pairs": (
             "The (ticker, model) pairs Orchestra watches — AAPL on HighLow and AAPL on "
-            "HighLow2 are two pairs. Day-range pairs (HighLow, HighLow2) rest levels under "
+            "HighLow2 are two pairs. Day-range pairs rest levels under "
             "their 9:35 forecast; GoodMoments pairs (GoodMoments and the hybrid on it) "
             "buy on their edge; Next2h pairs on their two-hour room up against room "
             "down. The defaults are the pairs ML Lab's "
@@ -5640,6 +5627,7 @@ def _agent_panel(
     history_feed: str = DEFAULT_HISTORY_FEED,
     clicks: "tuple[bool, bool, bool, bool]" = (False, False, False, False),
     feedback=None,
+    visible=True,
 ) -> None:
     """The Agent tab. `clicks` are the sidebar's ▶ Start Agent, ⏹ Stop Agent,
     🔄 Refresh Agent and Sell everything and stop (`_agent_buttons`) for this
@@ -5871,7 +5859,6 @@ def _agent_panel(
             + ("holding " + ", ".join(f"{s} {q:g}" for s, q in held.items()) if held else "flat")
             + ". ▶ Start Agent continues it."
         )
-    _trade_sound_fragment()
 
     # A run that did not get the venue it asked for. This is the whole reason
     # the requested mode is kept: resolve_broker degrades toward simulation on
@@ -5883,8 +5870,9 @@ def _agent_panel(
             f"**Not {_venue_badge(state.trading_mode_requested)}.** This run is on "
             f"{_venue_badge(state.trading_mode)} instead — {state.trading_status}"
         )
-    _agent_identity_panel()
-    _agent_report_section(symbols)
+    if visible:
+        _agent_identity_panel()
+        _agent_report_section(symbols)
 
 
 def _sell_everything(state: AppState) -> None:
@@ -6370,6 +6358,111 @@ def _start_replay_session(
     return True
 
 
+def _begin_refresh(state: AppState) -> int:
+    with state.stream_change:
+        state.stream_generation += 1
+        state.stream_start_error = None
+        return state.stream_generation
+
+
+def _load_basket(state, generation, syms, key, secret, feed, timeframe, history_feed,
+                 finnhub_token, *, reload_only=False) -> bool:
+    """Fetch off the UI thread. Stage the merge before touching any live buffer."""
+    what = "bars (timeframe reload)" if reload_only else "bars (initial load)"
+    sym = syms[0]
+
+    def fetch(symbol):
+        history = bar_history.fetch_live_bars(
+            symbol, timeframe, key, secret, resolved, limit=MAX_BARS, what=what,
+        )
+        if not history.bars:
+            raise ValueError(f"Empty history for {symbol}")
+        if reload_only:
+            return history, None
+        trades = fetch_trades(symbol, key, secret, feed)
+        news = fetch_live_news(symbol, key, secret, os.getenv("WORLD_NEWS_API_KEY", ""))
+        daily, _ = bar_history.fetch_daily(symbol, key, secret, resolved)
+        return history, (list(trades), news, daily)
+
+    try:
+        resolved = bar_history.resolve_history_feed(history_feed, sym, key, secret, timeframe)
+        with st.spinner(f"Loading {', '.join(syms)} at {timeframe}…"), ThreadPoolExecutor(
+            max_workers=min(3, len(syms))
+        ) as pool:
+            pending = {symbol: pool.submit(fetch, symbol) for symbol in syms}
+            results = {}
+            for sym, future in pending.items():
+                results[sym] = future.result()
+
+        with state.stream_change, ExitStack() as locks:
+            if generation != state.stream_generation:
+                return False
+            staged = {}
+            for sym, (history, extra) in results.items():
+                target = state.symbol_states.get(sym) or SymbolState(sym, state)
+                locks.enter_context(target.lock)
+                temp = SymbolState(sym, state)
+                if (not reload_only and state.timeframe == timeframe
+                        and state.history_feed_resolved == resolved and target.bars):
+                    temp.bars.extend(target.bars)
+                    temp.provisional_bar_keys = set(target.provisional_bar_keys)
+                    stream_common.merge_live_bars(temp, history.bars, history.provisional, history.settled)
+                else:
+                    stream_common.load_live_bars(temp, history.bars, history.provisional)
+                staged[sym] = target, temp, extra
+
+            for target, temp, extra in staged.values():
+                target.bars = temp.bars
+                target.provisional_bar_keys = temp.provisional_bar_keys
+                if extra is not None:
+                    target.trades, target.news, target.daily_bars = extra
+                    target.news_impacts = {}
+                    target.news_impact_details = {}
+            state.symbol_states = {symbol: row[0] for symbol, row in staged.items()}
+            state.symbols = list(staged)
+            state.timeframe, state.feed = timeframe, feed
+            state.api_key, state.api_secret = key, secret
+            state.history_feed, state.history_feed_resolved = history_feed, resolved
+            state.finnhub_token = finnhub_token
+    except Exception as exc:
+        with state.stream_change:
+            if generation != state.stream_generation:
+                return False
+            state.stream_start_error = exc
+            offline = connectivity.note_failure(exc)
+            log_fetch_failure(what, [("Alpaca REST", exc)], symbol=sym,
+                              consequence=f"staying on {state.timeframe}")
+            if offline:
+                state.status = (f"📡 Waiting for the connection — could not load {sym} "
+                                f"({connectivity.describe(exc)})")
+            else:
+                state.status = f"Failed ({sym}): {exc}"
+                st.error(f"Failed to load data for {sym}: {exc}")
+        return False
+
+    for sym, (history, extra) in results.items():
+        log_fetch(what, history.source, symbol=sym, detail=f"{len(history.bars)} {timeframe} bars",
+                  failures=history.failures)
+        if extra is not None:
+            log_fetch("trades (initial load)", "Alpaca REST", symbol=sym,
+                      detail=f"{len(extra[0])} trades")
+    return True
+
+
+def _reload_timeframe(state: AppState, timeframe: str) -> bool:
+    generation = _begin_refresh(state)
+    if not _load_basket(state, generation, list(state.symbols), state.api_key, state.api_secret,
+                        state.feed, timeframe, state.history_feed, state.finnhub_token, reload_only=True):
+        return False
+    with state.stream_change:
+        if generation != state.stream_generation:
+            return False
+        launch_stream(list(state.symbols), state.api_key, state.api_secret, state.feed, state,
+                      timeframe, data_source=state.data_source, finnhub_token=state.finnhub_token,
+                      history_feed=state.history_feed_resolved)
+        return True
+
+
 def _start_live_session(
     state: AppState,
     syms: list[str],
@@ -6395,110 +6488,28 @@ def _start_live_session(
     followed by a Start) keeps them: the fetched history is merged in, filling
     the gap the stop left, and replacing provisional bars and, once settled,
     bars from a lesser source than SIP."""
-    state.stream_start_error = None
+    generation = _begin_refresh(state)
     offline = connectivity.check()
     if not offline.online:
         # Known to be down: every fetch below would time out in turn and hold
         # the page for half a minute to learn the same thing.
-        state.stream_start_error = ConnectionError(
-            f"no connection since {_wall_clock_et(offline.since)}"
-        )
-        state.status = "📡 Waiting for the connection — no connection"
+        with state.stream_change:
+            if generation == state.stream_generation:
+                state.stream_start_error = ConnectionError(
+                    f"no connection since {_wall_clock_et(offline.since)}"
+                )
+                state.status = "📡 Waiting for the connection — no connection"
         return False
-    prior_timeframe = state.timeframe
-    prior_history_feed = state.history_feed_resolved
-    state.set_symbols(syms)
-    state.feed = feed
-    state.timeframe = timeframe
-    state.api_key = key
-    state.api_secret = secret
-    state.finnhub_token = finnhub_token
-    state.history_feed = history_feed
-    # Resolved once, here, and reused by the backfill and the fallback poll: the
-    # whole buffer has to carry one set of volume units (see bar_history).
-    state.history_feed_resolved = bar_history.resolve_history_feed(
-        history_feed, syms[0], key, secret, timeframe
-    )
-    loaded: list[str] = []
-    for sym in syms:
-        sym_state = state.sym(sym)
-        with st.spinner(f"Loading history for {sym}…"):
-            try:
-                historical = bar_history.fetch_live_bars(
-                    sym, timeframe, key, secret, state.history_feed_resolved,
-                    limit=MAX_BARS, what="bars (initial load)",
-                )
-                historical_trades = fetch_trades(sym, key, secret, feed)
-                log_fetch(
-                    "trades (initial load)", "Alpaca REST", symbol=sym,
-                    detail=f"{len(historical_trades)} trades",
-                )
-                # Alpaca's and Yahoo Finance's, merged; the stream keeps
-                # both coming (see launch_stream_news).
-                news = fetch_live_news(
-                    sym, key, secret, os.getenv("WORLD_NEWS_API_KEY", "")
-                )
-                # Same feed as the intraday bars: this series is the baseline
-                # every volume comparison divides by, so an IEX daily average
-                # under a consolidated intraday series reports an ordinary
-                # session as 30-40x normal participation.
-                daily_bars, _ = bar_history.fetch_daily(
-                    sym, key, secret, state.history_feed_resolved
-                )
-            except Exception as exc:
-                state.stream_start_error = exc
-                if connectivity.note_failure(exc):
-                    # No connection: the caller waits for it and starts again
-                    # (`_wait_for_connection`), and says so itself.
-                    log_fetch_failure(
-                        "initial data load", [("Alpaca REST", exc)], symbol=sym,
-                        consequence="start waits for the connection",
-                    )
-                    state.status = (
-                        f"📡 Waiting for the connection — could not load {sym} "
-                        f"({connectivity.describe(exc)})"
-                    )
-                    return False
-                log_fetch_failure(
-                    "initial data load", [("Alpaca REST", exc)], symbol=sym,
-                    consequence="start aborted",
-                )
-                st.error(f"Failed to load data for {sym}: {exc}")
-                state.status = f"Failed ({sym}): {exc}"
-                return False
-            sym_state.daily_bars = daily_bars
-            with sym_state.lock:
-                cached = bool(sym_state.bars)
-            reuse = (
-                cached
-                and prior_timeframe == timeframe
-                and prior_history_feed == state.history_feed_resolved
-            )
-            if reuse:
-                added, replaced = stream_common.merge_live_bars(
-                    sym_state, historical.bars, historical.provisional, historical.settled
-                )
-                detail = (
-                    f"cached buffer kept; {added} {timeframe} bar(s) added, "
-                    f"{replaced} replaced by settled bars"
-                )
-            else:
-                stream_common.load_live_bars(
-                    sym_state, historical.bars, historical.provisional
-                )
-                detail = f"{len(historical.bars)} {timeframe} bars"
-            log_fetch(
-                "bars (initial load)", historical.source, symbol=sym,
-                detail=detail, failures=historical.failures,
-            )
-            with sym_state.lock:
-                sym_state.trades.clear()
-                sym_state.trades.extend(historical_trades)
-            sym_state.news = news
-            sym_state.news_impacts = {}
-            sym_state.news_impact_details = {}
-            loaded.append(sym)
-
+    loaded = list(dict.fromkeys(sym.strip().upper() for sym in syms if sym.strip()))
+    if not loaded or not _load_basket(state, generation, loaded, key, secret, feed, timeframe,
+                                      history_feed, finnhub_token):
+        return False
+    syms = loaded
+    with state.stream_change:
+        if generation != state.stream_generation:
+            return False
+        targets = {sym: state.symbol_states[sym] for sym in loaded}
+        resolved = state.history_feed_resolved
     # A symbol with its own news-impact model is scored by it, on a background
     # thread (its first run downloads weeks of minute bars, which must not hold
     # up the stream); the rest go to the LLM.
@@ -6507,38 +6518,43 @@ def _start_live_session(
         if newsimpact_model.uses_model(sym, state.news_impact_method)
     ]
     for sym in model_syms:
-        if state.sym(sym).news:
-            newsimpact_model.launch_refresh(
-                state.sym(sym), key, secret, state.history_feed_resolved, force=True
-            )
+        if targets[sym].news:
+            newsimpact_model.launch_refresh(targets[sym], key, secret, resolved, force=True)
     # Once per ET day per ticker: the first start computes it from last week's
     # minute bars and stores it, later starts read it back.
-    minute_momentum.launch_refresh(state.sym(sym) for sym in loaded)
+    minute_momentum.launch_refresh(targets.values())
     news_llm_provider = state.news_llm_provider
     llm_key = os.getenv(ENV_KEYS[news_llm_provider], "")
     if llm_key:
-        for sym in loaded:
-            sym_state = state.sym(sym)
+        for sym, sym_state in targets.items():
+            if generation != state.stream_generation:
+                return False
             if not sym_state.news or sym in model_syms:
                 continue
             try:
-                sym_state.news_impacts = score_news_impacts(
-                    sym, sym_state.news, news_llm_provider, llm_key
-                )
+                impacts = score_news_impacts(sym, sym_state.news, news_llm_provider, llm_key)
             except Exception as exc:
-                state.status = f"News impact scoring failed for {sym}: {exc}"
-    state.status = "Connecting WebSocket…"
-    session_id = _session_id()
-    if session_id:
-        register_live_session(session_id, state)
-    launch_stream(
-        syms, key, secret, feed, state, timeframe,
-        data_source=data_source, finnhub_token=finnhub_token,
-        history_feed=state.history_feed_resolved,
-    )
-    launch_stream_news(
-        syms, key, secret, state, worldnews_key=os.getenv("WORLD_NEWS_API_KEY", "")
-    )
+                logging.getLogger(__name__).warning("News impact scoring failed for %s: %s", sym, exc)
+                continue
+            with state.stream_change, sym_state.lock:
+                if generation != state.stream_generation:
+                    return False
+                sym_state.news_impacts = impacts
+    with state.stream_change:
+        if generation != state.stream_generation:
+            return False
+        state.status = "Connecting WebSocket…"
+        session_id = _session_id()
+        if session_id:
+            register_live_session(session_id, state)
+        launch_stream(
+            syms, key, secret, feed, state, timeframe,
+            data_source=data_source, finnhub_token=finnhub_token,
+            history_feed=state.history_feed_resolved,
+        )
+        launch_stream_news(
+            syms, key, secret, state, worldnews_key=os.getenv("WORLD_NEWS_API_KEY", "")
+        )
     # No briefing here: it is written only when asked for, by the Pre-Market
     # tab's button (`_premarket_results`).
     return True
@@ -7119,6 +7135,36 @@ def _panel_guard(label: str):
             st.exception(exc)
 
 
+@st.fragment(run_every=AGENT_PERFORMANCE_POLL_SEC)
+def _sample_hidden_portfolio() -> None:
+    state = _get_state()
+    if state.decision_tracker:
+        state.decision_tracker.refresh_venue_value()
+        _record_live_equity_point(state)
+
+
+_agent_walls_jobs = BackgroundJobs("agent-walls")
+
+
+@st.fragment(run_every=OPTIONS_POLL_SEC)
+def _poll_hidden_walls() -> None:
+    state = _get_state()
+    if replay.is_replay(state):
+        return
+    for item in state.iter_symbol_states():
+        with item.lock:
+            spot = item.last_price
+        _agent_walls_jobs.submit(
+            item.symbol, id(item),
+            lambda item=item, spot=spot: _refresh_agent_walls(item.symbol, item, spot),
+        )
+
+
+def _draw_panel(tab, label, render):
+    with _panel_guard(f"The {label} tab"):
+        tab_state.draw_tab(label, tab, render)
+
+
 def build_ui() -> None:
     st.set_page_config(
         page_title="Agent Stonks",
@@ -7130,6 +7176,10 @@ def build_ui() -> None:
     # personality, Apple Trader's rules, venue -- before any widget is drawn,
     # so a restart or a reconnect opens where it was (see last_setup).
     last_setup.restore()
+    tab_state.refresh_tab_keep()
+    # Sidebar actions read the timeframe even while its widget is hidden.
+    if "live_timeframe" in st.session_state:
+        st.session_state.live_timeframe = st.session_state.live_timeframe
 
     with st.sidebar:
         # The session timer, on top; filled once there is a state to read
@@ -7283,10 +7333,10 @@ def build_ui() -> None:
             "🤖 Agent", "💼 Portfolio", "📡 Live", "📰 News", "🌅 Pre-Market",
             "🎼 Candidates", "🔬 Technical Analysis", "🧱 Put/Call Walls",
             "🧠 ML Models", "🔔 Notifications",
-        ]
+        ], key="dashboard_tab", on_change="rerun",
     )
 
-    with tab_live, _panel_guard("The Live tab"):
+    def draw_live():
         if replay.is_replay(state):
             st.caption(
                 "🎬 Dummy data: a stored session played back at the speed of a real one."
@@ -7305,6 +7355,9 @@ def build_ui() -> None:
                 "account the IEX feed only serves US market hours (9:30–16:00 ET). "
                 "Switch sources in the sidebar's Connection expander."
             )
+        _live_panel()
+
+    with _panel_guard("Stream controls"):
         timeframe = st.session_state.get("live_timeframe", TIMEFRAMES[0])
 
         timeframe_changed = (
@@ -7316,43 +7369,7 @@ def build_ui() -> None:
             and not stop_clicked
         )
         if timeframe_changed:
-            with st.spinner(f"Reloading {', '.join(state.symbols)} at {timeframe}…"):
-                reloaded = True
-                for sym_state in state.iter_symbol_states():
-                    sym = sym_state.symbol
-                    try:
-                        historical = bar_history.fetch_live_bars(
-                            sym, timeframe, state.api_key, state.api_secret,
-                            bar_history.resolve_history_feed(
-                                state.history_feed, sym, state.api_key,
-                                state.api_secret, timeframe,
-                            ),
-                            limit=MAX_BARS, what="bars (timeframe reload)",
-                        )
-                    except Exception as exc:
-                        log_fetch_failure(
-                            "bars (timeframe reload)", [("Alpaca REST", exc)], symbol=sym,
-                            consequence=f"staying on {state.timeframe}",
-                        )
-                        st.error(f"Failed to reload bars for {sym}: {exc}")
-                        reloaded = False
-                        break
-                    log_fetch(
-                        "bars (timeframe reload)", historical.source, symbol=sym,
-                        detail=f"{len(historical.bars)} {timeframe} bars",
-                        failures=historical.failures,
-                    )
-                    stream_common.load_live_bars(
-                        sym_state, historical.bars, historical.provisional
-                    )
-                if reloaded:
-                    state.timeframe = timeframe
-                    launch_stream(
-                        list(state.symbols), state.api_key, state.api_secret,
-                        state.feed, state, timeframe,
-                        data_source=state.data_source,
-                        finnhub_token=state.finnhub_token,
-                    )
+            _reload_timeframe(state, timeframe)
 
         if start_clicked:
             syms = _parse_symbols(symbols_input)
@@ -7393,20 +7410,22 @@ def build_ui() -> None:
                 stop_streams(state)
                 session_store.save(state)
 
-        _live_panel()
+    if tab_live.open is False:
+        for key in (_LIVE_SYMBOLS_KEY, _CHART_FRAGMENT_KEY):
+            st.session_state.pop(key, None)
+    if tab_walls.open is False:
+        st.session_state.pop(_WALLS_FRAGMENT_KEY, None)
+        _poll_hidden_walls()
+    if tab_portfolio.open is False:
+        _sample_hidden_portfolio()
+    _trade_sound_fragment()
+    _draw_panel(tab_live, "Live", draw_live)
+    _draw_panel(tab_news, "News", lambda: _news_panel(symbols))
+    _draw_panel(tab_premarket, "Pre-Market", lambda: _premarket_panel(symbols))
+    _draw_panel(tab_analysis, "Technical Analysis", lambda: _technical_analysis_panel(symbols))
+    _draw_panel(tab_walls, "Put/Call Walls", lambda: _options_walls_panel(symbols))
 
-    with tab_news, _panel_guard("The News tab"):
-        _news_panel(symbols)
-
-    with tab_premarket, _panel_guard("The Pre-Market tab"):
-        _premarket_panel(symbols)
-
-    with tab_analysis, _panel_guard("The Technical Analysis tab"):
-        _technical_analysis_panel(symbols)
-
-    with tab_walls, _panel_guard("The Put/Call Walls tab"):
-        _options_walls_panel(symbols)
-
+    # Sidebar actions and Candidates consume the agent form on every full run.
     with tab_agent, _panel_guard("The Agent tab"):
         _agent_panel(
             symbols,
@@ -7418,23 +7437,13 @@ def build_ui() -> None:
             history_feed=history_feed,
             clicks=agent_clicks,
             feedback=agent_feedback,
+            visible=tab_agent.open is not False,
         )
 
-    # After the Agent tab, which acts on this run's Start/Stop and picks the
-    # personality the Orchestra board is shown for.
-    with tab_portfolio, _panel_guard("The Portfolio tab"):
-        _portfolio_panel(symbols)
-
-    # After the Agent tab: Orchestra's form there publishes the setup the
-    # provisional pick is worked out from.
-    with tab_candidates, _panel_guard("The Candidates tab"):
-        _orchestra_candidates_panel()
-
-    with tab_models, _panel_guard("The ML Models tab"):
-        model_catalogue_panel()
-
-    with tab_notifications, _panel_guard("The Notifications tab"):
-        notifications_panel(state)
+    _draw_panel(tab_portfolio, "Portfolio", lambda: _portfolio_panel(symbols))
+    _draw_panel(tab_candidates, "Candidates", _orchestra_candidates_panel)
+    _draw_panel(tab_models, "ML Models", model_catalogue_panel)
+    _draw_panel(tab_notifications, "Notifications", lambda: notifications_panel(state))
 
     with status_slot:
         _sidebar_status()

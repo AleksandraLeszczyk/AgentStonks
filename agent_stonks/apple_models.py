@@ -2,9 +2,7 @@
 
 *Which* saved model the agent trades on is a choice, and this module is where
 that choice lives, so the trader, the loop, SimLab and the UI ask for "the model
-named X" and never branch on which one they got. Today there are four saved
-models, the first two of which share a rule set, and a hybrid of two of
-them:
+named X" and never branch on which one they got.
 
 `highlow`            HighLow_5m's forecast of where the *whole session's* high
                      and low will land, once, from the first five minutes,
@@ -23,6 +21,11 @@ them:
                      hands the trader the high and low *after* 9:35 instead,
                      marked as starting after the opening window, so the
                      trader measures breaches on the bars after it.
+`highlow3`           HighLow3's 09:35 AAPL forecast of the whole session:
+                     scaled median regression for the high, autoregressive
+                     ridge for the low. Reads AAPL and QQQ and drives the
+                     same day-range rules. Its bundle carries `kind="highlow3"`
+                     and the forecast comes from `highlow3_model`.
 `goodmoments`        GoodMoments' forecast of another kind of number: at
                      the close of every minute, the probability that a later
                      bar of the session trades 0.2 ADR above this one's close,
@@ -96,7 +99,7 @@ and the clock needs no model. Adding a ticker to a model here (plus its bundle
 in `Code/Models`) is the whole change needed to offer it.
 
 `AppleModel.strategy` names which rule set a model drives, and
-`apple_trader.build_trader` turns it into a state machine: the two range
+`apple_trader.build_trader` turns it into a state machine: the range
 models drive the day-range rules (two resting levels), GoodMoments the
 probability rules (a
 per-minute edge, a take and a stop in ADRs) and Next2h the room rules (a
@@ -113,6 +116,7 @@ trades.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from typing import Callable
 
@@ -166,6 +170,9 @@ HIGHLOW_TICKERS = (DEFAULT_TICKER, "INTC", "MU", "NVDA", "AMGN", "TMO", "AMD", "
 # anything but the base and pre-market groups.
 HIGHLOW2_TICKERS = (DEFAULT_TICKER, "GOOG")
 
+# HighLow3 (2026-12-22), fitted through 2025-12-31. QQQ is an input only.
+HIGHLOW3_TICKERS = (DEFAULT_TICKER,)
+
 # Which symbols GoodMoments has saved a bundle for (`goodmoments_<TICKER>.*`,
 # plus the `_timevol` twin its rules read the edge against): AAPL (fitted
 # through 2026-10-16, saved 2026-10-19; the twin written 2026-10-20 by
@@ -209,7 +216,9 @@ HIGHLOW_CHAIN_TICKERS = (DEFAULT_TICKER,)
 # each has its no-model baseline. It is fitted on nothing and would run on any
 # symbol with ~150 sessions of SIP history; adding one is this tuple, and a
 # HighLow model on the symbol for its rules (`_medianmove_rules_of`).
-MEDIANMOVE_TICKERS = tuple(dict.fromkeys(HIGHLOW_TICKERS + HIGHLOW2_TICKERS + HIGHLOW_CHAIN_TICKERS))
+MEDIANMOVE_TICKERS = tuple(dict.fromkeys(
+    HIGHLOW_TICKERS + HIGHLOW2_TICKERS + HIGHLOW3_TICKERS + HIGHLOW_CHAIN_TICKERS
+))
 
 
 @dataclass(frozen=True)
@@ -299,6 +308,24 @@ def _highlow2_path(ticker: str = DEFAULT_TICKER) -> Path:
     except ImportError:
         return Path(f"highlow2_5m_{(ticker or DEFAULT_TICKER).upper()}.joblib")
     return highlow2_model.model_path(ticker)
+
+
+def _load_highlow3(ticker: str = DEFAULT_TICKER) -> "dict | None":
+    from . import highlow3_model
+
+    return highlow3_model.load_bundle(ticker)
+
+
+def _highlow3_path(ticker: str = DEFAULT_TICKER) -> Path:
+    from . import highlow3_model
+
+    return highlow3_model.model_path(ticker)
+
+
+def _highlow3_unavailable(ticker: str = DEFAULT_TICKER) -> str:
+    from . import highlow3_model
+
+    return highlow3_model.unavailable_reason(ticker)
 
 
 def _load_goodmoments(ticker: str = DEFAULT_TICKER) -> "dict | None":
@@ -433,11 +460,27 @@ def _highlow_goodmoments_unavailable(ticker: str = DEFAULT_TICKER) -> str:
 
 HIGHLOW_KEY = "highlow"
 HIGHLOW2_KEY = "highlow2"
+HIGHLOW3_KEY = "highlow3"
 GOODMOMENTS_KEY = "goodmoments"
 NEXT2H_KEY = "next2h"
 HIGHLOW_CHAIN_KEY = "highlow_chain"
 MEDIANMOVE_KEY = "medianmove"
 HIGHLOW_GOODMOMENTS_KEY = "highlow_goodmoments"
+
+# Each module exposes opening_minutes, opening_feed, warm_history and
+# forecast_session. Listing models must not import LightGBM or PyTorch.
+RANGE_MODULES = {
+    HIGHLOW_KEY: "highlow_model",
+    HIGHLOW2_KEY: "highlow2_model",
+    HIGHLOW3_KEY: "highlow3_model",
+    HIGHLOW_CHAIN_KEY: "highlow_chain_model",
+    MEDIANMOVE_KEY: "medianmove_model",
+}
+
+
+def range_module(key: str):
+    return import_module(f".{RANGE_MODULES[key]}", __package__)
+
 
 MODELS: "dict[str, AppleModel]" = {
     HIGHLOW_KEY: AppleModel(
@@ -642,7 +685,7 @@ MODELS: "dict[str, AppleModel]" = {
         signal_of=GOODMOMENTS_KEY,
         levels_of=HIGHLOW_KEY,
     ),
-    # Last, so the models before it keep their places -- and ML Lab its
+    # Append new models so the models before them keep their places and ML Lab its
     # colours, which go by position (`ml_lab.app._ml_model_color`).
     NEXT2H_KEY: AppleModel(
         key=NEXT2H_KEY,
@@ -700,6 +743,28 @@ MODELS: "dict[str, AppleModel]" = {
         load=_load_next2h,
         path=_next2h_path,
         unavailable=_next2h_unavailable,
+    ),
+    HIGHLOW3_KEY: AppleModel(
+        key=HIGHLOW3_KEY,
+        label="HighLow3 model",
+        summary=(
+            "HighLow3 forecasts AAPL's full session at 09:35 ET. The high uses median "
+            "regression on the AAPL and QQQ openings, prior volatility and the expected "
+            "range. The low uses ridge regression on past declines from the 09:34 close. "
+            "Both estimates include the opening range. Over 244 held-out sessions the "
+            "mean absolute errors were $1.54 for the high and $1.42 for the low. "
+            "Neither improvement over the rolling median was conclusive. Apple Trader "
+            "uses its standard day-range rules with untuned starting levels."
+        ),
+        requires=(
+            "The highlow3_AAPL.json export and Alpaca minute bars for AAPL and QQQ "
+            "(credentials needed outside the minute tape cache)"
+        ),
+        strategy=STRATEGY_DAYRANGE,
+        tickers=HIGHLOW3_TICKERS,
+        load=_load_highlow3,
+        path=_highlow3_path,
+        unavailable=_highlow3_unavailable,
     ),
 }
 
@@ -836,6 +901,5 @@ def rules_of(key: "str | None", ticker: "str | None" = None) -> "str | None":
 
 def keys_for_strategy(ticker: "str | None", rule_set: str) -> "list[str]":
     """`keys_for(ticker)` narrowed to the models that drive one rule set --
-    what a caller written for one of them offers (Orchestra races day-range
-    pairs only)."""
+    Orchestra offers day-range, GoodMoments and Next2h pairs."""
     return [key for key in keys_for(ticker) if MODELS[key].strategy == rule_set]

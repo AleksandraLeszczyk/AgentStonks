@@ -123,7 +123,6 @@ import importlib
 import json
 import os
 import sys
-import threading
 import time
 import types
 import warnings
@@ -144,7 +143,7 @@ try:  # pragma: no cover - depends on which optional extras are installed
 except ImportError:
     pass
 
-from . import market_hours, model_store  # noqa: E402
+from . import cache_files, market_hours, model_store  # noqa: E402
 from .model_store import RTH_END, RTH_START, ModelStore  # noqa: E402
 from .newsimpact_model import early_close  # noqa: E402
 
@@ -948,7 +947,6 @@ def stretch_from(sip: pd.DataFrame, iex: pd.DataFrame,
     return History(sessions, parts, dropped)
 
 
-_history_lock = threading.Lock()
 
 
 def history_path(symbol: str) -> Path:
@@ -976,11 +974,7 @@ def _read_cache(symbol: str, min_bars: int = MIN_BARS_PER_SESSION) -> dict:
 
 
 def _write_cache(symbol: str, payload: dict) -> None:
-    path = history_path(symbol)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload))
-    tmp.replace(path)
+    cache_files.publish_json(history_path(symbol), payload)
 
 
 def _credentials(key: "str | None", secret: "str | None") -> "tuple[str, str]":
@@ -1088,7 +1082,7 @@ def history_inputs(
     before = pd.Timestamp(before).date()
     first_wanted = before - timedelta(days=HISTORY_CALENDAR_DAYS)
     last_wanted = before - timedelta(days=1)
-    with _history_lock:
+    with cache_files.locked(history_path(symbol)):
         cache = _read_cache(symbol, min_bars)
         lo = date.fromisoformat(cache["from"]) if cache.get("from") else None
         hi = date.fromisoformat(cache["through"]) if cache.get("through") else None
@@ -1181,7 +1175,7 @@ def _cached_morning(symbol: str, day: date, min_bars: int = MIN_BARS_PER_SESSION
     cache keeps no opening for those).
     """
     iso = day.isoformat()
-    with _history_lock:
+    with cache_files.locked(history_path(symbol)):
         cache = _read_cache(symbol, min_bars)
     if not (cache.get("from") and cache.get("through")) or not cache["from"] <= iso <= cache["through"]:
         return None
@@ -1378,11 +1372,14 @@ def forecast_session(
             f"{len(opening_bars)} bars have closed."
         )
     day = pd.Timestamp(session_date).date()
-    memo = (bundle.get("path"), str(ticker).upper(), day)
-    cached = _forecast_cache.get(memo)
+    path = history_path(ticker)
+    memo = (bundle.get("_version", bundle.get("path")), str(ticker).upper(), day)
+    cached = _forecast_cache.get((memo, cache_files.version(path)))
     if cached is not None:
         return dict(cached)
     history = history_inputs(ticker, day, key, secret, min_bars(bundle))
+    # A cold read can extend the file. Cache against the history just read.
+    stamp = cache_files.version(path)
     morning = None
     if want == OPENING_MINUTES:
         morning = _cached_morning(str(ticker).upper(), day, min_bars(bundle))
@@ -1392,5 +1389,5 @@ def forecast_session(
     if morning.settled:
         if len(_forecast_cache) >= _FORECAST_CACHE_MAX:
             _forecast_cache.clear()
-        _forecast_cache[memo] = dict(out)
+        _forecast_cache[memo, stamp] = dict(out)
     return out

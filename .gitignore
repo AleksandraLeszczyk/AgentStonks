@@ -244,3 +244,6 @@ data/orchestra_pairs.json
 data/logs/
 data/replay/
 data/aggressiveness/
+data/next2h/
+data/notifications.json
+data/email_stop.json

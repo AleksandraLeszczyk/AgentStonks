@@ -224,7 +224,6 @@ import importlib
 import json
 import os
 import sys
-import threading
 import time
 import types
 import warnings
@@ -259,7 +258,8 @@ import torch.nn as nn  # noqa: E402
 # LightGBM process needs the same.
 torch.set_num_threads(1)
 
-from . import market_hours, model_store  # noqa: E402
+from . import cache_files, market_hours, model_store  # noqa: E402
+from .minute_tapes import market_window_feed  # noqa: E402
 from .model_store import ModelStore  # noqa: E402
 from .newsimpact_model import early_close  # noqa: E402
 
@@ -1429,7 +1429,6 @@ def reads_extended_hours(bundle: "dict | None" = None) -> bool:
 
 # --- the SIP history, cached per session -------------------------------------
 
-_history_lock = threading.Lock()
 
 
 def history_path(symbol: str) -> Path:
@@ -1469,11 +1468,7 @@ def _read_cache(
 
 
 def _write_cache(symbol: str, payload: dict) -> None:
-    path = history_path(symbol)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload))
-    tmp.replace(path)
+    cache_files.publish_json(history_path(symbol), payload)
 
 
 def _credentials(key: "str | None", secret: "str | None") -> "tuple[str, str]":
@@ -1589,7 +1584,7 @@ def history_frame(
     before = pd.Timestamp(before).date()
     first_wanted = before - timedelta(days=HISTORY_CALENDAR_DAYS)
     last_wanted = before - timedelta(days=1)
-    with _history_lock:
+    with cache_files.locked(history_path(symbol)):
         cache = _read_cache(symbol, opening_feed, min_bars, extended, micro, max_first_minute,
                             broken_dates)
         lo = date.fromisoformat(cache["from"]) if cache.get("from") else None
@@ -1724,21 +1719,6 @@ def _peer_inputs(
     for name, (history, window) in peer_data.items():
         openings[name], dailies[name] = _with_today(history, window, day, want)
     return openings, dailies
-
-
-# On a basic Alpaca plan SIP refuses the trailing 15 minutes (the reason the
-# notebook's pre-market stops at 09:19). A window that recent is read from IEX.
-_SIP_DELAY = timedelta(minutes=15, seconds=3)
-
-
-def market_window_feed(session_date, want: int, now: "datetime | None" = None) -> str:
-    """The tape today's market-proxy window is read from: SIP, as the notebook
-    read it, once SIP has released it -- every replay -- and IEX before that,
-    which live at 9:35 is always (SIP has it from 9:50)."""
-    day = pd.Timestamp(session_date).date()
-    end = datetime(day.year, day.month, day.day, 9, 30, tzinfo=market_hours.MARKET_TZ) + timedelta(minutes=want)
-    now = now or datetime.now(timezone.utc)
-    return OPENING_FEED_SIP if now >= end + _SIP_DELAY else OPENING_FEED_IEX
 
 
 def fetch_premarket(symbol: str, session_date, key: "str | None" = None,
@@ -1977,12 +1957,17 @@ def forecast_session(
     want = opening_minutes(bundle)
     feed = opening_feed(bundle)
     window = opening_bars.iloc[:want]
+
+    def history_version():
+        symbols = (ticker, *peers(bundle), market_proxy(bundle))
+        return tuple(cache_files.version(history_path(sym)) for sym in symbols if sym)
+
     memo = (
-        bundle.get("path"), str(ticker).upper(), pd.Timestamp(session_date).date(), feed,
+        bundle.get("_version", bundle.get("path")), str(ticker).upper(), pd.Timestamp(session_date).date(), feed,
         tuple(map(str, window.index)),
         tuple(np.round(window[OHLCV].to_numpy(dtype=float), 6).ravel()),
     )
-    cached = _forecast_cache.get(memo)
+    cached = _forecast_cache.get((memo, history_version()))
     if cached is not None:
         return dict(cached)
     history = _own_history(bundle, ticker, session_date, key, secret)
@@ -2008,6 +1993,7 @@ def forecast_session(
             history_frame(proxy, session_date, key, secret, OPENING_FEED_SIP),
             fetch_opening_window(proxy, session_date, want, released, key, secret),
         )
+    stamp = history_version()  # Include extensions made by the history reads above.
     premarket_bars = None
     if "premarket" in groups(bundle):
         premarket_bars = fetch_premarket(ticker, session_date, key, secret)
@@ -2019,5 +2005,5 @@ def forecast_session(
                         micro_window=micro_window)
     if len(_forecast_cache) >= _FORECAST_CACHE_MAX:
         _forecast_cache.clear()
-    _forecast_cache[memo] = dict(out)
+    _forecast_cache[memo, stamp] = dict(out)
     return out

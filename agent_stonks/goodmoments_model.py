@@ -1203,7 +1203,7 @@ def day_inputs(minutes: pd.DataFrame, report: pd.DataFrame, daily: pd.DataFrame,
 
 def _session_day(bundle: dict, symbol: str, day: pd.Timestamp,
                  key: "str | None", secret: "str | None") -> _Day:
-    memo = (bundle.get("path"), symbol, day)
+    memo = (bundle.get("_version", bundle.get("path")), symbol, day)
     with _day_lock:
         found = _days.get(memo)
     if found is not None:
@@ -1296,7 +1296,7 @@ def session_forecasts(
     if last < 0:
         raise ValueError("no bar of the session has closed yet.")
     live = day.date() >= _today_et()
-    memo = (bundle.get("path"), symbol, day, last if live else None)
+    memo = (bundle.get("_version", bundle.get("path")), symbol, day, last if live else None)
     found = _forecast_memo.get(memo)
     if found is not None:
         return found[found.index <= last].copy()

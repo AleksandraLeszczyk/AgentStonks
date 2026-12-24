@@ -7,7 +7,7 @@ built on a saved model from FinNotebooks. Same paper ledger, same fill path,
 same log -- only the decision-making is deterministic, so the same tape always
 produces the same trades.
 
-Three rule sets. The range models (HighLow, HighLow2) drive the day-range
+Three rule sets. The range models (including HighLow, HighLow2 and HighLow3) drive the day-range
 rules of TimeToChange3's notebook 05 (`DayRangeTrader`): one forecast at 9:35
 of where the session's high and low
 will land, then two resting levels derived from it and nothing more asked of
@@ -41,7 +41,7 @@ import threading
 import time
 from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 import pandas as pd
 
@@ -2142,39 +2142,8 @@ def config_error(config: AppleTraderConfig, bundle: "dict | None" = None) -> "st
     return model_ticker_error(config)
 
 
-def _highlow():
-    """`agent_stonks.highlow_model`, imported on first use.
-
-    Kept out of this module's imports because it pulls PyTorch and LightGBM in
-    (in that order, deliberately -- see its docstring), and a process that only
-    lists the agents or renders the form must not pay for a 200 MB dependency
-    it does not use. `sys.modules` makes the repeat calls free.
-    """
-    from . import highlow_model
-
-    return highlow_model
-
-
-def _highlow2():
-    """`agent_stonks.highlow2_model`, imported on first use (LightGBM)."""
-    from . import highlow2_model
-
-    return highlow2_model
-
-
 def _chain():
-    """`agent_stonks.highlow_chain_model`, imported on first use (LightGBM)."""
-    from . import highlow_chain_model
-
-    return highlow_chain_model
-
-
-def _medianmove():
-    """`agent_stonks.medianmove_model`, imported on first use (its history is
-    HighLow's, which brings torch)."""
-    from . import medianmove_model
-
-    return medianmove_model
+    return apple_models.range_module(apple_models.HIGHLOW_CHAIN_KEY)
 
 
 def session_forecast(
@@ -2188,7 +2157,7 @@ def session_forecast(
     """Today's `(forecast, open_price)` from whichever model `bundle` is.
 
     The one place the strategy learns which model it is running on, and the
-    only thing that differs between them: both return the same forecast keys
+    only thing that differs between them: all return the same forecast keys
     (`pred_high`, `pred_low`, `adr14_abs`, ...), and every level, exit and
     breach rule downstream reads those and nothing else.
 
@@ -2198,32 +2167,13 @@ def session_forecast(
     first bar. It stays in the return so the plan and the record's seed keep
     their shape -- TimeToChange3, removed 2026-10-25, was fed the print.
     """
-    if bundle.get("kind") == "highlow":
-        return (
-            _highlow().forecast_session(bundle, ticker, opening, today, key, secret),
-            None,
-        )
-    if bundle.get("kind") == "highlow2":
-        return (
-            _highlow2().forecast_session(bundle, ticker, opening, today, key, secret),
-            None,
-        )
-    if bundle.get("kind") == "highlow_chain":
-        # HighLow2's 9:35 forecast; the window models' later ones are asked
-        # for bar by bar (`DayRangeTrader._extend_windows`).
-        return (
-            _chain().forecast_session(bundle, ticker, opening, today, key, secret),
-            None,
-        )
-    if bundle.get("kind") == "medianmove":
-        # No model: the 9:35 price plus the median move of recent sessions.
-        return (
-            _medianmove().forecast_session(bundle, ticker, opening, today, key, secret),
-            None,
-        )
+    kind = bundle.get("kind")
+    if kind in apple_models.RANGE_MODULES:
+        module = apple_models.range_module(kind)
+        return module.forecast_session(bundle, ticker, opening, today, key, secret), None
     raise ValueError(
         f"no day-range forecast for a bundle of kind {bundle.get('kind')!r} -- "
-        "HighLow, HighLow2, HighLow Chain and MedianMove are the models that make one."
+        "HighLow, HighLow2, HighLow3, HighLow Chain and MedianMove are the models that make one."
     )
 
 
@@ -2458,6 +2408,12 @@ class _SitsOut:
     a statement about the day, not about how it is traded. Expects `config`,
     `ticker`, `blocked` and a `_sit_out_noted` dict on the trader."""
 
+    def _session_event(
+        self, today, outcome: Literal["sat_out", "forecast_failed", "levels_unavailable"], reason: str
+    ) -> dict:
+        return {"session_date": str(today)[:10], "session_outcome": outcome,
+                "model": self.config.model_key, "reason": reason}
+
     def _sit_out(self, state: AppState, frame, today, want: int) -> bool:
         """Whether this session is one the configuration sits out
         (`skip_events`, see `event_days`) -- or, while the morning's briefing is
@@ -2498,7 +2454,8 @@ class _SitsOut:
                 "date": today, "sit_out": found.categories,
                 "reason": f"sits the session out: {event_days.sit_out_phrase(found.events)}",
             }
-            _log(state, {"type": "analysis", "text": (
+            _log(state, {**self._session_event(today, "sat_out", self.blocked["reason"]),
+                         "type": "analysis", "text": (
                 f"Apple Trader sits out {self.ticker}'s session today — "
                 f"{event_days.sit_out_phrase(found.events)}. No forecast, no orders; the "
                 "forecast is not built for a day set by that news."
@@ -2784,7 +2741,7 @@ class SpyDrop:
 class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
     """The day-range rules: one forecast at 9:35, then two resting levels.
 
-    The model (HighLow or HighLow2) says where the session's high and low will
+    The model says where the session's high and low will
     land, and it says it exactly once -- from the history up to yesterday plus
     the first five minutes of this morning. The model is never re-run, so the rule
     built on it cannot be a per-bar signal. It is two price levels, set at 9:35,
@@ -3207,6 +3164,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                 _log(
                     state,
                     {
+                        **self._session_event(today, "forecast_failed", str(exc)),
                         "type": "error",
                         "text": (
                             f"Apple Trader cannot forecast today's {self.ticker} range, so it "
@@ -3251,7 +3209,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         # A HighLow bundle fitted on IEX openings (MU, every HighLow2 one)
         # fetched its own IEX window and was fitted on IEX volume, so the IEX
         # caveat does not describe it; nor one that reads no volume at all
-        # (MedianMove). A forecast taken back had its caveat logged by the run
+        # (MedianMove, HighLow3). A forecast taken back had its caveat logged by the run
         # that made it.
         warning = (
             None if tape is None or (bundle.get("opening_feed") or "sip") != "sip"
@@ -4566,7 +4524,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         start = plan.get("seen_to")
         if start is None:
             start = plan["opening_end"]
-        new = frame[(frame.index > start) & (frame.index <= ts)]
+        left = frame.index.searchsorted(start, side="right")
+        right = frame.index.searchsorted(ts, side="right")
+        new = frame.iloc[left:right]
         runs = {side: dict(run) for side, run in (plan.get("held") or {}).items()}
         out: "list[float | None]" = []
         for side, sign in (("high", 1.0), ("low", -1.0)):
@@ -4621,13 +4581,15 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             start = plan["opening_end"]
             high, low = -math.inf, math.inf
             if not plan.get("range_after_opening"):
-                window = frame[frame.index <= start]
+                window = frame.iloc[:frame.index.searchsorted(start, side="right")]
                 or_high, or_low = plan.get("or_high"), plan.get("or_low")
                 high = _finite(or_high if or_high is not None else window["high"].max(), high)
                 low = _finite(or_low if or_low is not None else window["low"].min(), low)
         else:
             high, low = float(plan["seen_high"]), float(plan["seen_low"])
-        new = frame[(frame.index > start) & (frame.index <= ts)]
+        left = frame.index.searchsorted(start, side="right")
+        right = frame.index.searchsorted(ts, side="right")
+        new = frame.iloc[left:right]
         if len(new):
             high = max(high, float(new["high"].max()))
             low = min(low, float(new["low"].min()))
@@ -5708,8 +5670,8 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                 "minutes' high and low."
             )
         return (
-            f"{self.ticker} forecast for {span}, from the first "
-            f"{plan['opening_end']:%H:%M} minutes: high ${plan['pred_high']:,.2f}, low "
+            f"{self.ticker} forecast for {span}, from the bars through "
+            f"{plan['opening_end']:%H:%M} ET — high ${plan['pred_high']:,.2f}, low "
             f"${plan['pred_low']:,.2f}{day} (yesterday's average ${plan['prev_avg']:,.2f}, "
             f"14-day average range ${plan['adr14_abs']:,.2f}). {rests} Buy at "
             f"${plan['buy_level']:,.2f} (ref − {config.buy_k:g} × {config.unit_phrase}), "
@@ -6040,7 +6002,57 @@ def _session_clock(minute: int) -> str:
     return f"{total // 60:02d}:{total % 60:02d}"
 
 
-class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
+class _MinuteForecastTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
+    """Shared status, restart memory and publication for per-minute forecasts."""
+
+    def activity(self, outcome: str, tracker: DecisionTracker) -> "tuple[str, str]":
+        if outcome != rule_agent.CLOSED and (self.blocked or {}).get("sit_out"):
+            labels = ", ".join(event_days.LABELS[c] for c in self.blocked["sit_out"])
+            return rule_agent.WAITING, f"Agent sits today out ({labels})"
+        if outcome == rule_agent.WARMING_UP and self.session is None and self.blocked is None:
+            return rule_agent.WAITING, "Agent waiting for the first forecast"
+        if outcome != rule_agent.CLOSED and self.hand_stopped and tracker.position_for(self.ticker) <= 0:
+            return rule_agent.WAITING, f"Agent stopped trading {self.ticker} by hand"
+        if (
+            outcome != rule_agent.CLOSED
+            and (self.session or {}).get("spy_breaker")
+            and tracker.position_for(self.ticker) <= 0
+        ):
+            return rule_agent.WAITING, "Agent stood down for the day"
+        return super().activity(outcome, tracker)
+
+    def publish_memory(self, state: AppState) -> None:
+        levels = self.slot.levels(state)
+        if (
+            not levels
+            or self.session is None
+            or levels.get("ticker") != self.ticker
+            or pd.Timestamp(levels.get("date")) != pd.Timestamp(self.session["date"])
+        ):
+            return
+        self.slot.publish(state, {**levels, "memory": self.memory()})
+
+    def _record(self, state: AppState, ts, bar) -> None:
+        """This bar's forecast and the position's take and stop, added to the
+        session's record and published: what the chart draws while the run is
+        live."""
+        row = self._row(ts, bar)
+        history = self.session.setdefault("history", [])
+        if history and history[-1]["t"] == row["t"]:
+            history[-1] = row
+        else:
+            history.append(row)
+        self.slot.publish(state, {
+            "ticker": self.ticker,
+            "date": self.session["date"],
+            "config": self.config,
+            "rows": history,
+            "memory": self.memory(),
+            "seed": None,
+        })
+
+
+class GoodMomentsTrader(_MinuteForecastTrader):
     """GoodMoments' rules: the chance of a +0.2 ADR rise, at every bar.
 
     At the close of every bar the model says how likely it is that a later bar
@@ -6141,22 +6153,6 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
         # The raised entry last said to have refused one (the circuit breaker),
         # for the same reason.
         self._breaker_note: "float | None" = None
-
-    def activity(self, outcome: str, tracker: DecisionTracker) -> "tuple[str, str]":
-        if outcome != rule_agent.CLOSED and (self.blocked or {}).get("sit_out"):
-            labels = ", ".join(event_days.LABELS[c] for c in self.blocked["sit_out"])
-            return rule_agent.WAITING, f"Agent sits today out ({labels})"
-        if outcome == rule_agent.WARMING_UP and self.session is None and self.blocked is None:
-            return rule_agent.WAITING, "Agent waiting for the first forecast"
-        if outcome != rule_agent.CLOSED and self.hand_stopped and tracker.position_for(self.ticker) <= 0:
-            return rule_agent.WAITING, f"Agent stopped trading {self.ticker} by hand"
-        if (
-            outcome != rule_agent.CLOSED
-            and (self.session or {}).get("spy_breaker")
-            and tracker.position_for(self.ticker) <= 0
-        ):
-            return rule_agent.WAITING, "Agent stood down for the day"
-        return super().activity(outcome, tracker)
 
     # --- one cycle --------------------------------------------------------
 
@@ -6563,7 +6559,8 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
             vol_scale = self._vol_scale_curve()
         except Exception as exc:  # noqa: BLE001 -- fatal for the session, not the run
             self.blocked = {"date": today, "reason": str(exc)}
-            _log(state, {"type": "error", "text": (
+            _log(state, {**self._session_event(today, "forecast_failed", str(exc)),
+                         "type": "error", "text": (
                 f"Apple Trader cannot read GoodMoments' forecasts for {self.ticker} today, so it "
                 f"will not trade this session: {exc}"
             )})
@@ -6771,36 +6768,6 @@ class GoodMomentsTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTra
             "spy_lifted": bool((self.session or {}).get("spy_lifted")),
         }
 
-    def publish_memory(self, state: AppState) -> None:
-        levels = self.slot.levels(state)
-        if (
-            not levels
-            or self.session is None
-            or levels.get("ticker") != self.ticker
-            or pd.Timestamp(levels.get("date")) != pd.Timestamp(self.session["date"])
-        ):
-            return
-        self.slot.publish(state, {**levels, "memory": self.memory()})
-
-    def _record(self, state: AppState, ts, bar) -> None:
-        """This bar's forecast and the position's take and stop, added to the
-        session's record and published: what the chart draws while the run is
-        live."""
-        row = self._row(ts, bar)
-        history = self.session.setdefault("history", [])
-        if history and history[-1]["t"] == row["t"]:
-            history[-1] = row
-        else:
-            history.append(row)
-        self.slot.publish(state, {
-            "ticker": self.ticker,
-            "date": self.session["date"],
-            "config": self.config,
-            "rows": history,
-            "memory": self.memory(),
-            "seed": None,
-        })
-
     def _row(self, ts, bar) -> dict:
         """One bar of the record: the forecast, and the open position's take
         and stop."""
@@ -6881,7 +6848,7 @@ def next2h_exits(config: AppleTraderConfig, ref: float, up: float, down: float) 
     }
 
 
-class Next2hTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
+class Next2hTrader(_MinuteForecastTrader):
     """Next2h's rules: room up against room down, two hours at a time.
 
     At the close of every bar from 09:34 to 13:59 the model forecasts the next two hours'
@@ -6947,22 +6914,6 @@ class Next2hTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
         # stretch; and the day a net gamma not known was last said (`_DownGammaRule`).
         self._gamma_note = False
         self._gamma_unknown_noted = None
-
-    def activity(self, outcome: str, tracker: DecisionTracker) -> "tuple[str, str]":
-        if outcome != rule_agent.CLOSED and (self.blocked or {}).get("sit_out"):
-            labels = ", ".join(event_days.LABELS[c] for c in self.blocked["sit_out"])
-            return rule_agent.WAITING, f"Agent sits today out ({labels})"
-        if outcome == rule_agent.WARMING_UP and self.session is None and self.blocked is None:
-            return rule_agent.WAITING, "Agent waiting for the first forecast"
-        if outcome != rule_agent.CLOSED and self.hand_stopped and tracker.position_for(self.ticker) <= 0:
-            return rule_agent.WAITING, f"Agent stopped trading {self.ticker} by hand"
-        if (
-            outcome != rule_agent.CLOSED
-            and (self.session or {}).get("spy_breaker")
-            and tracker.position_for(self.ticker) <= 0
-        ):
-            return rule_agent.WAITING, "Agent stood down for the day"
-        return super().activity(outcome, tracker)
 
     # --- one cycle --------------------------------------------------------
 
@@ -7191,7 +7142,8 @@ class Next2hTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
             fomc = module.is_fomc_scaled(bundle, self.ticker, today, key, secret)
         except Exception as exc:  # noqa: BLE001 -- fatal for the session, not the run
             self.blocked = {"date": today, "reason": str(exc)}
-            _log(state, {"type": "error", "text": (
+            _log(state, {**self._session_event(today, "forecast_failed", str(exc)),
+                         "type": "error", "text": (
                 f"Apple Trader cannot read Next2h's forecasts for {self.ticker} today, so it "
                 f"will not trade this session: {exc}"
             )})
@@ -7313,35 +7265,6 @@ class Next2hTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
             "spy_breaker": (self.session or {}).get("spy_breaker"),
             "spy_lifted": bool((self.session or {}).get("spy_lifted")),
         }
-
-    def publish_memory(self, state: AppState) -> None:
-        levels = self.slot.levels(state)
-        if (
-            not levels
-            or self.session is None
-            or levels.get("ticker") != self.ticker
-            or pd.Timestamp(levels.get("date")) != pd.Timestamp(self.session["date"])
-        ):
-            return
-        self.slot.publish(state, {**levels, "memory": self.memory()})
-
-    def _record(self, state: AppState, ts, bar) -> None:
-        """This bar's forecast and the position's take and stop, added to the session's
-        record and published: what the chart draws while the run is live."""
-        row = self._row(ts, bar)
-        history = self.session.setdefault("history", [])
-        if history and history[-1]["t"] == row["t"]:
-            history[-1] = row
-        else:
-            history.append(row)
-        self.slot.publish(state, {
-            "ticker": self.ticker,
-            "date": self.session["date"],
-            "config": self.config,
-            "rows": history,
-            "memory": self.memory(),
-            "seed": None,
-        })
 
     def _row(self, ts, bar) -> dict:
         """One bar of the record: the forecast, and the open position's take and stop."""
@@ -7515,7 +7438,8 @@ class HybridGoodMomentsTrader(GoodMomentsTrader):
                 )
             except Exception as exc:  # noqa: BLE001 -- the day's second vote, not the run
                 self.levels_problem = str(exc)
-                _log(state, {"type": "error", "text": (
+                _log(state, {**self._session_event(today, "levels_unavailable", str(exc)),
+                             "type": "error", "text": (
                     f"{name} cannot forecast today's {self.ticker} range ({exc}), so after the "
                     "opening window nothing is bought — the two models have to agree there. "
                     "Positions keep GoodMoments' exits."

@@ -25,10 +25,11 @@ running volume and range, the volume tools, charts) stay on the settled one.
 from __future__ import annotations
 
 from bisect import bisect_right
+from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from agent_stonks import clock, minute_momentum
+from agent_stonks import cache_files, clock, minute_momentum
 from agent_stonks.config import SETTLED_BAR_AGE_MIN
 from agent_stonks.market_hours import MARKET_CLOSE, MARKET_OPEN, MARKET_TZ
 
@@ -167,6 +168,15 @@ class _SymbolSeries:
         return cached
 
 
+@lru_cache(maxsize=256)
+def _prior_momentum(symbol: str, day: date, feed: str, versions: tuple) -> float | None:
+    """Share the scalar across cells in a worker, never a mutable market."""
+    bars = [bar for prior in minute_momentum.prior_week_days(day)
+            for bar in data.load_day_bars(symbol, prior, feed)]
+    result = minute_momentum.compute(bars, day.isoformat())
+    return result["abs_mean_minute_momentum"] if result is not None else None
+
+
 class SimMarket:
     """Dataset-backed market data for one simulation run.
 
@@ -221,15 +231,9 @@ class SimMarket:
         day = t.astimezone(MARKET_TZ).date()
         key = (symbol.upper(), day)
         if key not in self._minute_move:
-            bars = [
-                bar
-                for prior in minute_momentum.prior_week_days(day)
-                for bar in data.load_day_bars(symbol.upper(), prior, self.feed)
-            ]
-            result = minute_momentum.compute(bars, day.isoformat())
-            self._minute_move[key] = (
-                result["abs_mean_minute_momentum"] if result is not None else None
-            )
+            versions = tuple(cache_files.version(data.stored_bars_path(key[0], prior, self.feed))
+                             for prior in minute_momentum.prior_week_days(day))
+            self._minute_move[key] = _prior_momentum(key[0], day, self.feed, versions)
         return self._minute_move[key]
 
     def _series(self, symbol: str) -> "_SymbolSeries | None":

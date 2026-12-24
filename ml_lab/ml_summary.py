@@ -264,11 +264,21 @@ def base_matches(job: dict, config) -> "list[tuple[dict, frozenset | None]]":
 
     def work():
         out = []
+        # _replays retains one object per override combination across datasets.
+        # Identity avoids re-hashing a large (and mutable) configuration.
+        comparisons = {}
         for replayed, cell in _replays(job):
-            if replayed == config:
-                out.append((cell, None))
-            elif _trades_more_days(replayed, config):
-                out.append((cell, frozenset(config.skip_events) - frozenset(replayed.skip_events)))
+            key = id(replayed)
+            if key not in comparisons:
+                if replayed == config:
+                    comparisons[key] = None
+                elif _trades_more_days(replayed, config):
+                    comparisons[key] = frozenset(config.skip_events) - frozenset(replayed.skip_events)
+                else:
+                    comparisons[key] = False
+            extra = comparisons[key]
+            if extra is not False:
+                out.append((cell, extra))
         return out
 
     return tuning.kept_memo(
@@ -406,6 +416,45 @@ def base_series(jobs: "list[dict]", bases: "dict | None" = None) -> "list[BaseSe
         for key in {*by_pair, *bases}
     ]
     return sorted(out, key=lambda s: (s.ticker, s.model_key))
+
+
+def ranking_jobs(versions, cache: dict) -> list[dict]:
+    """Keep just the baseline and matching cells for each job in the live app.
+
+    The standard base_series reducer still resolves overlapping dates, base
+    replays and special days. Only a changed job or pair needs a full decode.
+    """
+    bases = stored_bases()
+    fresh = {}
+    for filename, *stamp in reversed(versions):
+        path = tuning.TUNING_DIR / filename
+        previous = cache.get(path)
+        if previous is not None:
+            old_stamp, pair, base, summary = previous
+            if old_stamp == stamp and base == repr(bases.get(pair)):
+                fresh[path] = previous
+                continue
+        try:
+            job = tuning.get_job(path.stem)
+        except (KeyError, TypeError, ValueError):
+            continue  # Incomplete legacy records have no usable grid.
+        if not job or not job["spec"].get("base") or tuning.is_derived(job):
+            continue
+        series = _job_base(job)
+        if not series:
+            continue
+        pair = series.model_key, series.ticker
+        keep = set()
+        if pair in bases:
+            keep = {id(cell) for cell, _ in base_matches(job, bases[pair][0])}
+        summary = {k: job[k] for k in ("spec", "baseline", "job_id", "created_at", "merged", "status")
+                   if k in job}
+        summary["cells"] = {name: [cell for cell in rows if id(cell) in keep]
+                            for name, rows in job["cells"].items()}
+        fresh[path] = stamp, pair, repr(bases.get(pair)), summary
+    cache.clear()
+    cache.update(fresh)
+    return [entry[-1] for entry in fresh.values()]
 
 
 def registry_pairs() -> "list[tuple[str, str]]":

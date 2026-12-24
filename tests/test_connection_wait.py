@@ -517,3 +517,61 @@ def test_the_last_known_value_is_never_an_unvalued_point():
     good = {"ts": "2026-12-15T15:44:46+00:00", "cash": 213.67, "position": 5.0, "value": 4014.42}
     app.agent_equity_history = [good, BAD]
     assert app._last_known_value() == 4014.42
+
+
+@pytest.mark.parametrize("reload_only", [False, True])
+@pytest.mark.parametrize("interrupt", ["error", "stop"])
+def test_basket_changes_publish_only_after_all_symbols_succeed(shown, monkeypatch, reload_only, interrupt):
+    from types import SimpleNamespace
+
+    app = ui.AppState()
+    app.set_symbols(["AMD", "MU"])
+    app.api_key = app.api_secret = "old"
+    app.timeframe = "1Min"
+    for state in app.iter_symbol_states():
+        state.bars.append({"t": "2026-10-01T14:00:00Z", "c": 20})
+
+    def fetch(symbol, *a, **kw):
+        if symbol == "MU":
+            if interrupt == "error":
+                raise ValueError("no history")
+            ui.stop_streams(app)
+        return SimpleNamespace(bars=[{"t": "2026-10-01T14:00:00Z", "c": 50}],
+                               provisional=set(), settled=set(), source="sip", failures=[])
+
+    monkeypatch.setattr(ui.bar_history, "resolve_history_feed", lambda *a: "sip")
+    monkeypatch.setattr(ui.bar_history, "fetch_live_bars", fetch)
+    monkeypatch.setattr(ui.bar_history, "fetch_daily", lambda *a: ([], None))
+    monkeypatch.setattr(ui, "fetch_trades", lambda *a: [])
+    monkeypatch.setattr(ui, "fetch_live_news", lambda *a: [])
+    monkeypatch.setattr(ui, "launch_stream", lambda *a, **kw: pytest.fail("started partial stream"))
+    if reload_only:
+        assert not ui._reload_timeframe(app, "5Min")
+    else:
+        assert not ui._start_live_session(app, ["AMD", "MU", "GOOG"], "k", "s", "iex", "5Min")
+    assert app.symbols == ["AMD", "MU"]
+    assert app.timeframe == "1Min" and app.api_key == "old"
+    assert [s.bars[-1]["c"] for s in app.iter_symbol_states()] == [20, 20]
+
+
+def test_stop_during_news_scoring_discards_late_results(shown, monkeypatch):
+    from types import SimpleNamespace
+
+    app = ui.AppState()
+    app.set_symbols(["AMD"])
+    target = app.sym("AMD")
+    target.news = [{"headline": "test"}]
+    monkeypatch.setattr(connectivity, "check", lambda: SimpleNamespace(online=True))
+    monkeypatch.setattr(ui, "_load_basket", lambda *a: True)
+    monkeypatch.setattr(ui.newsimpact_model, "uses_model", lambda *a: False)
+    monkeypatch.setattr(ui.minute_momentum, "launch_refresh", lambda *a: None)
+    monkeypatch.setenv(ui.ENV_KEYS[app.news_llm_provider], "test")
+
+    def score(*args):
+        ui.stop_streams(app)
+        return {"late": "result"}
+
+    monkeypatch.setattr(ui, "score_news_impacts", score)
+    monkeypatch.setattr(ui, "launch_stream", lambda *a, **kw: pytest.fail("started after stop"))
+    assert not ui._start_live_session(app, ["AMD"], "k", "s", "iex", "1Min")
+    assert app.status == "Stopped" and target.news_impacts == {}

@@ -9,13 +9,11 @@ reopens; these drive it through two small tabs in an AppTest.
 
 from __future__ import annotations
 
-import inspect
 
 import pytest
 
 from ml_lab import app as ml_app
 from simlab import app as sim_app
-from simlab import shared_ui
 
 
 def _two_tabs():
@@ -87,14 +85,25 @@ class TestHiddenTabs:
     @pytest.mark.parametrize("app_module, tabs", [
         (sim_app, sim_app.SIMLAB_TABS), (ml_app, ml_app.ML_LAB_TABS),
     ], ids=["simlab", "ml_lab"])
-    def test_every_tab_is_drawn_through_the_gate(self, app_module, tabs):
-        """A tab added with a plain `with tab:` would run on every click again."""
-        source = inspect.getsource(app_module.build_ui)
-        assert "with tab_" not in source
-        for label in tabs:
-            name = next(n for n, v in vars(app_module).items()
-                        if n.startswith("TAB_") and v == label)
-            assert f"draw_tab({name}," in source, name
+    def test_every_tab_is_drawn_through_the_gate(self, app_module, tabs, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        draws, ticks = [], []
+        monkeypatch.setattr(app_module, "repair_incomplete_store", lambda: None)
+        if app_module is sim_app:
+            monkeypatch.setattr(sim_app, "_tick_pipeline", lambda: ticks.append(1))
+        renderers = [name for name in vars(app_module)
+                     if (name.startswith("render_") and name.endswith("_tab"))
+                     or name == "model_catalogue_panel"]
+        for name in renderers:
+            monkeypatch.setattr(app_module, name, lambda name=name: draws.append(name))
+        page = AppTest.from_string(f"from {app_module.__name__} import build_ui\nbuild_ui()")
+        _run(page)
+        for label in tabs[1:]:
+            page.session_state[app_module.TAB_STATE_KEY] = label
+            _run(page)
+        assert len(draws) == len(tabs) == len(set(draws))
+        assert len(ticks) == (len(tabs) if app_module is sim_app else 0)
 
 
 class TestTheSplit:
@@ -118,12 +127,6 @@ class TestTheSplit:
 
     def test_simlab_still_simulates_apple_trader_and_orchestra(self):
         assert {"apple_trader", "orchestra"} <= set(sim_app._testable_agents())
-
-    def test_only_simlab_runs_the_experiment_queue(self):
-        """Two apps ticking one queue would start twice the workers allowed."""
-        assert "_tick_pipeline()" in inspect.getsource(sim_app.build_ui)
-        assert not hasattr(ml_app, "_tick_pipeline")
-
 
 class TestWidgetsReopenAsLeft:
     def test_values_come_back_after_a_switch(self, app):
@@ -220,7 +223,7 @@ class TestSafety:
     def test_without_streamlits_internals_a_tab_just_opens_fresh(self, monkeypatch):
         from streamlit.testing.v1 import AppTest
 
-        monkeypatch.setattr(shared_ui, "_widget_keys_drawn", lambda: None)
+        monkeypatch.setattr("agent_stonks.tab_state._widget_keys_drawn", lambda: None)
         app = _run(AppTest.from_function(_two_tabs, default_timeout=30))
         app.text_input(key="a_name").set_value("hello")
         _run(app)
@@ -234,7 +237,7 @@ class TestSafety:
         no longer be told; only the remembering stops."""
         app.text_input(key="a_name").set_value("hello")
         _switch(app, "B")
-        monkeypatch.setattr(shared_ui, "_widget_keys_drawn", lambda: None)
+        monkeypatch.setattr("agent_stonks.tab_state._widget_keys_drawn", lambda: None)
         _switch(app, "A")
         assert app.text_input(key="a_name").value == "hello"
         _switch(app, "B")

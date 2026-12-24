@@ -187,11 +187,14 @@ def _market_window_return(bars: list[dict]) -> "float | None":
         spy = []
     if not spy or len(spy) < 2:
         return None
-    first_t, last_t = _bar_dt(bars[0]), _bar_dt(bars[-1])
-    window = spy
+    first_t, last_t = clock.bar_dt(bars[0]), clock.bar_dt(bars[-1])
     if first_t and last_t:
-        window = [b for b in spy if (bt := _bar_dt(b)) and first_t <= bt <= last_t]
-    if len(window) < 2:
+        window = [b for b in spy if (bt := clock.bar_dt(b)) and first_t <= bt <= last_t]
+        if not window or clock.bar_dt(window[0]) != first_t or clock.bar_dt(window[-1]) != last_t:
+            return None
+    elif first_t or last_t:
+        return None
+    else:
         window = spy[-len(bars):]
     if len(window) < 2:
         return None
@@ -232,14 +235,13 @@ def _tool_analyze_intraday_momentum(state: "SymbolState", limit: object = None) 
     beta_window = None
     try:
         beta_info = historical.fetch_market_beta(state.symbol)
-        if beta_info:
-            market_return_pct = _market_window_return(bars)
-            if market_return_pct is not None:
-                beta_val = beta_info["beta"]
-                beta_window = beta_info["window_days"]
-    except Exception:
-        market_return_pct = None
-        beta_val = None
+    except Exception:  # A failed provider must not erase the ticker's own analysis.
+        beta_info = None
+    if beta_info:
+        market_return_pct = _market_window_return(bars)
+        if market_return_pct is not None:
+            beta_val = beta_info["beta"]
+            beta_window = beta_info["window_days"]
 
     return ta.analyze_intraday(
         bars,

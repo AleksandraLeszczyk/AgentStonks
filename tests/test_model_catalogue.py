@@ -339,15 +339,11 @@ def test_both_apps_render_the_same_panel():
     entry point and this pins that they do."""
     from agent_stonks import model_catalogue_ui
 
-    assert callable(model_catalogue_ui.model_catalogue_panel)
-    root = Path(__file__).resolve().parents[1]
-    # The live app calls it; ML Lab hands it to `draw_tab`, which calls it
-    # only while its tab is open.
-    for app, use in (("agent_stonks/ui.py", "model_catalogue_panel()"),
-                     ("ml_lab/app.py", "draw_tab(TAB_MODELS, tab_models, model_catalogue_panel)")):
-        source = (root / app).read_text()
-        assert "model_catalogue_ui import model_catalogue_panel" in source, app
-        assert use in source, app
+    from agent_stonks import ui
+    from ml_lab import app
+
+    assert ui.model_catalogue_panel is app.model_catalogue_panel
+    assert app.model_catalogue_panel is model_catalogue_ui.model_catalogue_panel
 
 
 def test_building_the_catalogue_does_not_import_torch_or_lightgbm():

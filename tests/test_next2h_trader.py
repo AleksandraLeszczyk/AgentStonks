@@ -18,7 +18,7 @@ import json
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from tests.notebook_data import ROOT as NOTEBOOK_ROOT
 from types import SimpleNamespace
 
 import numpy as np
@@ -495,8 +495,8 @@ class TestForm:
 
 # --- parity with notebook 5 ----------------------------------------------------
 
-NEXT2H_DIR = Path(__file__).resolve().parents[2] / "FinNotebooks" / "Next2h"
-GM_DATA = Path(__file__).resolve().parents[2] / "FinNotebooks" / "GoodMoments" / "data"
+NEXT2H_DIR = NOTEBOOK_ROOT / "Next2h"
+GM_DATA = NOTEBOOK_ROOT / "GoodMoments" / "data"
 # Per stock: its notebook's predictions, its GoodMoments minute bars, and how many test trades
 # the pack's rule made -- or, where the pack carries a parity rule (AAPL's rule never trades on
 # the test), that rule's.
@@ -508,6 +508,7 @@ PARITY = {
 }
 
 
+@pytest.mark.parity
 class TestNotebookParity:
     @pytest.mark.parametrize("ticker", list(PARITY))
     def test_the_rules_test_trades_come_back(self, monkeypatch, state, ticker):
@@ -540,7 +541,7 @@ class TestNotebookParity:
         pred = pred[pred["split"] == "test"]
         pred = pred.assign(U=pred["pred_up"] * pred["adr"], D=pred["pred_dn"] * pred["adr"])
         bars = pd.read_parquet(minutes_path)
-        days = sorted(pred["date"].unique())
+        bars_by_day = bars.groupby("date", sort=False)
         want = pd.DataFrame(want)
         assert len(want) == n_trades
 
@@ -565,9 +566,9 @@ class TestNotebookParity:
 
         monkeypatch.setattr(trader, "log_decision", capture)
 
-        for day in days:
+        for day, rows in pred.groupby("date", sort=True):
             day = pd.Timestamp(day)
-            p = pred[pred["date"] == day].set_index("minute")
+            p = rows.set_index("minute")
             forecasts.clear()
             for minute, row in p.iterrows():
                 if np.isfinite(row["U"]) and np.isfinite(row["D"]):
@@ -577,7 +578,7 @@ class TestNotebookParity:
                         "pred_low": float(row["close"] * math.exp(-row["D"])),
                         "ratio": float(row["U"] / row["D"]) if row["D"] else float("nan"),
                     }
-            b = bars[bars["date"] == day].sort_values("minute")
+            b = bars_by_day.get_group(day).sort_values("minute")
             open_ts = pd.Timestamp(day).tz_localize("America/New_York") + pd.Timedelta(hours=9, minutes=30)
             whole = at.momentum_regime.add_session_columns(pd.DataFrame(
                 {c: b[c].to_numpy(float) for c in ("open", "high", "low", "close", "volume")},

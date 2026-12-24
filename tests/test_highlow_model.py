@@ -11,7 +11,7 @@ notebook's `highlow` package predicts for the held-out week.
 """
 
 from datetime import date, timedelta
-from pathlib import Path
+from tests.notebook_data import ROOT as NOTEBOOK_ROOT
 
 import numpy as np
 import pandas as pd
@@ -21,7 +21,7 @@ from agent_stonks import apple_models
 
 H = pytest.importorskip("agent_stonks.highlow_model")
 
-NOTEBOOK = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/HighLow_5m")
+NOTEBOOK = NOTEBOOK_ROOT / "HighLow_5m"
 
 # What the notebook's own `highlow` package predicts from its own panel for the
 # held-out week of 31 Aug 2026 plus one later day and one test-window day
@@ -989,6 +989,7 @@ def _one_day(frame, stamp, minutes=None):
     return day[day.index < day.index[0].normalize() + pd.Timedelta(hours=9, minutes=30 + minutes)]
 
 
+@pytest.mark.parity
 class TestAgainstTheNotebook:
     """The mirror contract: the notebook's minute tape, rolled up by the live
     path's code, reproduces the notebook package's forecasts. Not bit-exact --

@@ -285,7 +285,7 @@ STRATEGIST_BRIEFING_POLL_SEC = 2.0
 # TimeToChange3's day-range model ("dayrange", the default until then) was
 # removed at the user's request.
 #
-# The day-range rules (HighLow's and HighLow2's) hang off a forecast of where
+# The day-range rules hang off a forecast of where
 # the whole session's high and low will land, made once at 9:35, and are
 # TimeToChange3 notebook 05's: two resting levels a fixed number of level
 # units below the predicted high H, with U the unit APPLE_TRADER_LEVEL_UNIT
@@ -1154,6 +1154,7 @@ MODEL_OVERLAY_COLORS: dict[str, str] = {
     "highlow_range": "#60a5fa",
     # HighLow2's: the same family, a step further toward indigo.
     "highlow2_range": "#818cf8",
+    "highlow3_range": "#e879f9",
     # HighLow Chain's: the same family the other way, toward sky.
     "highlow_chain_range": "#38bdf8",
     # MedianMove's no-model range: teal, off the blue family, so a model's

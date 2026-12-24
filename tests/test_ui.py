@@ -14,23 +14,12 @@ from agent_stonks.ui import (
     _quote_html,
     _starting_value_label,
     build_news_html,
-    wrap_text,
 )
 
 
-class TestWrapText:
-    def test_wraps_long_text(self):
-        result = wrap_text("word " * 20, width=10)
-        assert "<br>" in result
-
-    def test_empty_string_returns_empty(self):
-        assert wrap_text("") == ""
-
-    def test_none_returns_empty(self):
-        assert wrap_text(None) == ""  # type: ignore[arg-type]
-
-    def test_short_text_no_wrap(self):
-        assert wrap_text("short", width=30) == "short"
+def test_gamma_card_uses_compact_dollars():
+    card = _quote_html(100., 99., None, None, None, None, "AAPL", net_gamma=-1230000000)
+    assert "-$1.23B" in card
 
 
 class TestBuildNewsHtml:
@@ -1206,3 +1195,50 @@ class TestPairButtons:
             assert any("Selling its 10 sh at market, now." in c.value for c in app.caption)
         finally:
             clock.clear()
+
+
+def test_hidden_live_charts_preserve_widget_and_background_work(monkeypatch):
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    from agent_stonks import ui
+
+    state = AppState()
+    state.set_symbols(["AAPL"])
+    calls = []
+    monkeypatch.setattr(ui, "_get_state", lambda: state)
+    for name in ("_page_watchdog", "_session_timer", "_resume_after_restart", "_retry_connection_wait",
+                 "_sidebar_status", "_recovery_banner", "_agent_panel", "_execution_controls"):
+        monkeypatch.setattr(ui, name, lambda *a, **kw: None)
+    monkeypatch.setattr(ui.last_setup, "remember", lambda: None)
+    monkeypatch.setattr(ui.last_setup, "restore", lambda: None)
+    for name in ("_poll_hidden_walls", "_sample_hidden_portfolio", "_trade_sound_fragment",
+                 "_chart_panel", "_price_ticker", "model_catalogue_panel"):
+        monkeypatch.setattr(ui, name, lambda *a, name=name: calls.append(name))
+
+    def controls():
+        st.selectbox("Timeframe", ["1Min", "5Min"], key="live_timeframe")
+        st.text_input("Choice", key="custom_setting")
+
+    monkeypatch.setattr(ui, "_live_chart_controls", controls)
+    app = AppTest.from_string("from agent_stonks.ui import build_ui\nbuild_ui()").run()
+    assert not app.exception
+    assert "_chart_panel" not in calls
+    assert {"_poll_hidden_walls", "_sample_hidden_portfolio", "_trade_sound_fragment"} <= set(calls)
+    app.session_state["dashboard_tab"] = "📡 Live"
+    app.run()
+    assert not app.exception and calls.count("_chart_panel") == 1
+    # AppTest's simulated browser sends the first tab on each interaction.
+    app.session_state["dashboard_tab"] = "📡 Live"
+    app.text_input(key="custom_setting").input("saved").run()
+    app.session_state["dashboard_tab"] = "📡 Live"
+    app.selectbox(key="live_timeframe").select("5Min").run()
+    calls.clear()
+    app.session_state["dashboard_tab"] = "🧠 ML Models"
+    app.run()
+    assert not app.exception and "model_catalogue_panel" in calls
+    assert "_chart_panel" not in calls and "_price_ticker" not in calls
+    app.session_state["dashboard_tab"] = "📡 Live"
+    app.run()
+    assert not app.exception
+    assert app.text_input(key="custom_setting").value == "saved"
+    assert app.selectbox(key="live_timeframe").value == "5Min"

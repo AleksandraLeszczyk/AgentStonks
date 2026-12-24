@@ -21,6 +21,8 @@ What each model is scored on
                 the history, IEX's opening and the pre-market -- from its own
                 cache of Alpaca's tapes (`highlow2_model`), so the stored tape
                 only decides which sessions are scored.
+`highlow3`      AAPL's stored opening, with QQQ's opening and both symbols'
+                history from the minute tape cache. Only after the fit date.
 `intraday_vol`  IntradayVolatility's daily-bar forecast of the log day range
                 against the day's ln(high/low) -- daily bars only, so the whole
                 stored daily history -- plus how well each session's 5-minute
@@ -245,7 +247,7 @@ def model_signature(model_key: str, ticker: str) -> tuple:
             stat = entry.path.stat()
         except OSError:
             continue
-        out.append((entry.path.name, stat.st_size, stat.st_mtime_ns))
+        out.append((str(entry.path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
     return tuple(out)
 
 
@@ -256,7 +258,12 @@ def signature(model_key: str, ticker: str, feed: str) -> tuple:
     the answer -- the second is why the tab needs no "the model file changed"
     button of its own.
     """
-    return (store_signature(ticker, feed), model_signature(model_key, ticker))
+    from agent_stonks import model_inputs
+
+    bars = store_signature(ticker, feed)
+    if model_key in apple_models.MODELS:
+        bars += (model_inputs.history_version(model_key, ticker, _minute_files(ticker, feed)),)
+    return bars, model_signature(model_key, ticker)
 
 
 def _daily(symbol: str, feed: str) -> "list[dict]":
@@ -577,7 +584,7 @@ def _read_json(path: "Path | None") -> dict:
 # --- day range at 9:35 (HighLow) --------------------------------------------
 
 
-# The day-range metrics: HighLow and HighLow2 answer the same question and are
+# The day-range metrics: the HighLow models answer the same question and are
 # worth one set of axes.
 HIGHLOW_METRICS = (
     Metric("mae_pct_adr", "Mean absolute error as a share of the day's range",
@@ -744,6 +751,25 @@ def highlow2_training(ticker: str) -> dict:
     return highlow2_training_from_metadata(_read_json(path))
 
 
+def highlow3_training(ticker: str) -> dict:
+    bundle = apple_models.load(apple_models.HIGHLOW3_KEY, ticker)
+    meta = (bundle or {}).get("metadata", {})
+    data = meta.get("data", {})
+    cutoffs = []
+    if data.get("fit_through"):
+        cutoffs.append(Cutoff(data["fit_through"], "Trained through",
+                              f"{data.get('sessions', '?')} sessions for both regressions"))
+    test = meta.get("test_metrics", {})
+    window = " – ".join(meta.get("test_window", []))
+    references = [
+        Reference(metric, test[field], "Held-out test window", f"{window}, against SIP minute extremes")
+        for metric, field in (("mae_usd", "mae_usd_mean"), ("mae", "mae_mean"),
+                              ("abs_err_high", "mae_high"), ("abs_err_low", "mae_low"))
+        if field in test
+    ]
+    return {"cutoffs": cutoffs, "references": references}
+
+
 def highlow_training(ticker: str) -> dict:
     spec = model_catalogue.spec(apple_models.HIGHLOW_KEY, ticker)
     path = next((f.path for f in spec.files if f.role == "metadata"), None) if spec else None
@@ -764,29 +790,29 @@ def evaluate_highlow(ticker: str, feed: str) -> dict:
     tape would feed them. The outcome is the stored daily bar, so HighLow and
     HighLow2 are graded against one truth.
     """
-    from agent_stonks import highlow_model  # torch + LightGBM, only once needed
-
-    return _evaluate_highlow_family(apple_models.HIGHLOW_KEY, highlow_model, ticker, feed)
+    return _evaluate_highlow_family(apple_models.HIGHLOW_KEY, ticker, feed)
 
 
 def evaluate_highlow2(ticker: str, feed: str) -> dict:
     """HighLow2's 9:35 forecast of every stored minute session, graded like
     HighLow's. Every input comes from the model's own cache of Alpaca's SIP and
     IEX tapes, or is fetched into it, exactly as a replay reads it."""
-    from agent_stonks import highlow2_model  # LightGBM, only once needed
-
-    return _evaluate_highlow_family(apple_models.HIGHLOW2_KEY, highlow2_model, ticker, feed)
+    return _evaluate_highlow_family(apple_models.HIGHLOW2_KEY, ticker, feed)
 
 
-def _evaluate_highlow_family(model_key: str, module, ticker: str, feed: str) -> dict:
+def evaluate_highlow3(ticker: str, feed: str) -> dict:
+    return _evaluate_highlow_family(apple_models.HIGHLOW3_KEY, ticker, feed)
+
+
+def _evaluate_highlow_family(model_key: str, ticker: str, feed: str) -> dict:
     """`evaluate_highlow`'s body, for any HighLow model: `module` is the one
-    behind `model_key` (`highlow_model` or `highlow2_model`, which expose the
-    same `opening_feed` / `warm_history` / `forecast_session`).
+    behind `model_key`, exposing `opening_feed`, `warm_history` and `forecast_session`.
 
     A forecast of the range after the opening window (`range_after_opening`,
     HighLow2's rest head) is scored against the stored session's extremes
     after that window instead of the daily bar's: the first minutes are not
     what it claims anything about."""
+    module = apple_models.range_module(model_key)
     symbol = ticker.upper()
     bundle = apple_models.load(model_key, symbol)
     if bundle is None:
@@ -795,7 +821,13 @@ def _evaluate_highlow_family(model_key: str, module, ticker: str, feed: str) -> 
     days = stored_minute_days(symbol, feed)
     notes: "list[str]" = []
     opening_feed = module.opening_feed(bundle)
-    if bundle.get("kind") == "highlow2":
+    if model_key == apple_models.HIGHLOW3_KEY:
+        days = [day for day in days if day > bundle["through"]]
+        notes.append(
+            f"HighLow3 scores sessions after {bundle['through']} only. The stored tape supplies "
+            "AAPL's opening. QQQ's opening and both histories come from Alpaca."
+        )
+    elif bundle.get("kind") == "highlow2":
         notes.append(
             "This model reads this morning -- the opening minutes, the open and the "
             "pre-market -- from Alpaca's IEX and SIP tapes whatever the stored tape, so the "
@@ -1157,6 +1189,21 @@ MODELS: "dict[str, DriftModel]" = {
             "and with shock days in"
         ),
     ),
+    apple_models.HIGHLOW3_KEY: DriftModel(
+        key=apple_models.HIGHLOW3_KEY,
+        label=apple_models.get(apple_models.HIGHLOW3_KEY).label,
+        summary="AAPL's full-session high and low at 09:35 ET on sessions after the training cutoff.",
+        tickers=apple_models.HIGHLOW3_TICKERS,
+        needs_minute_bars=True,
+        metrics=HIGHLOW_METRICS,
+        evaluate=evaluate_highlow3,
+        training=highlow3_training,
+        headline="mae_usd",
+        catalogue_metric=(
+            "MAE (USD) averages both extremes against the stored daily bar. The Models tab "
+            "uses SIP minute extremes over the notebook's held-out window."
+        ),
+    ),
     "intraday_vol": DriftModel(
         key="intraday_vol",
         label="Intraday volatility (IntradayVolatility)",
@@ -1201,14 +1248,6 @@ MODELS: "dict[str, DriftModel]" = {
 
 
 # --- every model at once ----------------------------------------------------
-
-
-def scorable_symbols(feed: str, model: DriftModel) -> "list[str]":
-    """The stored symbols one model can be scored on, on this tape."""
-    return [
-        s for s in stored_symbols(feed)
-        if model.tickers is None or s in model.tickers
-    ]
 
 
 def default_symbols(feed: str) -> "list[str]":

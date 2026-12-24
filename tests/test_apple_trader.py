@@ -1457,7 +1457,7 @@ class TestHighLowModel:
     BUNDLE = {"opening_minutes": 5, "kind": "highlow"}
 
     def _module(self):
-        return at._highlow()
+        return at.apple_models.range_module("highlow")
 
     def _stub_highlow(self, monkeypatch, forecast):
         calls = []
@@ -1544,7 +1544,7 @@ class TestHighLow2Model(TestHighLowModel):
     BUNDLE = {"opening_minutes": 5, "kind": "highlow2", "opening_feed": "iex"}
 
     def _module(self):
-        return at._highlow2()
+        return at.apple_models.range_module("highlow2")
 
     def test_the_iex_caveat_does_not_describe_it(self, state, market_open, monkeypatch):
         """It reads its own IEX window, fitted on IEX volume, whatever tape the
@@ -1555,7 +1555,7 @@ class TestHighLow2Model(TestHighLowModel):
             lambda trader, *a, **k: (opening_window(trader, *a, **k)[0], "iex"),
         )
         Tape(monkeypatch).append(104.0, low=104.0)
-        monkeypatch.setattr(at._highlow(), "forecast_session", lambda *a, **k: dict(FORECAST))
+        monkeypatch.setattr(at.apple_models.range_module("highlow"), "forecast_session", lambda *a, **k: dict(FORECAST))
         self._stub_highlow(monkeypatch, FORECAST)
 
         def caveats(key, bundle):
@@ -1568,6 +1568,18 @@ class TestHighLow2Model(TestHighLowModel):
 
         assert caveats("highlow", TestHighLowModel.BUNDLE)
         assert caveats(self.KEY, self.BUNDLE) == []
+
+
+class TestHighLow3Model(TestHighLowModel):
+    """The AAPL-only fit hands the same six prices to the day-range rules."""
+
+    KEY = "highlow3"
+    BUNDLE = {"opening_minutes": 5, "kind": KEY, "opening_feed": "sip", "reads_volume": False}
+
+    def _module(self):
+        from agent_stonks import highlow3_model
+
+        return highlow3_model
 
 
 class TestHighLow2RestHead:
@@ -1585,7 +1597,7 @@ class TestHighLow2RestHead:
         tracker = DecisionTracker(starting_cash=10_000.0, broker=FakeBroker(104.0))
         tape = Tape(monkeypatch)  # window highs 101.5
         tape.append(101.0, high=101.1)
-        monkeypatch.setattr(at._highlow2(), "forecast_session", lambda *a, **k: dict(forecast))
+        monkeypatch.setattr(at.apple_models.range_module("highlow2"), "forecast_session", lambda *a, **k: dict(forecast))
         trader = at.DayRangeTrader(
             replace(dayrange_config(**config), model_key=TestHighLow2Model.KEY)
         )
@@ -1620,7 +1632,7 @@ class TestHighLow2RestHead:
         tracker = DecisionTracker(starting_cash=10_000.0, broker=FakeBroker(104.0))
         tape = Tape(monkeypatch)
         tape.append(101.6, high=101.8)
-        monkeypatch.setattr(at._highlow2(), "forecast_session", lambda *a, **k: {
+        monkeypatch.setattr(at.apple_models.range_module("highlow2"), "forecast_session", lambda *a, **k: {
             **self.FORECAST, "pred_high": 101.2, "pred_low": 99.0,
         })
         trader = at.DayRangeTrader(
@@ -3792,10 +3804,10 @@ class TestInstrument:
         # HighLow Chain where HighLow2 and both window models are (AAPL);
         # MedianMove, which fits nothing, wherever a HighLow model trades;
         # HighLow + GoodMoments wherever HighLow and GoodMoments both are;
-        # Next2h on AAPL too (2026-12-20).
+        # Next2h on AAPL too (2026-12-20), HighLow3 on AAPL only (2026-12-22).
         assert apple_models.keys_for(TICKER) == [
             "highlow", "highlow2", "highlow_chain", "medianmove", "goodmoments",
-            "highlow_goodmoments", "next2h",
+            "highlow_goodmoments", "next2h", "highlow3",
         ]
         assert apple_models.keys_for(NON_AAPL) == ["highlow", "medianmove"]
         # Next2h on AMD and MU (2026-12-18).
@@ -4492,7 +4504,7 @@ class TestSidebarModelSwitch:
                 raise RuntimeError("no SIP history")
             return {**FORECAST, "pred_high": pred_high}
 
-        monkeypatch.setattr(at._highlow2(), "forecast_session", forecast)
+        monkeypatch.setattr(at.apple_models.range_module("highlow2"), "forecast_session", forecast)
         monkeypatch.setattr(
             at.apple_models, "load",
             lambda key, ticker: self.HIGHLOW2 if key == "highlow2" else DAYRANGE_BUNDLE,

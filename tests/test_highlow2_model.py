@@ -12,7 +12,9 @@ code, must reproduce what the notebook's `highlow2` package predicts.
 
 from datetime import date, timedelta
 from functools import lru_cache
-from pathlib import Path
+import json
+
+from tests.notebook_data import ROOT as NOTEBOOK_ROOT
 
 import numpy as np
 import pandas as pd
@@ -22,7 +24,7 @@ from agent_stonks import apple_models
 
 H = pytest.importorskip("agent_stonks.highlow2_model")
 
-NOTEBOOK = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/HighLow2_5m")
+NOTEBOOK = NOTEBOOK_ROOT / "HighLow2_5m"
 
 # What the notebook's own `highlow2` package predicts from its own panel
 # (`pipeline.build`, then `models.load_bundle(...).predict_prices`) with the
@@ -341,7 +343,10 @@ class TestHistoryCache:
     def test_a_cache_in_another_layout_is_rebuilt(self, alpaca, cache_dir):
         H.history_inputs("AAPL", date(2026, 9, 14), "k", "s")
         path = H.history_path("AAPL")
-        path.write_text(path.read_text().replace(f'"layout": {H.CACHE_LAYOUT}', '"layout": 0'))
+        payload = json.loads(path.read_text())
+        assert payload["layout"] == H.CACHE_LAYOUT
+        payload["layout"] = 0
+        path.write_text(json.dumps(payload))
         H.history_inputs("AAPL", date(2026, 9, 14), "k", "s")
         assert len(alpaca.stretches) == 2
 
@@ -375,6 +380,12 @@ class TestForecast:
         adr, close5 = float(row["adr14"].iloc[0]), float(row["close5"].iloc[0])
         assert first["pred_high"] == pytest.approx(max(close5 * np.exp(adr), row["high5"].iloc[0]))
         assert first["pred_low"] == pytest.approx(min(close5 * np.exp(-0.5 * adr), row["low5"].iloc[0]))
+        assert alpaca.mornings == [self.DAY]
+        # A replacement at the same path must invalidate the warm forecast.
+        cache = H._read_cache("AAPL")
+        H._write_cache("AAPL", cache)
+        assert H.forecast_session(bundle, "AAPL", opening, self.DAY, "k", "s") == first
+        assert len(candidate.rows) == 2
 
     def test_a_replay_of_a_day_the_cache_covers_reads_its_morning_from_there(self, alpaca):
         """The cached pieces are cut at the same 9:35 line by the same code, so
@@ -607,6 +618,7 @@ def _one_day(frame, stamp):
     return frame[frame.index.normalize().tz_localize(None) == stamp]
 
 
+@pytest.mark.parity
 class TestAgainstTheNotebook:
     """The mirror contract: the notebook's tapes, summarised by the live path's
     code, reproduce the notebook package's forecasts. LightGBM alone and the

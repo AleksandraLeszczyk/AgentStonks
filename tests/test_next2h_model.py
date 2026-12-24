@@ -13,6 +13,7 @@ predictions; the notebook-backed tests pin the features to their panels.
 """
 
 import json
+from tests.notebook_data import ROOT as NOTEBOOK_ROOT
 from pathlib import Path
 
 import numpy as np
@@ -22,8 +23,8 @@ import pytest
 M = pytest.importorskip("agent_stonks.next2h_model")
 G = pytest.importorskip("agent_stonks.goodmoments_model")
 
-GM_ROOT = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/GoodMoments/data")
-NEXT2H_ROOT = Path("/Users/aleksandra/Documents/playground/Code/FinNotebooks/Next2h/data")
+GM_ROOT = NOTEBOOK_ROOT / "GoodMoments/data"
+NEXT2H_ROOT = NOTEBOOK_ROOT / "Next2h/data"
 TICKERS = ("AMD", "MU", "GOOG", "AAPL")
 # Where each stock's notebook reads its inputs (`next2h.data._minutes_path`): its own
 # GoodMoments folder (AAPL's the top level), the peer's minutes, and the market and sector ETFs'
@@ -505,6 +506,7 @@ FEATURE_DAYS = {
 
 
 @pytest.mark.parametrize("ticker, day", [(t, d) for t, days in FEATURE_DAYS.items() for d in days])
+@pytest.mark.parity
 def test_every_mirrored_feature_matches_the_notebooks_panel(bundles, notebooks, ticker, day):
     """Each panel holds every feature of the pool, so each stock checks all of them -- not only
     the ones its own models read."""
@@ -529,6 +531,7 @@ FORECAST_DAYS = {"AMD": ["2026-01-28", "2026-03-18", "2026-09-16"],
 
 
 @pytest.mark.parametrize("ticker", TICKERS)
+@pytest.mark.parity
 def test_the_gamma_flip_matches_the_notebooks_option_table(ticker):
     """The flip read off each night's gamma grid is the one GoodMoments' positioning stored."""
     path = NOTEBOOKS[ticker]["gm"] / "options" / "positioning.parquet"
@@ -542,6 +545,7 @@ def test_the_gamma_flip_matches_the_notebooks_option_table(ticker):
 
 
 @pytest.mark.parametrize("ticker, day", [(t, d) for t, days in FORECAST_DAYS.items() for d in days])
+@pytest.mark.parity
 def test_the_test_forecasts_match_the_notebooks(bundles, notebooks, ticker, day):
     bundle = _of(bundles, ticker)
     nb = _notebook(notebooks, ticker)

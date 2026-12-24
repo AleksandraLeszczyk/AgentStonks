@@ -511,6 +511,8 @@ class AppState:
         # the last stream start failed, for its callers to tell a dropped
         # connection from a refusal.
         self.connection_waits: "dict[str, dict]" = {}
+        self.stream_change = threading.RLock()
+        self.stream_generation = 0
         self.stream_start_error: "BaseException | None" = None
         self.portfolio_value: float | None = None
         self.agent_wake_event: threading.Event = threading.Event()

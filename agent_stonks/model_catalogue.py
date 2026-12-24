@@ -1072,6 +1072,59 @@ def _next2h_spec(ticker: str) -> ModelSpec:
     )
 
 
+def _highlow3_spec(ticker: str) -> ModelSpec:
+    from . import highlow3_model
+
+    model = apple_models.get(apple_models.HIGHLOW3_KEY)
+    path = highlow3_model.model_path(ticker)
+    files = (ModelFile("pack", path),)
+    pack = highlow3_model.read_pack(path) if model.covers(ticker) else None
+    available = pack is not None
+    reason = "" if available else apple_models.unavailable_reason(model.key, ticker)
+    pack = pack or {}
+    meta = pack.get("metadata") or {}
+    data = meta.get("data") or {}
+    window = " – ".join(meta.get("test_window") or [])
+    test = meta.get("test_metrics") or {}
+    features = tuple(dict.fromkeys(
+        name for side in ("high", "low") for name in (pack.get(side) or {}).get("columns", [])
+    ))
+    return ModelSpec(
+        key=model.key, label=model.label, summary=model.summary, ticker=ticker, ticker_note="",
+        project="HighLow3",
+        predicts=(
+            "The full regular session's high and low as log distances in basis points "
+            "from the 09:34 close. Each estimate must include the extreme already seen."
+        ),
+        target="up = 10,000 × log(high / close5), down = 10,000 × log(close5 / low)",
+        algorithm=(
+            "Median regression for upside divided by the 14-session mean log range, "
+            "adjusted for time remaining. Autoregressive ridge for log(1 + downside)."
+        ),
+        family="Median regression + ridge",
+        consumers=("Apple Trader — day-range strategy", "Chart overlay — predicted day range (HighLow3)"),
+        features=features,
+        inputs=(
+            "The first five AAPL and QQQ bars and prior SIP sessions, including short days. "
+            "QQQ uses IEX while SIP is delayed. The low uses past declines from each day's "
+            "09:34 close over one, five and 21 sessions and a 14-span exponential mean."
+        ),
+        metrics=test,
+        headline=("MAE (USD)", format_metric(test.get("mae_usd_mean"))),
+        files=files, trained_at=meta.get("created", ""), versions=meta.get("versions", {}),
+        data_note=(
+            f"Fitted on {data.get('sessions', '?')} sessions through {data.get('fit_through', '?')} "
+            f"· tested {window} ({meta.get('test_sessions', '?')} sessions)" if meta else ""
+        ),
+        requires=model.requires, available=available, unavailable_reason=reason,
+        caveat=(
+            "The two point estimates enclosed both actual extremes on only 16.4% of test "
+            "sessions. The notebook's separate paper trading policy lost 9.71% after costs. "
+            "Apple Trader uses its own entries and exits."
+        ),
+    )
+
+
 def _highlow_chain_spec(ticker: str) -> ModelSpec:
     """HighLow Chain: HighLow2's card is its own; this one describes the two
     window models it hands the forecast to and how the three are strung."""
@@ -1243,6 +1296,7 @@ def _medianmove_spec(ticker: str) -> ModelSpec:
 _BUILDERS = {
     apple_models.HIGHLOW_KEY: _highlow_spec,
     apple_models.HIGHLOW2_KEY: _highlow2_spec,
+    apple_models.HIGHLOW3_KEY: _highlow3_spec,
     apple_models.HIGHLOW_CHAIN_KEY: _highlow_chain_spec,
     apple_models.MEDIANMOVE_KEY: _medianmove_spec,
     apple_models.GOODMOMENTS_KEY: _goodmoments_spec,
