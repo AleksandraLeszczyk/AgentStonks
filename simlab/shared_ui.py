@@ -412,7 +412,7 @@ APPLE_TRADER_COPY = dict(
             "Its own rules, not the day-range levels: buy when the forecast room up over the "
             "next two hours is at least 1.1 × the room down, a take at 0.75 × the room up, a "
             "stop at 3 × the room down, otherwise out after the two hours (AMD's notebook 5 "
-            "pick; MU's long-only rule is 0.933, 1 and 3, GOOG's 1.037, 1 and 3, AAPL's 1.047, 1 "
+            "pick; MU's long-only rule is 0.933, 1 and 3, AAPL's 1.047, 1 "
             "and 3 — which made no trade on AAPL's test).\n\n"
             "- Reads every input from Alpaca, whatever the dataset's tape: ~130 days of SIP and "
             "IEX minute bars before each replayed day and the day's own, cut at each minute to "
@@ -420,7 +420,7 @@ APPLE_TRADER_COPY = dict(
             "(`data/minute_tapes/`, `data/next2h/`); last night's option table from the "
             "shared option cache; for AMD Yahoo's analyst actions as stamped before each bar; "
             "for MU LRCX's history, SMH's tapes and the 20 pre-markets before the day; for "
-            "GOOG GOOGL's, QQQ's and SMH's tapes and the 20 pre-markets; for AAPL nothing more.\n"
+            "AAPL nothing more.\n"
             "- The trades are the dataset's tape and fills, the forecast the model's own "
             "tape: on a yfinance dataset the take and the stop are checked on yfinance's bars.\n"
             "- Half days are not traded: the model was fitted on full sessions."
@@ -444,8 +444,7 @@ APPLE_TRADER_COPY = dict(
         ),
         "model_highlow2": (
             "The day-range rules on HighLow2's predicted high and range. AAPL's distances "
-            "are a weak Tuning pick (2026-10-04); GOOG's were never swept, so sweep them on "
-            "ML Lab's Tuning tab.\n\n"
+            "are a weak Tuning pick (2026-10-04).\n\n"
             "- Reads every input from Alpaca, whatever the dataset's tape: SIP and IEX "
             "minute history before each replayed day, and that morning's IEX opening and "
             "pre-market (ALPACA_API_KEY / ALPACA_SECRET), cached under `data/highlow2/` — "

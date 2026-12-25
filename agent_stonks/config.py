@@ -1075,13 +1075,6 @@ APPLE_TRADER_NEXT2H_HOLD_MINUTES = 120
 # on MU's own ratio (U/D sits at 0.86-0.98: the high is the clock alone), chosen on validation
 # AFTER the headline test result had been seen: 420 test trades, 61% winners, +2.1 bps a trade,
 # +$884 at $10,000 a trade (Sharpe 0.31) against +$3,803 holding MU; beats 79% of placebos.
-# GOOG (2026-12-20): GOOG notebook 5's headline on AMD's grid was rr 1.2, kappa 1, a 3x stop on
-# both sides -- 82% of its 72 test trades short, -$716 while GOOG rose. Its long-only rule on
-# GOOG's own ratio (U/D median 0.96 on validation: the high is the clock alone) was declared
-# BEFORE the test, chosen on validation among the ratio's 75th-97.5th percentiles: rr 1.037 (the
-# 90th), kappa 1, lam 3 -> 318 test trades, 61% winners, +1.0 bps a trade, +$304 (Sharpe 0.32)
-# against +$1,356 holding GOOG; beats 87% of placebos, but 97% of its family lost on validation,
-# and at 3 bps a side it loses (-$332). Positive in 1 of 5 seeds (GOOG notebook 6): no edge.
 # AAPL (2026-12-20): AAPL notebook 5's headline on AMD's grid was rr 1.15, kappa 0.5, a 2x stop
 # on both sides -- all 35 test trades short, +$404 on 5 sessions of high implied volatility. Its
 # long-only rule on AAPL's own ratio (median 1.02 on validation, a few values only: the high is
@@ -1091,7 +1084,6 @@ APPLE_TRADER_NEXT2H_HOLD_MINUTES = 120
 # models' ratio never passes 1.015. Holding AAPL made +$2,256. Kept as declared; not an edge.
 APPLE_TRADER_NEXT2H_RULES_BY_TICKER = {
     "MU": {"next2h_rr": 0.933, "next2h_take_k": 1.0},
-    "GOOG": {"next2h_rr": 1.037, "next2h_take_k": 1.0},
     "AAPL": {"next2h_rr": 1.047, "next2h_take_k": 1.0},
 }
 # Flatten this many minutes before the close: the day-range forecast is a

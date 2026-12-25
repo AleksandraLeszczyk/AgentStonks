@@ -257,8 +257,8 @@ class TestRegistry:
 
     def test_the_bundle_is_the_rules_settings(self):
         pytest.importorskip("agent_stonks.highlow_model")
-        found = apple_models.load(apple_models.MEDIANMOVE_KEY, "goog")
-        assert found["kind"] == "medianmove" and found["ticker"] == "GOOG"
+        found = apple_models.load(apple_models.MEDIANMOVE_KEY, "aapl")
+        assert found["kind"] == "medianmove" and found["ticker"] == "AAPL"
         assert found["opening_minutes"] == 5 and not found["reads_volume"]
 
     def test_a_stored_replay_is_fingerprinted_on_the_rule(self):
@@ -267,7 +267,8 @@ class TestRegistry:
 
     def test_the_chart_draws_its_range(self):
         assert mo.for_models([apple_models.MEDIANMOVE_KEY], "AAPL")["keys"] == [mo.MEDIANMOVE_RANGE_KEY]
-        assert mo.OVERLAYS[mo.MEDIANMOVE_RANGE_KEY].covers("GOOG")
+        assert mo.OVERLAYS[mo.MEDIANMOVE_RANGE_KEY].covers("INTC")
+        assert not mo.OVERLAYS[mo.MEDIANMOVE_RANGE_KEY].covers("GOOG")
 
 
 class TestTrader:
@@ -328,12 +329,12 @@ class TestRules:
     def test_its_highlow_model_on_every_instrument(self):
         for ticker in apple_models.MODELS[self.MM].tickers:
             parent = apple_models.rules_of(self.MM, ticker)
-            assert parent == ("highlow2" if ticker == "GOOG" else "highlow"), ticker
+            assert parent == "highlow", ticker
             assert apple_models.covers(parent, ticker)
             assert apple_models.strategy(parent) == apple_models.STRATEGY_DAYRANGE
         assert apple_models.rules_of(apple_models.HIGHLOW_KEY, "AAPL") is None
 
-    @pytest.mark.parametrize("ticker, parent", [("INTC", "highlow"), ("GOOG", "highlow2")])
+    @pytest.mark.parametrize("ticker, parent", [("INTC", "highlow"), ("AAPL", "highlow")])
     def test_a_pair_without_a_base_opens_on_its_highlow_models(self, ticker, parent):
         base_configs.set_base(asdict(_base(
             ticker=ticker, model_key=parent, breach_update="conditional", skip_events=("nfp",),
@@ -354,7 +355,7 @@ class TestRules:
         assert at.default_config("INTC", "highlow").buy_k == 0.85
 
     def test_without_either_base_the_highlow_models_shipped_tuning(self):
-        for ticker in ("AAPL", "INTC", "MU", "GOOG"):
+        for ticker in ("AAPL", "INTC", "MU"):
             parent = apple_models.rules_of(self.MM, ticker)
             assert at.shipped_config(ticker, self.MM) == replace(
                 at.shipped_config(ticker, parent), model_key=self.MM

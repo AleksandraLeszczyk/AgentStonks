@@ -213,16 +213,6 @@ class TestHighLow2Spec:
         assert "GOOGL, MSFT pooled in" in spec.ticker_note
         assert "1450 sessions (500 AAPL)" in spec.data_note
 
-    def test_a_ticker_highlow5m_never_modelled_is_compared_with_its_recipe(self, tmp_path, monkeypatch):
-        """GOOG's sidecar: HighLow_5m had no GOOG model, so the notebook's
-        walk-forward is against that notebook's recipe refitted on GOOG's data
-        -- said so, not passed off as HighLow_5m's own."""
-        meta = {k: v for k, v in HIGHLOW2_SIDECAR.items() if k != "walk_forward_vs_highlow5m"}
-        meta["walk_forward_vs_highlow5m_recipe_on_this_data"] = {"2025": -0.0467, "2026": -0.0164}
-        spec = _highlow2_spec_from(meta, tmp_path, monkeypatch)
-        assert spec.metrics["walk-forward vs HighLow_5m's recipe · 2025"] == -0.0467
-        assert not any(k.startswith("walk-forward vs HighLow_5m ·") for k in spec.metrics)
-
     def test_a_sidecar_without_a_score_falls_back_to_nothing_invented(self, tmp_path, monkeypatch):
         """The notebook's own sidecar carries no metrics."""
         meta = {k: v for k, v in HIGHLOW2_SIDECAR.items() if k != "test_metrics"}

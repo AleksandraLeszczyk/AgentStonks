@@ -37,7 +37,7 @@ What it reads
 HighLow's SIP history: the per-session rollups `highlow_model.history_frame`
 caches under `data/highlow/`, kept under the settings HighLow's sidecar names
 for the ticker (`highlow_model.history_settings`), so the two read one file and
-never rebuild each other's. A ticker no HighLow bundle exists for (GOOG) is
+never rebuild each other's. A ticker no HighLow bundle exists for would be
 kept at HighLow's defaults -- SIP openings, 385 bars. For a ticker whose HighLow
 bundle reads the open from IEX (MU) the past openings are IEX's, and so is
 today's: the window is fetched here, as HighLow fetches it, whatever tape the

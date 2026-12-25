@@ -65,7 +65,7 @@ def _history():
 def test_registry_catalogue_drift_and_simlab_share_one_pack(bundle):
     assert "highlow3" in apple_models.keys_for_strategy("AAPL", apple_models.STRATEGY_DAYRANGE)
     assert apple_models.load("highlow3", "QQQ") is None
-    assert "highlow3" not in apple_models.keys_for("GOOG")
+    assert "highlow3" not in apple_models.keys_for("GOOGL")
     assert apple_models.DEFAULT_MODEL == "highlow"
     assert bundle["reads_volume"] is False
     spec = model_catalogue.spec("highlow3", "AAPL")

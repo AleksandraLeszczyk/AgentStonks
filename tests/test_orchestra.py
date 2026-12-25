@@ -2788,12 +2788,12 @@ class TestNext2hPairsConfig:
         )))
         base = at.AppleTraderConfig(position_pct=60.0, skip_events=("cpi",))
         race = ar.build_orchestra_config(
-            ["AAPL:highlow", "MU:next2h", "AMD:next2h", "GOOG:next2h"],
+            ["AAPL:highlow", "MU:next2h", "AMD:next2h", "AAPL:next2h"],
             base,
             {"MU:next2h": {"next2h_take_k": 0.5, "gm_enter": 0.3},
-             "GOOG:next2h": {"next2h_hold_minutes": 60.0}},
+             "AAPL:next2h": {"next2h_hold_minutes": 60.0}},
         )
-        _, mu, amd, goog = race.racers
+        _, mu, amd, aapl = race.racers
         # Its base, the number set here (and nothing it is not given), and
         # Orchestra's size and days off.
         assert (mu.next2h_rr, mu.next2h_take_k, mu.next2h_stop_k, mu.next2h_hold_minutes) == (0.95, 0.5, 2.5, 90)
@@ -2801,8 +2801,8 @@ class TestNext2hPairsConfig:
         assert (mu.position_pct, mu.skip_events) == (60.0, ("cpi",))
         # No base: each stock's shipped rule.
         assert (amd.next2h_rr, amd.next2h_take_k, amd.next2h_stop_k, amd.next2h_hold_minutes) == (1.1, 0.75, 3.0, 120)
-        assert (goog.next2h_rr, goog.next2h_take_k, goog.next2h_hold_minutes) == (1.037, 1.0, 60)
-        assert isinstance(goog.next2h_hold_minutes, int)
+        assert (aapl.next2h_rr, aapl.next2h_take_k, aapl.next2h_hold_minutes) == (1.047, 1.0, 60)
+        assert isinstance(aapl.next2h_hold_minutes, int)
         assert isinstance(
             ar.build_orchestra(race, {k: BUNDLE for k in race.keys}).by_key["MU:next2h"].trader,
             at.Next2hTrader,

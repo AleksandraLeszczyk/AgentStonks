@@ -1,4 +1,4 @@
-"""The Next2h mirror, per stock (AMD, MU, GOOG, AAPL): the packs, the forecast
+"""The Next2h mirror, per stock (AMD, MU, AAPL): the packs, the forecast
 arithmetic (LightGBM -- AAPL's on the whole pool, read through the features its trees
 split on -- the NumPy walk of XGBoost's trees), the live seams -- and,
 where the notebooks' data is on this machine, every mirrored feature and every
@@ -25,28 +25,21 @@ G = pytest.importorskip("agent_stonks.goodmoments_model")
 
 GM_ROOT = NOTEBOOK_ROOT / "GoodMoments/data"
 NEXT2H_ROOT = NOTEBOOK_ROOT / "Next2h/data"
-TICKERS = ("AMD", "MU", "GOOG", "AAPL")
+TICKERS = ("AMD", "MU", "AAPL")
 # Where each stock's notebook reads its inputs (`next2h.data._minutes_path`): its own
-# GoodMoments folder (AAPL's the top level), the peer's minutes, and the market and sector ETFs'
-# (MU's context folder holds QQQ for AMD and MU, INTC's GOOG's and AAPL's; AMD's holds SMH for
-# AMD and GOOG, the top level's AAPL's).
+# GoodMoments folder (AAPL's the top level), the peer's minutes (AAPL's notebook tried GOOG as
+# its peer: data only, the app has no GOOG model), and the sector ETF's (AMD's and MU's context
+# folders hold their own SMH, the top level AAPL's).
 NOTEBOOKS = {
     "AMD": {"gm": GM_ROOT / "AMD", "next2h": NEXT2H_ROOT, "peer": "MU",
             "peer_minutes": GM_ROOT / "MU" / "minutes.parquet",
-            "context": {"QQQ": GM_ROOT / "MU" / "context" / "QQQ_minutes.parquet",
-                        "SMH": GM_ROOT / "AMD" / "context" / "SMH_minutes.parquet"}},
+            "context": {"SMH": GM_ROOT / "AMD" / "context" / "SMH_minutes.parquet"}},
     "MU": {"gm": GM_ROOT / "MU", "next2h": NEXT2H_ROOT / "MU", "peer": "LRCX",
            "peer_minutes": GM_ROOT / "MU" / "context" / "LRCX_minutes.parquet",
-           "context": {"QQQ": GM_ROOT / "MU" / "context" / "QQQ_minutes.parquet",
-                       "SMH": GM_ROOT / "MU" / "context" / "SMH_minutes.parquet"}},
-    "GOOG": {"gm": GM_ROOT / "GOOG", "next2h": NEXT2H_ROOT / "GOOG", "peer": "GOOGL",
-             "peer_minutes": GM_ROOT / "GOOG" / "context" / "GOOGL_minutes.parquet",
-             "context": {"QQQ": GM_ROOT / "INTC" / "context" / "QQQ_minutes.parquet",
-                         "SMH": GM_ROOT / "AMD" / "context" / "SMH_minutes.parquet"}},
+           "context": {"SMH": GM_ROOT / "MU" / "context" / "SMH_minutes.parquet"}},
     "AAPL": {"gm": GM_ROOT, "next2h": NEXT2H_ROOT / "AAPL", "peer": "GOOG",
              "peer_minutes": GM_ROOT / "GOOG" / "minutes.parquet",
-             "context": {"QQQ": GM_ROOT / "INTC" / "context" / "QQQ_minutes.parquet",
-                         "SMH": GM_ROOT / "context" / "SMH_minutes.parquet"}},
+             "context": {"SMH": GM_ROOT / "context" / "SMH_minutes.parquet"}},
 }
 
 
@@ -77,8 +70,13 @@ def _of(bundles, ticker):
 
 
 class TestPack:
+    def test_goog_has_no_model_here_any_more(self):
+        """GOOG's pack may still sit in the models folder: it reads features this mirror dropped
+        with it on 2026-12-25, so it is refused, not half-read."""
+        assert M.load_bundle("GOOG") is None
+
     def test_the_check_rows_reproduce_the_notebooks_forecasts_exactly(self, bundle):
-        """Every 9th test session at 13 minutes (AMD's and MU's 299 rows, GOOG's and AAPL's
+        """Every 9th test session at 13 minutes (AMD's and MU's 299 rows, AAPL's
         273), their float32 features as the panel stored them -- the ones the trees split on:
         both forecasts to the last bit."""
         rows = pd.DataFrame(bundle["check"]["rows"])
@@ -143,19 +141,6 @@ class TestPack:
         assert b["option_keys"] == ()                       # the implied vol only: no wall
         assert b["min_prior"] == M.MOM_60D_SESSIONS
 
-    def test_googs_high_is_the_clock_and_its_low_xgboost(self, bundles):
-        b = _of(bundles, "GOOG")
-        assert b["high"]["library"] is None and b["high"]["features"] == []
-        assert b["low"]["library"] == "xgb" and b["low"]["n_trees"] == 110
-        assert len(b["low"]["xgb"]["trees"]) == 110 and len(b["low"]["features"]) == 13
-        # GOOGL's gap, not its correlation; the market and the sector
-        assert b["peer"] == "GOOGL" and b["reads_peer_gap"] and not b["reads_peer_corr"]
-        assert b["context"] == ("QQQ", "SMH")
-        assert b["reads_pm_volume"] and b["reads_options"] and not b["reads_analysts"]
-        assert b["option_keys"] == ()                       # gamma, the flip, the vol, put/call: no wall
-        assert b["min_prior"] == M.MIN_PRIOR_SESSIONS
-        assert b["fomc_through"] == pd.Timestamp("2026-09-25")   # GOOG's data end before AMD's
-
     def test_aapls_high_is_the_clock_and_its_low_lightgbm_on_the_whole_pool(self, bundles):
         b = _of(bundles, "AAPL")
         assert b["high"]["library"] is None and b["high"]["features"] == []
@@ -164,7 +149,8 @@ class TestPack:
         assert low["splits_on"] == ["adr_regime", "y_range", "y_rv", "rv_sess", "iv_adr", "rel_vol",
                                     "d_sma_c28", "mom_60d"]
         assert set(b["reads"]) == {"vol_clock", *low["splits_on"]}
-        # none of GOOG's 13 features reaches a tree: no peer, no ETFs, no pre-market, no analysts
+        # none of the features its notebook tried from GOOG reaches a tree: no peer, no ETFs,
+        # no pre-market, no analysts
         assert b["peer"] is None and b["context"] == ()
         assert b["reads_options"] and b["option_keys"] == ()      # the implied vol only
         assert not (b["reads_analysts"] or b["reads_premarket"] or b["reads_pm_volume"])
@@ -203,14 +189,6 @@ class TestPack:
         assert (rules["rr"], rules["kappa"], rules["lam"], rules["sides"]) == (0.933, 1.0, 3.0, "long only")
         assert rules["headline"]["sides"] == "both"
         assert b["test"]["trades"] == 420 and len(b["check"]["trades"]) == 420
-
-    def test_googs_rule_is_the_long_only_one_declared_before_the_test(self, bundles):
-        b = _of(bundles, "GOOG")
-        rules = b["rules"]
-        assert (rules["rr"], rules["kappa"], rules["lam"], rules["sides"]) == (1.037, 1.0, 3.0, "long only")
-        assert rules["headline"]["sides"] == "both" and rules["cost_bps"] == 2.0
-        assert b["test"]["trades"] == 318 and len(b["check"]["trades"]) == 318
-        assert b["test"]["sessions"] == 184
 
     def test_aapls_rule_is_the_long_only_one_declared_before_the_test(self, bundles):
         """It never trades on the test: the refitted models' ratio tops out at 1.015. The pack
@@ -314,35 +292,6 @@ class TestArithmetic:
         adr = float(np.log(1.01 / 0.99))
         assert row["mom_1d"] == pytest.approx(np.log(close.iloc[-2] / close.iloc[-3]) / adr)
         assert row["mom_60d"] == pytest.approx(np.log(close.iloc[-2] / close.iloc[-62]) / (adr * np.sqrt(60)))
-
-    def test_yesterdays_open(self):
-        days = pd.bdate_range("2026-01-01", periods=30)
-        opens = pd.Series(np.arange(30.0) + 100.0, index=days)
-        daily = pd.DataFrame({"open": opens, "high": opens + 1, "low": opens - 1, "close": opens,
-                              "volume": 1.0, "vwap": opens, "rv": 0.01}, index=days)
-        assert M.daily_row(daily, days[-1])["y_open"] == opens.iloc[-2]
-
-    def test_the_peer_gap_is_in_the_peers_own_adrs_off_its_last_close(self):
-        days = pd.bdate_range("2026-01-01", periods=20)
-        stock = pd.DataFrame({"close": 100.0}, index=days)
-        close = pd.Series(np.linspace(50.0, 69.0, 20), index=days)
-        peer = pd.DataFrame({"high": close * 1.02, "low": close * 0.98, "close": close}, index=days)
-        row = M.peer_row(stock, peer.drop(days[-1]), days[-1])   # the day's own candle is not read
-        assert row["y_close"] == close.iloc[-2]
-        assert row["adr"] == pytest.approx(np.log(1.02 / 0.98))
-        gap = M.peer_gap(np.array([close.iloc[-2] * 1.01] * 3), row)
-        assert gap == pytest.approx(np.log(1.01) / np.log(1.02 / 0.98))
-        # a session the peer missed is a missing candle: no ADR across it
-        assert np.isnan(M.peer_row(stock, peer.drop(days[-5]), days[-1])["adr"])
-
-    def test_the_gamma_flip_is_the_crossing_nearest_the_spot(self):
-        grid = G.GEX_GRID
-        gex = np.where(grid < -0.05, 1.0, np.where(grid < 0.02, -1.0, 1.0))
-        # crossings just below -0.05 and 0.02: the one nearer 0 wins, halfway between its points
-        i = int(np.searchsorted(grid, 0.02)) - 1
-        want = 100.0 * np.exp((grid[i] + grid[i + 1]) / 2)
-        assert M.gamma_flip({"spot": 100.0, "gex": gex.tolist()}) == pytest.approx(want)
-        assert np.isnan(M.gamma_flip({"spot": 100.0, "gex": [1.0] * len(grid)}))
 
     def test_the_peer_correlation_reads_only_sessions_before_the_day(self):
         days = pd.bdate_range("2026-01-01", periods=30)
@@ -474,18 +423,16 @@ def _session(bundle, nb, ticker: str, day: pd.Timestamp) -> pd.DataFrame:
     )
     r = nb["positioning"].loc[day]
     position = {"spot": r["spot"], "call_wall": r["call_wall"], "iv_30d": r["iv_30d"],
-                "pc_volume": r["pc_volume"], "gex": [r[f"gex_{k}"] for k in range(81)]}
+                "gex": [r[f"gex_{k}"] for k in range(81)]}
     p = nb["premarket"][nb["pm_days"] == day]
     sip_pm = _pm((p.index.hour * 60 + p.index.minute - 570).to_numpy(), p["high"].to_numpy(),
                  p["low"].to_numpy(), p["volume"].to_numpy(float))
     prior = list(nb["daily"].index[nb["daily"].index < day][-M.NORM_SESSIONS:])
     pm_norm = M.pm_volume_norm([float(nb["pm_volume"].get(d, np.nan)) for d in prior])
     peer = NOTEBOOKS[ticker]["peer"]
-    peer_stats = G.session_stats(G._tape_of(nb["peer_minutes"], day), None, float("nan"), 1.0, seam=0)
     extra = {
         "pm_vol_rel": M.premarket_volume(sip_pm, None, float("nan"), seam=0) / pm_norm,
         M.peer_col(peer): M.peer_corr(nb["daily"], nb["peer_daily"], day),
-        M.peer_gap_col(peer): M.peer_gap(peer_stats["s_open"], M.peer_row(nb["daily"], nb["peer_daily"], day)),
     }
     for sym, ctx_minutes in nb["context"].items():
         ev = M.minute_norms(ctx_minutes, nb["report"], day)["ev"]
@@ -503,9 +450,6 @@ FEATURE_DAYS = {
             "2026-07-06",          # the session after the 3 July half day
             "2026-10-16"],         # the last test session
     "MU": ["2024-06-12", "2025-04-07", "2025-12-01", "2026-03-18", "2026-07-06", "2026-10-16"],
-    # GOOG's bars start on 2 January 2024: its first panel sessions lack the 60-session windows
-    "GOOG": ["2024-03-01", "2024-03-20", "2025-01-29", "2025-12-01", "2026-03-18", "2026-07-06",
-             "2026-09-25"],
     # AAPL's own bars start in June 2023; GOOG's (its peer) on 2 January 2024
     "AAPL": ["2024-03-01", "2024-03-20", "2025-01-29", "2025-12-01", "2026-01-07", "2026-03-18",
              "2026-07-06", "2026-09-25"],
@@ -532,23 +476,8 @@ def test_every_mirrored_feature_matches_the_notebooks_panel(bundles, notebooks, 
 
 FORECAST_DAYS = {"AMD": ["2026-01-28", "2026-03-18", "2026-09-16"],
                  "MU": ["2026-01-02", "2026-03-18", "2026-09-16"],
-                 "GOOG": ["2026-01-02", "2026-03-18", "2026-07-29", "2026-09-16", "2026-09-25"],
                  # 7 Jan and 30 Mar: high implied volatility, the headline's short days
                  "AAPL": ["2026-01-02", "2026-01-07", "2026-03-18", "2026-03-30", "2026-09-25"]}
-
-
-@pytest.mark.parametrize("ticker", TICKERS)
-@pytest.mark.parity
-def test_the_gamma_flip_matches_the_notebooks_option_table(ticker):
-    """The flip read off each night's gamma grid is the one GoodMoments' positioning stored."""
-    path = NOTEBOOKS[ticker]["gm"] / "options" / "positioning.parquet"
-    if not path.exists():
-        pytest.skip(f"needs FinNotebooks/GoodMoments' {ticker} option table")
-    pos = pd.read_parquet(path)
-    gex = pos[[f"gex_{k}" for k in range(81)]].to_numpy()
-    got = np.array([M.gamma_flip({"spot": s, "gex": g}) for s, g in zip(pos["spot"], gex)])
-    want = pos["gamma_flip"].to_numpy()
-    assert ((got == want) | (np.isnan(got) & np.isnan(want))).all()
 
 
 @pytest.mark.parametrize("ticker, day", [(t, d) for t, days in FORECAST_DAYS.items() for d in days])

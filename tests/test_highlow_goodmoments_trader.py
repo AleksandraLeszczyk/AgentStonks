@@ -314,7 +314,7 @@ class TestWiring:
         assert apple_models.get(KEY).tickers == ("AAPL", "NVDA")
         for ticker in ("AAPL", "NVDA"):
             assert KEY in apple_models.keys_for(ticker)
-        for ticker in ("INTC", "AMGN", "TMO", "GOOG"):                 # HighLow but no GoodMoments
+        for ticker in ("INTC", "AMGN", "TMO"):                         # HighLow but no GoodMoments
             assert KEY not in apple_models.keys_for(ticker)
         assert apple_models.strategy(KEY) == apple_models.STRATEGY_PROBABILITY
         assert apple_models.signal_of(KEY) == apple_models.GOODMOMENTS_KEY
@@ -456,8 +456,7 @@ class TestWiring:
                                "HighLow voting on buys after 9:35)",)
         assert model_catalogue._hybrid_consumers(apple_models.HIGHLOW_KEY, "INTC") == ()
         # No hybrid votes with HighLow2 since 2026-12-20.
-        for ticker in ("AAPL", "GOOG"):
-            assert model_catalogue._hybrid_consumers(apple_models.HIGHLOW2_KEY, ticker) == ()
+        assert model_catalogue._hybrid_consumers(apple_models.HIGHLOW2_KEY, "AAPL") == ()
         assert [line.split(" (")[0] for line in
                 model_catalogue._hybrid_consumers(apple_models.GOODMOMENTS_KEY, "AAPL")] == [
             "Apple Trader — HighLow + GoodMoments",

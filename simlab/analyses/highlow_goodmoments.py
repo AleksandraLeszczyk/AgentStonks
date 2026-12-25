@@ -115,7 +115,7 @@ def _evaluate(task: tuple) -> dict:
 
 
 def replayed(analysis_id: str, asked: "dict[str, tuple[dict, list[dict]]]",
-             evaluate=_evaluate) -> "dict[str, list[dict]]":
+             evaluate=_evaluate, workers: int = WORKERS) -> "dict[str, list[dict]]":
     """{name: its cell on each dataset} of every (configuration, datasets)
     asked for, all on one pool. Cached under `inputs_dir`, so a record can be
     rebuilt without replaying."""
@@ -129,9 +129,9 @@ def replayed(analysis_id: str, asked: "dict[str, tuple[dict, list[dict]]]",
              for config, datasets in asked.values() for d in datasets}
     todo = {k: t for k, t in tasks.items() if k not in cells}
     if todo:
-        print(f"{analysis_id}: replaying {len(todo)} weeks on {WORKERS} workers", flush=True)
+        print(f"{analysis_id}: replaying {len(todo)} weeks on {workers} workers", flush=True)
         context = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=WORKERS, mp_context=context) as pool:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=context) as pool:
             cells.update(zip(todo, pool.map(evaluate, todo.values())))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(cells))
@@ -146,10 +146,10 @@ def replayed(analysis_id: str, asked: "dict[str, tuple[dict, list[dict]]]",
 
 
 def replays(analysis_id: str, asked: "dict[str, tuple[dict, list[dict]]]",
-            evaluate=_evaluate) -> dict:
+            evaluate=_evaluate, workers: int = WORKERS) -> dict:
     """`replayed`, each as (daily, counts, sessions with no forecast)."""
     out = {}
-    for name, cells in replayed(analysis_id, asked, evaluate).items():
+    for name, cells in replayed(analysis_id, asked, evaluate, workers).items():
         daily, counts, unforecast = {}, {}, []
         for cell in cells:
             daily.update({d: float(p) for d, p in cell["daily"].items()})

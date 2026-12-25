@@ -42,14 +42,14 @@ named X" and never branch on which one they got.
 `goodmoments5`       MU's probability of reaching the close plus 0.15 dollar
                      ADR on a later bar. Its one-entry barrier rules use the
                      probability directly, with a full minute of routing lag.
-`next2h`             Next2h (2026-12-18, AMD and MU; GOOG, AAPL 2026-12-20): two forecasts at the
+`next2h`             Next2h (2026-12-18, AMD and MU; AAPL 2026-12-20): two forecasts at the
                      close of every bar from 09:34 to 13:59 -- the highest high
                      and the lowest low of the next two hours -- each the
                      volatility clock (the variance usually still to come,
                      scaled by today's pace) times what a model adds. It drives
                      its own rule set (`STRATEGY_ROOM`): buy when the room up is
                      at least `next2h_rr` times the room down (AMD 1.1, MU 0.933,
-                     GOOG 1.037, AAPL 1.047), a take at 0.75 (MU, GOOG, AAPL 1) of the room up, a
+                     AAPL 1.047), a take at 0.75 (MU, AAPL 1) of the room up, a
                      stop at 3 times the room down, out after the two hours
                      (`apple_trader.gm_rules_for`).
                      Its bundle carries `kind="next2h"` and the forecasts
@@ -153,10 +153,9 @@ DEFAULT_TICKER = "AAPL"
 HIGHLOW_TICKERS = (DEFAULT_TICKER, "INTC", "MU", "NVDA", "AMGN", "TMO", "AMD", "MCD")
 
 # Which symbols HighLow2_5m is wired up for (`highlow2_5m_<TICKER>.*`): AAPL
-# (saved 2026-10-04) and GOOG (Alphabet's class C line, 2026-10-26: AAPL's
-# recipe unchanged, AAPL, MSFT, AMZN, META and NVDA pooled in; the notebook
-# built and tried features of GOOG's own -- GOOGL's tape, the peers' openings,
-# implied vol -- and shipped none). INTC's bundle (2026-10-06, with a
+# (saved 2026-10-04). GOOG's bundle was wired up from 2026-10-26 until GOOG's
+# models were removed on 2026-12-25 (report `goog-models` in SimLab's Custom
+# analysis tab). INTC's bundle (2026-10-06, with a
 # rest-of-session head: the high and low from 9:35 to the close, which
 # `highlow2_model.forecast_from` hands the trader in place of the day's) was
 # wired up until 2026-10-20 and removed at the user's request; its files went
@@ -165,7 +164,7 @@ HIGHLOW_TICKERS = (DEFAULT_TICKER, "INTC", "MU", "NVDA", "AMGN", "TMO", "AMD", "
 # Adding one is this tuple plus its two files in `Code/Models` --
 # `_build_bundle` refuses a bundle whose shipped blend (either head) reads
 # anything but the base and pre-market groups.
-HIGHLOW2_TICKERS = (DEFAULT_TICKER, "GOOG")
+HIGHLOW2_TICKERS = (DEFAULT_TICKER,)
 
 # HighLow3 (2026-12-22), fitted through 2025-12-31. QQQ is an input only.
 HIGHLOW3_TICKERS = (DEFAULT_TICKER,)
@@ -191,11 +190,11 @@ GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "AMD", "NVDA", "MU")
 # Which symbols Next2h has a pack for (`next2h_<TICKER>.json`, written
 # by `Next2h/scripts/export_app_model.py` from the notebooks' two saved
 # models): AMD and MU (each fitted through 2025-12-31, scored on 1 Jan - 16 Oct
-# 2026, saved 2026-12-18), GOOG and AAPL (fitted through 2025-12-31, scored on 2 Jan -
-# 25 Sep 2026, saved 2026-12-20). Adding one is this tuple plus its pack in
-# `Code/Models` -- and a check that both sides split only on
+# 2026, saved 2026-12-18) and AAPL (fitted through 2025-12-31, scored on 2 Jan -
+# 25 Sep 2026, saved 2026-12-20). GOOG had one too, from 2026-12-20 until
+# 2026-12-25. Adding one is this tuple plus its pack in `Code/Models` -- and a check that both sides split only on
 # `next2h_model.mirrored(peer)` (`_build_bundle` refuses one that does not).
-NEXT2H_TICKERS = ("AMD", "MU", "GOOG", "AAPL")
+NEXT2H_TICKERS = ("AMD", "MU", "AAPL")
 
 # HighLow + GoodMoments: both models have to be fitted on the symbol. AMD and MU
 # have both and had the hybrid from 2026-11-05 until it was removed from them on
@@ -203,13 +202,11 @@ NEXT2H_TICKERS = ("AMD", "MU", "GOOG", "AAPL")
 # analysis tab).
 HIGHLOW_GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "NVDA")
 
-# Which symbols MedianMove is offered on: every one a HighLow model trades, so
-# each has its no-model baseline. It is fitted on nothing and would run on any
-# symbol with ~150 sessions of SIP history; adding one is this tuple, and a
-# HighLow model on the symbol for its rules (`_medianmove_rules_of`).
-MEDIANMOVE_TICKERS = tuple(dict.fromkeys(
-    HIGHLOW_TICKERS + HIGHLOW2_TICKERS + HIGHLOW3_TICKERS
-))
+# Which symbols MedianMove is offered on: every one HighLow trades (HighLow2's
+# and HighLow3's are among them), so each has its no-model baseline. It is
+# fitted on nothing and would run on any symbol with ~150 sessions of SIP
+# history, but takes its rules from HighLow (`_medianmove_rules_of`).
+MEDIANMOVE_TICKERS = HIGHLOW_TICKERS
 
 
 @dataclass(frozen=True)
@@ -412,9 +409,9 @@ def _medianmove_unavailable(ticker: str = DEFAULT_TICKER) -> str:
 
 
 def _medianmove_rules_of(ticker: str = DEFAULT_TICKER) -> str:
-    """The HighLow model whose rules MedianMove trades on this symbol: HighLow
-    where it is fitted, else HighLow2 (GOOG)."""
-    return HIGHLOW_KEY if (ticker or DEFAULT_TICKER).upper() in HIGHLOW_TICKERS else HIGHLOW2_KEY
+    """The model whose rules MedianMove trades on this symbol: HighLow, which
+    is fitted on every one it is offered on."""
+    return HIGHLOW_KEY
 
 
 def _load_highlow_goodmoments(ticker: str = DEFAULT_TICKER) -> "dict | None":
@@ -516,8 +513,7 @@ MODELS: "dict[str, AppleModel]" = {
             "(the day after earnings, jobs reports, geopolitical shocks) left out of "
             "training; and five similar mega-caps pooled in as training rows. LightGBM "
             "alone, three seeds. On AAPL's 9-session test window it misses each extreme by "
-            "$1.17 (15.8% of the 14-day range), level with HighLow and slightly ahead; on "
-            "GOOG's, by $1.17 too (19.7%), level with HighLow's recipe run on GOOG. "
+            "$1.17 (15.8% of the 14-day range), level with HighLow and slightly ahead. "
             "Only the forecast changes: the levels, exits and breach rules are the "
             "day-range strategy's."
         ),
@@ -541,8 +537,8 @@ MODELS: "dict[str, AppleModel]" = {
             "today's 14-day range and clipped to contain the first five minutes, as HighLow "
             "decodes its forecast. HighLow's question with the model taken out, so replaying "
             "the two side by side measures what the model adds. Only the forecast changes: it "
-            "trades the day-range strategy as HighLow is set up on the instrument (HighLow2 on "
-            "GOOG) -- its base configuration, the levels, exits, breach rule and days off -- "
+            "trades the day-range strategy as HighLow is set up on the instrument -- its base "
+            "configuration, the levels, exits, breach rule and days off -- "
             "until an ML Lab Tuning pick is set for MedianMove itself."
         ),
         requires=(
@@ -654,16 +650,12 @@ MODELS: "dict[str, AppleModel]" = {
             "mirror image -- the high is the clock alone, the low adds XGBoost on seven more "
             "(implied volatility, the 60-day and yesterday's moves, pre-market volume, the "
             "correlation with LRCX, SMH's move today, the volatility still to come); each misses "
-            "by 71-76 bps. GOOG: as MU, the high the clock alone, the low XGBoost on twelve more "
-            "(the session's range, volatility and volume, the distance to yesterday's open and to "
-            "the gamma flip, dealer gamma over 15 minutes, put/call volume, GOOGL's gap, QQQ's and "
-            "SMH's moves today, pre-market volume, yesterday's volatility); each misses by about "
-            "32 bps, and on the test the low model is 1.3% worse than the clock alone. AAPL: as "
+            "by 71-76 bps. AAPL: as "
             "MU, the high the clock alone, the low LightGBM fitted on every feature but splitting "
             "on eight (implied volatility, the ADR against its 60-session level, yesterday's range "
             "and volatility, the session's volatility and volume, the 60-day move, the distance to "
             "the 28-session average close); each misses by 28-29 bps, the low 0.3% better than "
-            "the clock alone; none of GOOG's features, tried as AAPL's peer, reaches a forecast. "
+            "the clock alone. "
             "It drives "
             "its own rules: buy when the room up is at least a set "
             "multiple of the room down, a take at a share of the room up, a stop at a multiple of "
@@ -671,9 +663,7 @@ MODELS: "dict[str, AppleModel]" = {
             "trades, +$1,049 at $10,000 a trade (Sharpe 1.52) against +$2,164 holding AMD. MU "
             "(0.933, 1, 3 -- long only, picked after its headline rule's test, which sold short): "
             "420 trades, +$884 (Sharpe 0.31) against +$3,803 holding MU, no edge beyond luck. "
-            "GOOG (1.037, 1, 3 -- long only, declared before the test; its headline rule sold "
-            "short): 318 trades, +$304 (Sharpe 0.32) against +$1,356 holding GOOG; at 3 bps a "
-            "side it loses, no edge. AAPL (1.047, 1, 3 -- long only, declared before the test; "
+            "AAPL (1.047, 1, 3 -- long only, declared before the test; "
             "its headline rule sold short on every trade): no test trade at all, since the "
             "refitted models' ratio never passes 1.015, and none of its 45 long rule sets made "
             "money on validation; holding AAPL made +$2,256."
@@ -681,8 +671,8 @@ MODELS: "dict[str, AppleModel]" = {
         requires=(
             "The exported pack (next2h_<TICKER>.json; LightGBM for AMD's, SciPy for all), "
             "Alpaca credentials for ~130 days of SIP and IEX minute bars (MU: LRCX's and SMH's "
-            "too; GOOG: GOOGL's, QQQ's and SMH's), today's live ones and this morning's "
-            "pre-market (MU, GOOG: the 20 sessions' before; AAPL none), "
+            "too), today's live ones and this morning's "
+            "pre-market (MU: the 20 sessions' before; AAPL none), "
             "the shared option cache (the contract list and daily option bars) and, for AMD, "
             "Yahoo's analyst actions"
         ),

@@ -7,9 +7,8 @@ stop before the take, the two-hour clock, the decision again on the exit bar
 -- plus how the strategy is kept apart from the others (the signature, the
 settings, the tuning axes, a restart) and that Orchestra offers it.
 `TestNotebookParity` drives the trader through each stock's test sessions
-(AMD's and MU's 199, GOOG's and
-AAPL's 184) on its notebook's own forecasts and bars and asks for the rule's
-test trades back (AMD's 68, MU's 420, GOOG's 318; AAPL's rule makes none, so its
+(AMD's and MU's 199, AAPL's 184) on its notebook's own forecasts and bars and asks for the rule's
+test trades back (AMD's 68, MU's 420; AAPL's rule makes none, so its
 pack's parity rule's 776). The forecast itself is pinned by
 `tests/test_next2h_model.py`.
 """
@@ -375,11 +374,11 @@ class TestStrategy:
         with pytest.raises(ValueError):
             next2h_config(**{field: value})
 
-    def test_the_model_is_amds_mus_googs_and_aapls_and_runs_its_own_rules(self):
+    def test_the_model_is_amds_mus_and_aapls_and_runs_its_own_rules(self):
         assert apple_models.strategy(apple_models.NEXT2H_KEY) == apple_models.STRATEGY_ROOM
-        for ticker in ("AMD", "MU", "GOOG", "AAPL"):
+        for ticker in ("AMD", "MU", "AAPL"):
             assert apple_models.NEXT2H_KEY in apple_models.keys_for(ticker)
-        assert apple_models.NEXT2H_KEY not in apple_models.keys_for("GOOGL")
+        assert apple_models.NEXT2H_KEY not in apple_models.keys_for("GOOG")   # removed 2026-12-25
         assert apple_models.NEXT2H_KEY not in apple_models.keys_for("NVDA")
 
     def test_a_new_mu_run_starts_on_mus_long_only_rule(self):
@@ -391,14 +390,6 @@ class TestStrategy:
         c = at.shipped_config("MU", apple_models.NEXT2H_KEY)
         assert (c.next2h_rr, c.next2h_take_k, c.next2h_stop_k, c.next2h_hold_minutes) == (0.933, 1.0, 3.0, 120)
         assert config_signature(c).startswith("next2h_MU(rr=0.933,take=1U,stop=3D,hold=120m,")
-
-    def test_a_new_goog_run_starts_on_googs_long_only_rule(self):
-        """GOOG's notebook picked a rule that mostly sells short too; a new run starts on the
-        long-only rule on GOOG's own ratio its notebook declared before the test."""
-        assert at.gm_rules_for("GOOG", apple_models.NEXT2H_KEY) == {"next2h_rr": 1.037, "next2h_take_k": 1.0}
-        c = at.shipped_config("GOOG", apple_models.NEXT2H_KEY)
-        assert (c.next2h_rr, c.next2h_take_k, c.next2h_stop_k, c.next2h_hold_minutes) == (1.037, 1.0, 3.0, 120)
-        assert config_signature(c).startswith("next2h_GOOG(rr=1.037,take=1U,stop=3D,hold=120m,")
 
     def test_a_new_aapl_run_starts_on_aapls_long_only_rule(self):
         """AAPL's notebook picked a rule that sold short on every trade; a new run starts on the
@@ -468,14 +459,6 @@ class TestForm:
         assert (out.ticker, out.next2h_rr, out.next2h_take_k, out.next2h_stop_k) == ("MU", 0.933, 1.0, 3.0)
         assert app.number_input(key="t_next2h_rr_next2h_MU").value == pytest.approx(0.933)
 
-    def test_goog_opens_on_its_long_only_rule(self, app):
-        app.selectbox(key="t_ticker").select("GOOG").run()
-        app.selectbox(key="t_model_GOOG").select(apple_models.NEXT2H_KEY).run()
-        assert not app.exception, app.exception
-        out = app.session_state["out"]
-        assert (out.ticker, out.next2h_rr, out.next2h_take_k, out.next2h_stop_k) == ("GOOG", 1.037, 1.0, 3.0)
-        assert app.number_input(key="t_next2h_rr_next2h_GOOG").value == pytest.approx(1.037)
-
     def test_aapl_opens_on_its_long_only_rule(self, app):
         app.selectbox(key="t_ticker").select("AAPL").run()
         app.selectbox(key="t_model_AAPL").select(apple_models.NEXT2H_KEY).run()
@@ -503,7 +486,6 @@ GM_DATA = NOTEBOOK_ROOT / "GoodMoments" / "data"
 PARITY = {
     "AMD": (NEXT2H_DIR / "data", GM_DATA / "AMD" / "minutes.parquet", 68),
     "MU": (NEXT2H_DIR / "data" / "MU", GM_DATA / "MU" / "minutes.parquet", 420),
-    "GOOG": (NEXT2H_DIR / "data" / "GOOG", GM_DATA / "GOOG" / "minutes.parquet", 318),
     "AAPL": (NEXT2H_DIR / "data" / "AAPL", GM_DATA / "minutes.parquet", 776),
 }
 
@@ -512,7 +494,7 @@ PARITY = {
 class TestNotebookParity:
     @pytest.mark.parametrize("ticker", list(PARITY))
     def test_the_rules_test_trades_come_back(self, monkeypatch, state, ticker):
-        """The rule's test trades (AMD: notebook 5's pick; MU, GOOG: their long-only rules;
+        """The rule's test trades (AMD: notebook 5's pick; MU: its long-only rule;
         AAPL: its pack's parity rule, rr 1.0, since its own makes no test trade),
         decided bar by bar by the app's trader on the notebook's own forecasts
         (`pred_high`/`pred_low` × ADR, `trading.room`) and SIP bars: the same

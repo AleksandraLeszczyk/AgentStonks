@@ -154,7 +154,7 @@ def dataset(*symbols: str) -> Dataset:
 class TestUntunedPairs:
     """Every pair the app can trade that no job has scored a replay of."""
 
-    PAIRS = [("highlow", "AMD"), ("highlow", "MU"), ("highlow2", "AAPL"), ("highlow2", "GOOG")]
+    PAIRS = [("highlow", "AMD"), ("highlow", "MU"), ("highlow2", "AAPL"), ("highlow2", "NVDA")]
 
     def untuned(self, jobs, datasets=(), bases=None):
         series = ms.base_series(jobs, bases=bases or {})
@@ -163,7 +163,7 @@ class TestUntunedPairs:
     def test_a_pair_with_its_base_replayed_is_tuned(self):
         found = self.untuned([job("a", WEEK1, grid={0.5: WEEK1})], bases=stored(0.5))
         assert [(p["ticker"], p["model_key"]) for p in found] == [
-            ("AAPL", "highlow2"), ("GOOG", "highlow2"), ("MU", "highlow")
+            ("AAPL", "highlow2"), ("MU", "highlow"), ("NVDA", "highlow2")
         ]
         assert all(p["status"] == ms.NO_JOB and p["job_ids"] == [] for p in found)
 
@@ -196,7 +196,7 @@ class TestUntunedPairs:
     def test_how_many_datasets_carry_the_instrument(self):
         found = self.untuned([], datasets=[dataset("AMD", "MU"), dataset("mu", "GOOGL")])
         assert {(p["ticker"], p["datasets"]) for p in found} == {
-            ("AMD", 1), ("MU", 2), ("AAPL", 0), ("GOOG", 0)
+            ("AMD", 1), ("MU", 2), ("AAPL", 0), ("NVDA", 0)
         }
 
     def test_the_registry_by_default(self):

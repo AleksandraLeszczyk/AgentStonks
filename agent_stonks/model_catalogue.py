@@ -679,10 +679,6 @@ def _highlow2_spec(ticker: str) -> ModelSpec:
         metrics = {"MAE (% of ADR)": error_pct, **metrics}
     for window, change in (meta.get("walk_forward_vs_highlow5m") or {}).items():
         metrics[f"walk-forward vs HighLow_5m · {window}"] = change
-    # A ticker HighLow_5m never had a model for (GOOG) is compared with that
-    # notebook's recipe refitted on this one's data instead.
-    for window, change in (meta.get("walk_forward_vs_highlow5m_recipe_on_this_data") or {}).items():
-        metrics[f"walk-forward vs HighLow_5m's recipe · {window}"] = change
     # A bundle with a rest-of-session head hands the trader that head's
     # forecast, so its `test_metrics` are the rest head's, against the extremes
     # after 9:35; the day head's sit beside them.
@@ -929,20 +925,10 @@ _NEXT2H_CAVEATS = {
         "3 bps a side, and far behind holding MU (+$3,803). Only 24% of its rule sets made "
         "money on validation."
     ),
-    "GOOG": (
-        "The high forecast beats the per-minute median of past targets (−3.8% on the 2026 "
-        "test) but it is the clock alone; the low model chosen on validation is 1.3% worse "
-        "than the plain clock on the test. GOOG's forecasts rarely show more room up than "
-        "down, so the notebook's headline rule sold short into a rising stock (−$716). The "
-        "long-only rule run here was declared before the test: 318 trades, +$304 at $10,000 a "
-        "trade (Sharpe 0.32), beating 87% of placebos (p ≈ 0.13), yet 97% of its rule sets "
-        "lost on validation, it turns negative at 3 bps a side, and it was positive in only 1 "
-        "of 5 random seeds. Holding GOOG made +$1,356. No edge."
-    ),
     "AAPL": (
         "The forecasts beat the per-minute median of past targets (−2.5% high, −2.6% low on "
         "the 2026 test), but the high is the clock alone and the low only 0.3% better than "
-        "it. GOOG was tried as AAPL's peer and none of its features reaches either model. "
+        "it. "
         "AAPL's forecasts hardly ever show more room up than down (the ratio tops out at "
         "1.015 on the test), so the long-only rule run here, declared before the test at "
         "1.047, made no test trade, and none of its 45 rule sets made money on validation. "
