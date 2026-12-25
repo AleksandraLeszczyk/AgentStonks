@@ -231,7 +231,10 @@ def _replays(job: dict) -> "list[tuple[object, dict]]":
 def _decoded_replays(job: dict):
     spec = job["spec"]
     decoded: "dict[str, object]" = {}
-    for name in tuning.dataset_names(spec):
+    # A dataset swept only around a configuration (`tuning.partial_datasets`)
+    # has replays of it like any other.
+    partial = [d["name"] for d in tuning.partial_datasets(spec)]
+    for name in [*tuning.dataset_names(spec), *partial]:
         for cell in [(job.get("baseline") or {}).get(name), *((job.get("cells") or {}).get(name) or ())]:
             if not tuning.is_scored(cell):
                 continue
@@ -293,6 +296,7 @@ def _special_kinds(spec: dict) -> "dict[str, set[str]]":
     a fetch."""
     from . import special_days
 
+    spec = {**spec, "datasets": [*spec["datasets"], *tuning.partial_datasets(spec)]}
     found: "dict[str, set[str]]" = {}
     for row in special_days.special_days(spec, earnings=_kept_earnings):
         found.setdefault(row["day"], set()).add(row["category"])

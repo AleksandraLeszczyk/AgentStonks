@@ -3072,6 +3072,225 @@ def finish(record: dict) -> None:
     tu._write(record)
 
 
+class TestNeighborhood:
+    """The squares at and next to one combination, swept over a dataset the
+    job then keeps beside its own (`partial_datasets`)."""
+
+    AXES = [
+        {"name": "buy_k", "values": [0.3, 0.4, 0.5, 0.6]},
+        {"name": "sell_k", "values": [0.1, 0.15, 0.2]},
+    ]
+
+    @staticmethod
+    def values(cells) -> list:
+        return [tuple(c.values()) for c in cells]
+
+    def stored(self, names=("w1",), axes=None, job_id: str = "a", **fields) -> dict:
+        """A finished job whose cells made 100 × buy_k + sell_k on each of `names`."""
+        axes = axes or self.AXES
+        record = job_record(
+            {n: [scored(o, self.made(o)) for o in tu.grid(axes)] for n in names}, axes=axes,
+        )
+        record["spec"]["datasets"] = [dataset(n) for n in names]
+        total = tu.total_replays(record["spec"])
+        record.update(job_id=job_id, progress={"done": total, "total": total}, **fields)
+        tu._write(record)
+        return record
+
+    @staticmethod
+    def made(overrides: dict) -> float:
+        return round(100 * overrides["buy_k"] + overrides.get("sell_k", 0.0), 2)
+
+    def run_stub(self, job_id: str = "a", monkeypatch=None) -> list:
+        """The job's worker with a stand-in replay; what it replayed."""
+        asked = []
+
+        def evaluate(dataset, base, overrides, cash):
+            assert "combos" not in dataset
+            asked.append((dataset["name"], tuple(overrides.values())))
+            return scored(overrides, self.made(overrides) if overrides else 1.0)
+
+        monkeypatch.setattr(tu, "evaluate", evaluate)
+        monkeypatch.setattr(sim_data, "repair_for_replay", lambda *a, **k: None)
+        tu.run_job(job_id, progress=lambda m: None)
+        return asked
+
+    def test_it_is_one_step_either_way_on_every_axis_diagonals_included(self):
+        job = spec(axes=self.AXES)
+        assert self.values(tu.neighborhood(job, {"buy_k": 0.4, "sell_k": 0.15})) == [
+            (b, s) for b in (0.3, 0.4, 0.5) for s in (0.1, 0.15, 0.2)
+        ]
+        # In a corner there is less of it, and off the grid none.
+        assert self.values(tu.neighborhood(job, {"sell_k": 0.2, "buy_k": 0.6})) == [
+            (0.5, 0.15), (0.5, 0.2), (0.6, 0.15), (0.6, 0.2),
+        ]
+        assert tu.neighborhood(job, {"buy_k": 0.45, "sell_k": 0.15}) == []
+
+    def test_a_set_of_rules_has_no_next_one(self):
+        rules = list(tu.CHOICES["breach_update"].options[:3])
+        job = spec(axes=[self.AXES[0], {"name": "breach_update", "values": rules}])
+        assert self.values(tu.neighborhood(job, {"buy_k": 0.3, "breach_update": rules[1]})) == [
+            (0.3, rules[1]), (0.4, rules[1]),
+        ]
+
+    def test_a_merged_job_has_only_the_combinations_it_swept(self):
+        low, high = ([{"name": "buy_k", "values": b}, {"name": "sell_k", "values": s}]
+                     for b, s in (([0.3, 0.4], [0.1]), ([0.5, 0.6], [0.2])))
+        axes = [{"name": "buy_k", "values": [0.3, 0.4, 0.5, 0.6]},
+                {"name": "sell_k", "values": [0.1, 0.2]}]
+        job = spec(axes=axes, grids=[low, high])
+        assert self.values(tu.neighborhood(job, {"buy_k": 0.4, "sell_k": 0.1})) == [
+            (0.3, 0.1), (0.4, 0.1), (0.5, 0.2),
+        ]
+        assert tu.neighborhood(job, {"buy_k": 0.4, "sell_k": 0.2}) == []
+
+    def test_only_it_is_replayed_and_the_job_reads_as_it_did(self, tuning_dir, monkeypatch):
+        self.stored()
+        before = tu.summed_cells(tu.get_job("a"))
+        around = {"buy_k": 0.6, "sell_k": 0.1}
+        record = tu.add_neighborhood("a", [dataset("w2")], around, runs=[], launch=False)
+        assert record["progress"] == {"done": 13, "total": 17, "reused": 0}
+        assert tu.missing_replays(record) == 4
+        # No baseline: nothing on screen reads one there.
+        near = [(0.5, 0.1), (0.5, 0.15), (0.6, 0.1), (0.6, 0.15)]
+        assert self.run_stub(monkeypatch=monkeypatch) == [("w2", cell) for cell in near]
+        done = tu.get_job("a")
+        assert done["status"] == tu.FINISHED and tu.missing_replays(done) == 0
+        assert (done["progress"]["done"], done["progress"]["total"]) == (17, 17)
+        assert tu.dataset_names(done["spec"]) == ["w1"]
+        assert tu.summed_cells(done) == before and tu.headline(done)["swept"] == 12
+
+    def test_counted_the_grid_is_cut_down_to_it(self, tuning_dir, monkeypatch):
+        self.stored()
+        tu.add_neighborhood("a", [dataset("w2")], {"buy_k": 0.6, "sell_k": 0.1}, runs=[], launch=False)
+        self.run_stub(monkeypatch=monkeypatch)
+        job = tu.get_job("a")
+        assert tu.with_partial(job, []) is job and tu.with_partial(job, ["w9"]) is job
+        read = tu.with_partial(job, ["w2"])
+        assert read["spec"]["axes"] == [
+            {"name": "buy_k", "values": [0.5, 0.6]}, {"name": "sell_k", "values": [0.1, 0.15]},
+        ]
+        assert tu.dataset_names(read["spec"]) == ["w1", "w2"] and "grids" not in read["spec"]
+        assert {tuple(c["overrides"].values()): c["profit"] for c in tu.summed_cells(read)} == {
+            (0.5, 0.1): 100.2, (0.5, 0.15): 100.3, (0.6, 0.1): 120.2, (0.6, 0.15): 120.3,
+        }
+        assert read["best"]["overrides"] == {"buy_k": 0.6, "sell_k": 0.15}
+        assert tu.dataset_names(job["spec"]) == ["w1"]  # the stored job is as it was
+
+    def test_two_weeks_around_different_configurations_share_what_both_swept(
+        self, tuning_dir, monkeypatch
+    ):
+        self.stored()
+        tu.add_neighborhood("a", [dataset("w2")], {"buy_k": 0.3, "sell_k": 0.1}, runs=[], launch=False)
+        self.run_stub(monkeypatch=monkeypatch)
+        tu.add_neighborhood("a", [dataset("w3")], {"buy_k": 0.5, "sell_k": 0.1}, runs=[], launch=False)
+        self.run_stub(monkeypatch=monkeypatch)
+        job = tu.get_job("a")
+        read = tu.with_partial(job, ["w2", "w3"])
+        assert self.values(tu.combos(read["spec"])) == [(0.4, 0.1), (0.4, 0.15)]
+        # The current configuration moved on: the rest of the squares next to it.
+        around = {"buy_k": 0.5, "sell_k": 0.1}
+        assert [d["name"] for d in tu.missing_around(job, [dataset("w2"), dataset("w3")], around)] == ["w2"]
+        tu.add_neighborhood("a", [dataset("w2")], around, runs=[], launch=False)
+        assert self.run_stub(monkeypatch=monkeypatch) == [
+            ("w2", (b, s)) for b in (0.5, 0.6) for s in (0.1, 0.15)
+        ]
+        # All four buy levels at two of three sell levels, still a whole grid.
+        both = tu.with_partial(tu.get_job("a"), ["w2"])
+        assert len(tu.combos(both["spec"])) == 8 and "grids" not in both["spec"]
+        apart = tu.get_job("a")
+        apart["spec"]["partial"][0]["combos"].pop()
+        ragged = tu.with_partial(apart, ["w2"])
+        assert len(tu.combos(ragged["spec"])) == 7 == len(tu.summed_cells(ragged))
+
+    def test_the_whole_grid_later_replays_only_the_rest(self, tuning_dir, monkeypatch):
+        job = self.stored()
+        around = {"buy_k": 0.6, "sell_k": 0.1}
+        assert tu.sweep_cost(job, [dataset("w2")], around=around)["replays"] == 4
+        tu.add_neighborhood("a", [dataset("w2")], around, runs=[], launch=False)
+        self.run_stub(monkeypatch=monkeypatch)
+        job = tu.get_job("a")
+        assert tu.missing_around(job, [dataset("w2")], around) == []
+        assert [d["name"] for d in tu.missing_datasets(job, [dataset("w2")])] == ["w2"]
+        assert tu.sweep_cost(job, [dataset("w2")])["replays"] == 9
+        record = tu.add_datasets("a", [dataset("w2")], runs=[], launch=False)
+        assert "partial" not in record["spec"] and tu.missing_replays(record) == 9
+        asked = self.run_stub(monkeypatch=monkeypatch)
+        assert len(asked) == 9 and ("w2", (0.6, 0.1)) not in asked
+        assert len(tu.summed_cells(tu.get_job("a"))) == 12
+
+    def test_a_stopped_one_is_offered_again_resumed_and_its_holes_counted_once(
+        self, tuning_dir, monkeypatch
+    ):
+        self.stored()
+        around = {"buy_k": 0.6, "sell_k": 0.1}
+        record = tu.add_neighborhood("a", [dataset("w2")], around, runs=[], launch=False)
+        record["cells"]["w2"] = [scored({"buy_k": 0.5, "sell_k": 0.1}, 50.1)]
+        record.update(status=tu.FAILED)
+        tu._write(record)
+        assert tu.missing_around(record, [dataset("w2")], around)
+        assert tu.sweep_cost(record, [dataset("w2")], around=around)["replays"] == 3
+        assert tu.sweep_cost(record, [dataset("w2")])["replays"] == 12
+        # Those of another dataset go with the restart too.
+        assert tu.sweep_cost(record, [dataset("w3")], around=around)["replays"] == 7
+        tu.resume("a", runs=[], launch=False)
+        assert len(self.run_stub(monkeypatch=monkeypatch)) == 3
+
+    def test_a_dataset_the_job_has_or_a_configuration_off_its_grid_is_refused(self, tuning_dir):
+        self.stored()
+        with pytest.raises(ValueError, match="twice"):
+            tu.add_neighborhood("a", [dataset("w1")], {"buy_k": 0.3, "sell_k": 0.1}, launch=False)
+        with pytest.raises(ValueError, match="not on the job's grid"):
+            tu.add_neighborhood("a", [dataset("w2")], {"buy_k": 0.9, "sell_k": 0.1}, launch=False)
+        assert tu.get_job("a")["status"] == tu.FINISHED
+
+    def test_it_can_be_removed_from_a_job_of_one_dataset(self, tuning_dir, monkeypatch):
+        self.stored()
+        tu.add_neighborhood("a", [dataset("w2")], {"buy_k": 0.6, "sell_k": 0.1}, runs=[], launch=False)
+        self.run_stub(monkeypatch=monkeypatch)
+        record = tu.remove_dataset("a", "w2")
+        assert "partial" not in record["spec"] and "w2" not in record["cells"]
+        assert record["progress"] == {"done": 13, "total": 13, "reused": 0}
+        with pytest.raises(ValueError, match="at least one"):
+            tu.remove_dataset("a", "w1")
+
+    def test_merged_jobs_keep_what_each_swept_in_part(self, tuning_dir, monkeypatch):
+        first, second = (
+            [{"name": "buy_k", "values": buys}, self.AXES[1]] for buys in ([0.3, 0.4], [0.5, 0.6])
+        )
+        for job_id, axes, around in (("a", first, 0.4), ("b", second, 0.5)):
+            record = self.stored(axes=axes, job_id=job_id, created_at=f"2026-12-01T00:00:0{ord(job_id) - 97}")
+            record["spec"]["partial"] = [
+                {**dataset("w2"), "combos": [{"buy_k": around, "sell_k": 0.1}]}
+            ]
+            record["cells"]["w2"] = [scored({"buy_k": around, "sell_k": 0.1}, around)]
+            tu._write(record)
+        assert tu.merge_jobs() == [{"into": "a", "merged": ["b"]}]
+        job = tu.get_job("a")
+        [kept] = tu.partial_datasets(job["spec"])
+        assert self.values(kept["combos"]) == [(0.4, 0.1), (0.5, 0.1)]
+        assert [c["profit"] for c in job["cells"]["w2"]] == [0.4, 0.5]
+        assert tu.missing_replays(job) == 0
+        assert job["progress"]["done"] == job["progress"]["total"]
+
+    def test_the_sweep_queue_runs_it(self, tuning_dir, monkeypatch):
+        self.stored()
+        around = {"buy_k": 0.6, "sell_k": 0.1}
+        tu.start_sweep([{"job_id": "a", "datasets": [dataset("w2")], "around": around}], launch=False)
+        assert tu.get_sweep()["items"][0]["around"] == around
+        ran = []
+        queue = tu.run_sweep(
+            progress=lambda m: None, sleep=lambda s: None,
+            run=lambda record: ran.extend(self.run_stub(monkeypatch=monkeypatch)),
+        )
+        assert len(ran) == 4 and queue["items"][0]["status"] == tu.FINISHED
+        # Queued again it has nothing left to do.
+        tu.start_sweep([{"job_id": "a", "datasets": [dataset("w2")], "around": around}], launch=False)
+        queue = tu.run_sweep(progress=lambda m: None, run=lambda r: pytest.fail("ran"),
+                             sleep=lambda s: None)
+        assert queue["items"][0]["status"] == tu.SWEEP_SKIPPED
+
+
 class TestSweep:
     """"Sweep missing datasets": every job takes the datasets it lacks, one job
     after another."""
@@ -3518,12 +3737,25 @@ class TestSweepSection:
         stored = [
             SimpleNamespace(name=name, days=[str(day)], feed=sim_data.DEFAULT_FEED,
                             symbols=[TICKER], start=str(day), end=str(day))
-            for name, day in (("w1", TUNE_DAY), ("w2", TEST_DAY), ("w3", TEST_DAY))
+            for name, day in (
+                ("w1", TUNE_DAY), ("w2", TEST_DAY), ("w3", TEST_DAY + timedelta(days=1)),
+            )
         ]
         monkeypatch.setattr(ml_app.sim_data, "list_datasets", lambda: stored)
         monkeypatch.setattr(ml_app, "stored_runs", lambda: [])
-        stored_job("a", ["w1"])
-        stored_job("b", ["w1", "w3"])
+        # On both jobs' grids: they replayed it on w1 and w3, nothing on w2.
+        current = tu.make_config(spec()["base"], {"buy_k": 0.3})
+        monkeypatch.setattr(ml_app, "default_config", lambda ticker, model: current)
+        key = (current.model_key, TICKER)
+        monkeypatch.setattr(ml_app.ml_summary, "stored_bases", lambda: {key: (current, "")})
+        days = {d.name: d.days for d in stored}
+        for job_id, names in (("a", ["w1"]), ("b", ["w1", "w3"])):
+            record = stored_job(job_id, names)
+            for held in record["spec"]["datasets"]:
+                held["days"] = days[held["name"]]
+                for cell in [*record["cells"][held["name"]], record["baseline"][held["name"]]]:
+                    cell["daily"] = {day: 1.0 for day in held["days"]}
+            tu._write(record)
         started = []
         monkeypatch.setattr(tu, "start_sweep", lambda plan, launch=True: started.append(plan))
         app = AppTest.from_function(_sweep_app, default_timeout=30)
@@ -3532,7 +3764,55 @@ class TestSweepSection:
         assert not app.exception, app.exception
         return app
 
+    @staticmethod
+    def pick(app, scope: str):
+        [dropdown] = app.selectbox
+        assert dropdown.options == [
+            "Current configuration", "Current configuration neighborhood", "Whole grid",
+        ]
+        dropdown.set_value(scope).run()
+        assert not app.exception, app.exception
+
+    @staticmethod
+    def plan(app) -> list:
+        app.button(key="tune_sweep_go").click().run()
+        assert not app.exception, app.exception
+        [plan] = app.started
+        return [
+            (i["job_id"], [d["name"] for d in i["datasets"]], i.get("around")) for i in plan
+        ]
+
+    def test_the_current_configuration_alone_is_one_replay_a_dataset(self, app):
+        """What the dropdown opens on: no job is touched, though both lack w2."""
+        [table] = app.dataframe
+        assert list(table.value["Replays"]) == [1]
+        assert "Sweep" not in table.value.columns  # nothing to tick
+        assert app.button(key="tune_sweep_go").label == "Sweep 1 current configuration"
+        assert self.plan(app) == [(None, ["w2"], None)]
+
+    def test_its_neighborhood_adds_the_squares_next_to_it_on_each_job(self, app):
+        self.pick(app, "around")
+        app.multiselect[0].set_value(["w2"]).run()
+        [table] = app.dataframe
+        assert list(table.value["Replays"]) == [1, 2, 2]
+        assert app.button(key="tune_sweep_go").label == (
+            "Sweep 1 current configuration and 2 neighborhoods"
+        )
+        base, *jobs = self.plan(app)
+        assert base == (None, ["w2"], None)
+        assert sorted(jobs) == [(job_id, ["w2"], {"buy_k": 0.3}) for job_id in ("a", "b")]
+
+    def test_a_job_without_it_on_its_grid_is_named_and_left_out(self, app, monkeypatch):
+        from ml_lab import app as ml_app
+
+        off = tu.make_config(spec()["base"], {"buy_k": 0.4})
+        monkeypatch.setattr(ml_app, "default_config", lambda ticker, model: off)
+        self.pick(app, "around")
+        assert any(c.value.startswith("Left out") for c in app.caption)
+        assert [job_id for job_id, _, _ in self.plan(app)] == [None]
+
     def test_the_newest_missing_dataset_is_offered_over_every_job_lacking_it(self, app):
+        self.pick(app, "grid")
         [chosen] = app.multiselect
         # Newest first (by its last session, then name), the newest picked.
         assert chosen.value == ["w3"]
@@ -3545,6 +3825,7 @@ class TestSweepSection:
         ]
 
     def test_both_datasets_go_to_the_jobs_that_lack_them(self, app):
+        self.pick(app, "grid")
         app.multiselect[0].set_value(["w2", "w3"]).run()
         assert not app.exception, app.exception
         assert app.button(key="tune_sweep_go").label == "Sweep 2 jobs"
@@ -3553,6 +3834,34 @@ class TestSweepSection:
         assert {i["job_id"]: [d["name"] for d in i["datasets"]] for i in plan} == {
             "a": ["w2", "w3"], "b": ["w2"],
         }
+
+
+def _partial_app() -> None:
+    import streamlit as st
+
+    from ml_lab import app as ml_app
+    from ml_lab import tuning
+
+    read = ml_app._render_tuning_partial(tuning.get_job("a"))
+    st.text(f"{len(tuning.summed_cells(read))} over {tuning.dataset_names(read['spec'])}")
+
+
+def test_a_neighborhood_is_counted_on_the_results_only_once_switched_on(tuning_dir):
+    from streamlit.testing.v1 import AppTest
+
+    record = stored_job("a", ["w1"])
+    app = AppTest.from_function(_partial_app, default_timeout=30).run()
+    assert not app.exception and not app.get("button_group")
+    record["spec"]["partial"] = [{**dataset("w2"), "combos": [{"buy_k": 0.5}]}]
+    record["cells"]["w2"] = [scored({"buy_k": 0.5}, 3.0)]
+    tu._write(record)
+    app.run()
+    assert not app.exception, app.exception
+    assert app.text[0].value == "2 over ['w1']"
+    [switch] = app.get("button_group")
+    switch.set_value(["w2"]).run()
+    assert not app.exception, app.exception
+    assert app.text[0].value == "1 over ['w1', 'w2']"
 
 
 # --- cells a stored run already answers -------------------------------------

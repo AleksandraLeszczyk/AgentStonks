@@ -1035,7 +1035,8 @@ def _tuning_sweep_name(item: dict, labels: dict[str, str]) -> str:
     base = item.get("base")
     if base:
         return f"{_ml_pair(base['model_key'], base['ticker'])} · current configuration"
-    return labels.get(item["job_id"], f"{item['job_id']} (deleted)")
+    label = labels.get(item["job_id"], f"{item['job_id']} (deleted)")
+    return f"{label} · neighborhood" if item.get("around") else label
 
 
 def _tuning_sweep_rows(queue: dict, labels: dict[str, str]) -> list[dict]:
@@ -1094,12 +1095,15 @@ def _render_tuning_sweep_card(queue: dict, labels: dict[str, str], active: list[
 def _tuning_sweep_size(items: list[dict]) -> str:
     """What a sweep takes on: "14 current configurations and 8 jobs"."""
     bases = sum(1 for item in items if item.get("base"))
-    jobs = len(items) - bases
-    parts = []
-    if bases:
-        parts.append(f"{bases} current configuration{'s' if bases != 1 else ''}")
-    if jobs:
-        parts.append(f"{jobs} job{'s' if jobs != 1 else ''}")
+    around = sum(1 for item in items if item.get("around"))
+    parts = [
+        f"{count} {word}{'s' if count != 1 else ''}"
+        for count, word in (
+            (bases, "current configuration"), (around, "neighborhood"),
+            (len(items) - bases - around, "job"),
+        )
+        if count
+    ]
     return " and ".join(parts) or "0 jobs"
 
 
@@ -1142,7 +1146,9 @@ def _tuning_sweep_summary(queue: dict, labels: dict[str, str]) -> str:
 
 
 @st.cache_data(show_spinner=False, max_entries=256)
-def _tuning_sweep_cost(key: str, datasets_json: str, signature: tuple, _job: dict) -> dict:
+def _tuning_sweep_cost(
+    key: str, datasets_json: str, around_json: str, signature: tuple, _job: dict
+) -> dict:
     """`tuning.sweep_cost` plus the row's note, for one job of the sweep table.
 
     `key` stands in for `_job`, which the cache leaves out of its key (hashing
@@ -1150,10 +1156,11 @@ def _tuning_sweep_cost(key: str, datasets_json: str, signature: tuple, _job: dic
     and progress, so it moves whenever the answer can. `signature` is the run
     store's -- the cache key, deliberately unused, as in `load_runs`.
     """
-    datasets = json.loads(datasets_json)
-    prior = sim_tuning.prior_cells(_job["spec"], stored_runs(), datasets)
+    datasets, around = json.loads(datasets_json), json.loads(around_json)
+    asked = None if around is None else sim_tuning.neighborhood(_job["spec"], around)
+    prior = sim_tuning.prior_cells(_job["spec"], stored_runs(), datasets, asked)
     return {
-        **sim_tuning.sweep_cost(_job, datasets, prior),
+        **sim_tuning.sweep_cost(_job, datasets, prior, around),
         "note": _tuning_sweep_note(_job, datasets),
     }
 
@@ -1185,25 +1192,83 @@ def _tuning_sweep_note(job: dict, datasets: list[dict]) -> str:
     return "; ".join(notes)
 
 
+# How much of the grid "Sweep missing datasets" replays, in the order its
+# dropdown lists them: one replay a pair, minutes a job, hours a job.
+_SWEEP_CURRENT, _SWEEP_AROUND, _SWEEP_GRID = "current", "around", "grid"
+_TUNE_SWEEP_SCOPES = {
+    _SWEEP_CURRENT: "Current configuration",
+    _SWEEP_AROUND: "Current configuration neighborhood",
+    _SWEEP_GRID: "Whole grid",
+}
+# What each says when no stored dataset is left for it.
+_TUNE_SWEEP_NOTHING = {
+    _SWEEP_CURRENT: "Every current configuration is replayed on every stored dataset that "
+    "carries its ticker.",
+    _SWEEP_AROUND: "Every current configuration is replayed on every stored dataset that "
+    "carries its ticker, and so are the combinations next to it on every tuning job whose "
+    "grid has it.",
+    _SWEEP_GRID: "Every tuning job has every stored dataset that carries its ticker, and "
+    "every current configuration is replayed on them.",
+}
+
+
+def _tuning_sweep_plan(
+    scope: str, jobs: list[dict], datasets: list[dict], missing: list[dict],
+    places: "dict[str, dict | None]",
+) -> list[dict]:
+    """What a sweep of `datasets` takes on (`tuning.start_sweep`'s items), the
+    current configurations first: a minute's work, against the jobs' hours.
+
+    `missing` is what the current configurations lack (`base_replays.pending`).
+    Under "Whole grid" only those no job's sweep would answer are replayed on
+    their own; the other two run no whole grid, so there all of them are.
+    `places` is where each job's grid has its pair's current configuration
+    (`_tuning_current_place`): a job without it has no neighborhood to sweep.
+    """
+    if scope == _SWEEP_GRID:
+        return base_replays.sweep_plan(missing, jobs) + sim_tuning.sweep_plan(jobs, datasets)
+    plan = base_replays.sweep_plan(missing, [])
+    if scope == _SWEEP_AROUND:
+        for job in jobs:
+            if not _tuning_on_grid(places[job["job_id"]]):
+                continue
+            around = places[job["job_id"]]["overrides"]
+            todo = sim_tuning.missing_around(job, datasets, around)
+            if todo:
+                plan.append({"job_id": job["job_id"], "datasets": todo, "around": around})
+    return plan
+
+
+def _tuning_on_grid(place: "dict | None") -> bool:
+    """Whether a job's grid has the current configuration's values
+    (`_tuning_current_place`)."""
+    return place is not None and not place["off"] and not place.get("between")
+
+
 def _render_tuning_sweep(jobs: list[dict]) -> None:
     """Add the datasets stored jobs lack to all of them at once, then sweep them.
 
-    Each job takes the chosen datasets that carry its ticker and that it does
-    not have, swept with its own configuration, grid and cash -- what "Add and
-    sweep" does for one job. The jobs run one after another (`tuning.run_sweep`).
+    One dropdown says how much is replayed on them (since 2026-12-24, the
+    user's: ticking and unticking rows was the only way to sweep the current
+    configurations alone): the pairs' current configurations, those and the
+    combinations next to them on each job's grid (`tuning.add_neighborhood`),
+    or each job's whole grid -- what "Add and sweep" does for one job. The jobs
+    run one after another (`tuning.run_sweep`), and the table lists what will.
 
     A pair's current configuration no job's grid holds is a row of its own
-    (`base_replays.sweep_plan`): its job having the dataset says nothing about
-    it, and Insights reads that configuration's replays only.
+    under "Whole grid" too (`base_replays.sweep_plan`): its job having the
+    dataset says nothing about it, and Insights reads that configuration's
+    replays only.
     """
     agent_note(
-        "Adds datasets the tuning jobs don't have yet to every job that can take them — "
-        "a dataset goes to the jobs whose ticker it carries — and sweeps each with its own "
-        "configuration, grid and cash, as **Add and sweep** on a job's results does. "
-        "The jobs run one at a time, each on its own workers. A pair whose *current* "
-        "configuration no job's grid holds has a row for it too, one replay a dataset: "
-        "Insights shows a pair off replays of its current configuration, not of its job's "
-        "grid."
+        "Replays datasets the tuning jobs don't have yet, one job at a time, each on its own "
+        "workers. **What to sweep** says how much of them: **Current configuration** is one "
+        "replay a dataset for each pair, what Insights shows. **Current configuration "
+        "neighborhood** adds the combinations one step away on every parameter of each tuning "
+        "job whose grid has it; the job keeps such a dataset apart from its others, and a "
+        "switch on its results counts it. **Whole grid** adds the dataset to every job whose "
+        "ticker it carries and sweeps all of its combinations, as **Add and sweep** on a "
+        "job's results does, without replaying again what a neighborhood sweep already did."
     )
     queue = sim_tuning.get_sweep()
     described = job_descriptions.descriptions(jobs)
@@ -1219,22 +1284,30 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
         ))
     # In the results picker's order.
     stored = sorted((j for j in jobs if not sim_tuning.is_derived(j)), key=_tuning_job_order)
+    by_id = {j["job_id"]: j for j in stored}
     by_name = {d.name: d for d in sim_data.list_datasets()}
-    specs = {name: _tuning_dataset_spec(d) for name, d in by_name.items()}
     bases = ml_summary.stored_bases()
-    of_bases = base_replays.sweep_plan(
-        base_replays.pending(ml_summary.base_series(stored, bases), list(by_name.values()), bases),
-        stored,
+    scope = st.selectbox(
+        "What to sweep", list(_TUNE_SWEEP_SCOPES), format_func=_TUNE_SWEEP_SCOPES.get,
+        key="tune_sweep_scope",
+        help="**Current configuration**: only what each pair is set to now, a minute or so. "
+        "**Current configuration neighborhood**: that and the combinations one step away on "
+        "each parameter of its tuning jobs. **Whole grid**: every combination of every "
+        "tuning job, which takes hours.",
     )
-    lacking = {
-        d["name"] for item in of_bases + sim_tuning.sweep_plan(stored, list(specs.values()))
-        for d in item["datasets"]
+    places = {} if scope != _SWEEP_AROUND else {
+        job_id: _tuning_current_place(job["spec"], job["spec"]["axes"])
+        for job_id, job in by_id.items()
     }
+    specs = [_tuning_dataset_spec(d) for d in by_name.values()]
+    everything = _tuning_sweep_plan(
+        scope, stored, specs,
+        base_replays.pending(ml_summary.base_series(stored, bases), list(by_name.values()), bases),
+        places,
+    )
+    lacking = {d["name"] for item in everything for d in item["datasets"]}
     if not lacking:
-        st.caption(
-            "Every tuning job has every stored dataset that carries its ticker, and every "
-            "current configuration is replayed on them."
-        )
+        st.caption(_TUNE_SWEEP_NOTHING[scope])
         return
     # Newest first, the newest picked: the weekly case is one new week.
     options = sorted(lacking, key=lambda n: (str(by_name[n].end), n), reverse=True)
@@ -1243,64 +1316,55 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
         format_func=lambda n: _tuning_describe_dataset(by_name[n]),
         # A new set of options draws a fresh widget, back on the newest.
         key="tune_sweep_datasets_" + hashlib.sha1("|".join(options).encode()).hexdigest()[:8],
-        help="Every stored dataset at least one job lacks, or at least one current "
-        "configuration has not been replayed on. A job takes those of them that carry its ticker.",
+        help="Every stored dataset that something in **What to sweep** has not been replayed "
+        "on. A job or a pair takes those of them that carry its ticker.",
     )
     if not chosen:
         st.caption("Pick a dataset to sweep.")
         return
-    # The current configurations first: a minute's work, against the jobs' hours.
     plan = [
-        {**item, "datasets": todo} for item in of_bases
+        {**item, "datasets": todo} for item in everything
         if (todo := [d for d in item["datasets"] if d["name"] in chosen])
-    ] + sim_tuning.sweep_plan(stored, [specs[n] for n in chosen])
-    keys = [_tuning_sweep_key(item) for item in plan]
-    by_id = {j["job_id"]: j for j in stored}
+    ]
     signature = sim_results.store_signature()
-    costs = {}
+    rows = []
+    replays = reused = seconds = 0
     for item in plan:
         if item.get("base"):
             count = len(item["datasets"])
-            costs[_tuning_sweep_key(item)] = {
-                "replays": count, "reused": 0, "note": "",
-                "seconds": base_replays.estimate_seconds(count),
-            }
-            continue
-        job = by_id[item["job_id"]]
-        key = json.dumps(
-            [job["job_id"], job["status"], job.get("progress"), job["spec"]],
-            sort_keys=True, default=str,
-        )
-        costs[item["job_id"]] = _tuning_sweep_cost(
-            key, json.dumps(item["datasets"], sort_keys=True), signature, job,
-        )
-    frame = pd.DataFrame(
-        [
-            {
-                "key": key,
-                "Sweep": True,
-                "Job": _tuning_sweep_name(item, {}) if item.get("base")
-                else _tuning_short_label(by_id[item["job_id"]]),
-                "About": "What Insights shows; no tuning job's grid holds it"
-                if item.get("base") else _tuning_about(by_id[item["job_id"]], described),
-                "Adds": ", ".join(d["name"] for d in item["datasets"]),
-                "Replays": costs[key]["replays"],
-                "Time": _tuning_duration(costs[key]["seconds"], short=True),
-                "Note": costs[key]["note"],
-            }
-            for key, item in zip(keys, plan)
-        ]
-    ).set_index("key")
-    digest = hashlib.sha1(
-        json.dumps([[k, [d["name"] for d in i["datasets"]]] for k, i in zip(keys, plan)]).encode()
-    ).hexdigest()[:8]
-    edited = st.data_editor(
-        frame, key=f"tune_sweep_jobs_{digest}", hide_index=True,
-        disabled=[c for c in frame.columns if c != "Sweep"],
+            name = _tuning_sweep_name(item, {})
+            about = "What Insights shows" + (
+                "; no tuning job's grid holds it" if scope == _SWEEP_GRID else ""
+            )
+            cost = {"replays": count, "reused": 0, "note": "",
+                    "seconds": base_replays.estimate_seconds(count)}
+        else:
+            job = by_id[item["job_id"]]
+            name = _tuning_short_label(job)
+            about = _tuning_about(job, described)
+            key = json.dumps(
+                [job["job_id"], job["status"], job.get("progress"), job["spec"]],
+                sort_keys=True, default=str,
+            )
+            cost = _tuning_sweep_cost(
+                key, json.dumps(item["datasets"], sort_keys=True),
+                json.dumps(item.get("around")), signature, job,
+            )
+        note = [cost["note"]] if cost["note"] else []
+        if item.get("around"):
+            note.insert(0, _tuning_around_note(places[item["job_id"]]))
+        replays += cost["replays"]
+        reused += cost["reused"]
+        seconds += cost["seconds"]
+        rows.append({
+            "Job": name, "About": about,
+            "Adds": ", ".join(d["name"] for d in item["datasets"]),
+            "Replays": cost["replays"], "Time": _tuning_duration(cost["seconds"], short=True),
+            "Note": "; ".join(n for n in note if n),
+        })
+    st.dataframe(
+        pd.DataFrame(rows), hide_index=True,
         column_config={
-            "Sweep": st.column_config.CheckboxColumn(
-                "Sweep", help="Untick a row to leave it out of this sweep.", width="small",
-            ),
             "Job": st.column_config.TextColumn(
                 "Job", help="Ticker, model and when the job started (UTC), or the pair whose "
                 "current configuration is replayed on its own.",
@@ -1312,46 +1376,56 @@ def _render_tuning_sweep(jobs: list[dict]) -> None:
             "Adds": st.column_config.TextColumn("Adds"),
             "Replays": st.column_config.NumberColumn(
                 "Replays", format="%d",
-                help="Its grid plus the baseline on every added dataset, less what the run "
-                "store already answers; a stopped job's own holes too.",
+                help="What is asked for on every added dataset — the job's whole grid and its "
+                "baseline, or the current configuration's neighborhood — less what is already "
+                "replayed; a stopped job's own holes too.",
             ),
             "Time": st.column_config.TextColumn("Time", help="A rough guide, not a promise."),
             "Note": st.column_config.TextColumn("Note"),
         },
     )
-    picked = [item for item in plan if bool(edited["Sweep"].get(_tuning_sweep_key(item)))]
-    replays = sum(costs[_tuning_sweep_key(i)]["replays"] for i in picked)
-    reused = sum(costs[_tuning_sweep_key(i)]["reused"] for i in picked)
-    seconds = sum(costs[_tuning_sweep_key(i)]["seconds"] for i in picked)
+    if scope == _SWEEP_AROUND:
+        added = [d for d in specs if d["name"] in chosen]
+        off = [
+            _tuning_short_label(job, described) for job in stored
+            if not _tuning_on_grid(places[job["job_id"]])
+            and sim_tuning.missing_datasets(job, added)
+        ]
+        if off:
+            st.caption(
+                f"Left out, as the current configuration is not on their grid: {'; '.join(off)}."
+            )
     waiting = any(j["status"] == sim_tuning.RUNNING for j in stored)
-    if picked:
-        st.caption(
-            f"{replays:,} replays over {_tuning_sweep_size(picked)}"
-            + (f", {reused:,} more already in the run store" if reused else "")
-            + f" · {_tuning_duration(seconds)}, one after another."
-            + (" It starts once the tuning job running now finishes." if waiting else "")
-        )
+    size = _tuning_sweep_size(plan)
+    st.caption(
+        f"{replays:,} replays over {size}"
+        + (f", {reused:,} more already in the run store" if reused else "")
+        + f" · {_tuning_duration(seconds)}, one after another."
+        + (" It starts once the tuning job running now finishes." if waiting else "")
+    )
     if st.button(
-        f"Sweep {_tuning_sweep_size(picked)}",
-        icon=":material/play_arrow:", type="primary", key="tune_sweep_go",
-        disabled=not picked,
+        f"Sweep {size}", icon=":material/play_arrow:", type="primary", key="tune_sweep_go",
     ):
         try:
-            sim_tuning.start_sweep(picked)
+            sim_tuning.start_sweep(plan)
         except ValueError as exc:
             st.error(str(exc))
         else:
-            st.toast(
-                f"Sweeping {', '.join(chosen)} over {_tuning_sweep_size(picked)}",
-                icon=":material/playlist_add:",
-            )
+            st.toast(f"Sweeping {', '.join(chosen)} over {size}", icon=":material/playlist_add:")
             st.rerun()
 
 
-def _tuning_sweep_key(item: dict) -> str:
-    """A sweep item's row in the table: its job, or its pair."""
-    base = item.get("base")
-    return f"base:{base['model_key']}:{base['ticker']}" if base else item["job_id"]
+def _tuning_around_note(place: dict) -> str:
+    """What to know of a neighborhood whose job keeps other settings than the
+    current configuration's (`_tuning_current_place`), or "". The days off are
+    no difference in what is replayed: they are left out on reading."""
+    count = sum(1 for d in place["differ"] if d != "Sit out these sessions")
+    if not count:
+        return ""
+    return (
+        f"{count} setting{'s' if count != 1 else ''} it does not tune "
+        f"differ{'' if count != 1 else 's'} from the current configuration"
+    )
 
 
 def _tuning_dataset_spec(dataset) -> dict:
@@ -3818,9 +3892,15 @@ def _render_tuning_dataset_controls(job: dict) -> None:
             sim_tuning.resume(job_id, runs=stored_runs())
             st.toast("Tuning job resumed", icon=":material/tune:")
             st.rerun()
-        if len(names) > 1:
+        # A job keeps at least one dataset of its own; one swept only around the
+        # current configuration can always go.
+        removable = [
+            *(names if len(names) > 1 else ()),
+            *(d["name"] for d in sim_tuning.chronological(sim_tuning.partial_datasets(spec))),
+        ]
+        if removable:
             with st.popover("Remove a dataset", icon=":material/remove:"):
-                dropped = st.selectbox("Dataset", names, key=f"tune_remove_{job_id}")
+                dropped = st.selectbox("Dataset", removable, key=f"tune_remove_{job_id}")
                 st.caption(
                     "Its cells are dropped and the sum and the best options are re-read "
                     "from the rest; nothing is replayed. Adding it back sweeps it again, except "
@@ -3838,13 +3918,51 @@ def _render_tuning_dataset_controls(job: dict) -> None:
         prior = sim_tuning.prior_cells(spec, stored_runs(), [added])
         minutes = sim_tuning.estimated_seconds(spec, prior, [added]) / 60.0
         found = len(prior[added["name"]])
+        # What a sweep around the current configuration did is not done again.
+        swept = len(job["cells"].get(added["name"]) or ())
         st.caption(
-            f"Adding `{chosen.name}` is {len(sim_tuning.combos(spec)) + 1} replays"
+            f"Adding `{chosen.name}` is {len(sim_tuning.combos(spec)) + 1 - swept} replays"
             + (f", {found} of them already in the run store" if found else "")
             + " · " + ("under a minute" if minutes < 1 else f"roughly {minutes:.0f} min")
             + f" with {spec.get('workers') or 1} worker"
             + ("s" if int(spec.get("workers") or 1) != 1 else "") + "."
         )
+
+
+def _render_tuning_partial(job: dict) -> dict:
+    """The datasets a job has swept only around the current configuration
+    (`tuning.partial_datasets`), one switch each; returns the job as the rest
+    of its results read it.
+
+    Off to begin with: a combination is summed once every dataset has replayed
+    it, so counting one leaves only the combinations swept there -- a close-up
+    of the grid (`tuning.with_partial`), where the job otherwise reads whole.
+    """
+    spec = job["spec"]
+    partial = sim_tuning.chronological(sim_tuning.partial_datasets(spec))
+    if not partial:
+        return job
+    sizes = {d["name"]: len(d["combos"]) for d in partial}
+    total = len(sim_tuning.combos(spec))
+    counted = st.pills(
+        "Swept only around the current configuration", list(sizes), selection_mode="multi",
+        format_func=lambda n: f"{n} · {sizes[n]:,} of {total:,} combinations",
+        # Other datasets draw a fresh widget, with none of them counted.
+        key=f"tune_partial_{job['job_id']}_"
+        + hashlib.sha1("|".join(sizes).encode()).hexdigest()[:8],
+        help="Not counted below until switched on. Everything below is then read over the "
+        "combinations swept on every dataset: the current configuration and those next to it. "
+        "**Add and sweep** above fills in the rest of the grid.",
+    )
+    read = sim_tuning.with_partial(job, counted)
+    if counted and read is job:
+        st.caption("No combination was swept on all of these, so none of them is counted.")
+    elif counted:
+        st.caption(
+            f":material/filter_alt: Counting {', '.join(counted)}: everything below is over the "
+            f"{len(sim_tuning.combos(read['spec'])):,} combinations swept on every dataset."
+        )
+    return read
 
 
 def _tuning_on_job(key: str) -> None:
@@ -3951,6 +4069,15 @@ def _render_tuning_results(jobs: list[dict]) -> None:
     )
     if job["status"] not in (sim_tuning.RUNNING, sim_tuning.DERIVED):
         _render_tuning_dataset_controls(job)
+    # `spec` stays the job as submitted; what is read below is `job`'s.
+    whole, job = job, _render_tuning_partial(job)
+    axes = job["spec"]["axes"]
+    # A close-up has fewer values, and the switches below know them by place.
+    close_up = "" if job is whole else (
+        "_near" + hashlib.sha1(json.dumps(axes).encode()).hexdigest()[:8]
+    )
+    names = sim_tuning.dataset_names(job["spec"], by_date=True)
+    members = sim_tuning.grid_members(job["spec"])
     # From here on the job is read without the special sessions switched off
     # there: the options, the heatmaps and the configuration.
     job = _render_tuning_special_days(job)
@@ -4025,7 +4152,8 @@ def _render_tuning_results(jobs: list[dict]) -> None:
     shown = _tuning_axes_picker(axes, key=f"tune_axes_{job_id}")
     place = _tuning_current_place(job["spec"], axes)
     view = _tuning_view_picker(
-        shown, marks, key=f"tune_view_{job_id}", current=(place or {}).get("overrides")
+        shown, marks, key=f"tune_view_{job_id}{close_up}",
+        current=(place or {}).get("overrides"),
     )
     # An Average square is several configurations at once, so it cannot be one.
     clickable = sim_tuning.SLICE_MEAN not in view
@@ -4038,7 +4166,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
             _tuning_view_heatmap(
                 sim_tuning.summed_cells(job), shown, marks,
                 f"Sum of all {len(names)} datasets", view, clickable=clickable,
-                members=sim_tuning.grid_members(spec),
+                members=members,
             ),
         )
     else:
@@ -4046,7 +4174,7 @@ def _render_tuning_results(jobs: list[dict]) -> None:
             f"tune_heat_{job_id}_0",
             _tuning_view_heatmap(
                 job["cells"].get(names[0]) or [], shown, marks, f"{prefix}{names[0]}", view,
-                clickable=clickable, members=sim_tuning.grid_members(spec),
+                clickable=clickable, members=members,
             ),
         )
     _render_tuning_charts([heat], job_id=job_id if clickable else None)

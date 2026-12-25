@@ -25,7 +25,9 @@ over it, and the sum and the pick are re-read. A dataset can be dropped again
 (`remove_dataset`), which costs no replay at all. The same chore over every job
 at once is a *sweep* (`start_sweep`): one detached process adds the datasets
 each job lacks and runs the jobs one after another, the base configurations
-no job replays first.
+no job replays first. A sweep need not be the whole grid: it can take only the
+pairs' current configurations, or only the squares next to them
+(`neighborhood`), which a job keeps beside its datasets (`partial_datasets`).
 
 Jobs written before this (2026-09-26) had exactly two datasets, a *tune* and a
 *test* one, under `spec.tune_dataset` / `spec.test_dataset`. `_upgrade` reads
@@ -671,6 +673,36 @@ def grid_members(spec: dict) -> "set[str] | None":
     return {overrides_key(o) for o in combos(spec)} if spec.get("grids") else None
 
 
+def _steps(axes: "list[dict]") -> "list[tuple[int, ...]]":
+    """The offsets from a cell to its neighbourhood, itself included: one step
+    either way along every axis, diagonals too.
+
+    A neighbour only means something where a step along the axis is a small
+    change in the same setting. It is on a numeric axis -- 0.35 is nearly
+    0.30 -- and it is not on a set of rules, where the order is only the one
+    the form lists them in. So a choice axis offers no offsets and a
+    neighbourhood stays within one rule.
+    """
+    return list(product(*(
+        (-1, 0, 1) if axis["name"] in TUNABLES else (0,) for axis in axes
+    )))
+
+
+def neighborhood(spec: dict, around: dict) -> "list[dict]":
+    """The combinations of a job's grid at `around` and next to it (`_steps`),
+    in grid order; none if `around` is not one of them."""
+    axes = spec["axes"]
+    try:
+        here = _position({"overrides": around}, axes)
+    except (KeyError, ValueError):
+        return []  # a value the grid does not have
+    cells = {_position({"overrides": o}, axes): o for o in combos(spec)}
+    if here not in cells:
+        return []  # between the ranges of a merged job's grids
+    near = {tuple(p + step for p, step in zip(here, steps)) for steps in _steps(axes)}
+    return [o for position, o in cells.items() if position in near]
+
+
 def make_config(base: dict, overrides: dict) -> AppleTraderConfig:
     """The base configuration with one cell's values on top (may raise ValueError).
 
@@ -1143,12 +1175,14 @@ def prior_cell(
 
 
 def prior_cells(
-    spec: dict, runs: "list[dict] | None" = None, datasets: "list[dict] | None" = None
+    spec: dict, runs: "list[dict] | None" = None, datasets: "list[dict] | None" = None,
+    asked: "list[dict] | None" = None,
 ) -> "dict[str, dict[str, dict]]":
     """Every cell of this job's grid the run store already answers.
 
     Returns `{dataset name: {overrides_key: cell}}` for `datasets` (default:
-    every dataset of the job), with the baseline under `overrides_key({})`.
+    every dataset of the job), with the baseline under `overrides_key({})` --
+    or for the combinations `asked` only, without it.
 
     Nothing here runs a replay, so this is cheap enough for the form to call on
     every rerun -- it parses the store (cached upstream) and scores the records
@@ -1165,9 +1199,9 @@ def prior_cells(
     index = index_runs(runs)
     if not index:
         return found
-    cells = combos(spec)
+    cells = [*combos(spec), {}] if asked is None else asked
     for dataset in datasets:
-        for overrides in [*cells, {}]:
+        for overrides in cells:
             cell = prior_cell(index, spec, dataset, overrides)
             if cell is not None:
                 found[dataset["name"]][overrides_key(overrides)] = cell
@@ -1476,14 +1510,8 @@ def pick_best(
         return None
     by_position = {_position(c, axes): c for c in scored}
 
-    # A neighbour only means something where a step along the axis is a small
-    # change in the same setting. It is on a numeric axis -- 0.35 is nearly
-    # 0.30 -- and it is not on a set of rules, where the order is only the one
-    # the form lists them in. So a choice axis offers no offsets and the
-    # plateau is read within each rule rather than smeared across them.
-    offsets = list(product(*(
-        (-1, 0, 1) if axis["name"] in TUNABLES else (0,) for axis in axes
-    )))
+    # Within each rule of a choice axis, never smeared across them (`_steps`).
+    offsets = _steps(axes)
 
     def plateau(cell: dict) -> float:
         here = _position(cell, axes)
@@ -1814,6 +1842,86 @@ def dataset_names(spec: dict, by_date: bool = False) -> "list[str]":
     `by_date`, oldest first (`chronological`), the order they are shown in."""
     datasets = spec.get("datasets") or ()
     return [d["name"] for d in (chronological(datasets) if by_date else datasets)]
+
+
+# --- datasets swept only around the current configuration --------------------
+#
+# A job's whole grid on a new week is hours of replays; the squares next to the
+# current configuration are minutes, and say whether it still sits well. A
+# dataset swept that way cannot be one of the job's: a combination is summed
+# once every dataset has replayed it (`combine`), so the rest of the heatmap
+# would go blank. It is kept beside them instead, in `spec["partial"]` -- the
+# dataset with the `combos` asked for on it -- its cells with the others'. The
+# job reads as it did until `with_partial` counts it, and sweeping the whole
+# grid on it later (`add_datasets`) replays only what is left.
+
+
+def partial_datasets(spec: dict) -> "list[dict]":
+    """The datasets a job has swept for some of its combinations only, each
+    with those `combos`, in the order they were added."""
+    return list(spec.get("partial") or ())
+
+
+def _asked(spec: dict) -> "list[tuple[dict, list[dict], bool]]":
+    """What a job replays, dataset by dataset: (dataset, combinations, whether
+    its base configuration too) -- the whole grid and the base on each of its
+    datasets, only the combinations asked for on a partial one."""
+    cells = combos(spec)
+    return [
+        *((d, cells, True) for d in spec.get("datasets") or ()),
+        *((d, d["combos"], False) for d in partial_datasets(spec)),
+    ]
+
+
+def with_partial(record: dict, names) -> dict:
+    """The job read over its partial datasets `names` too, on the combinations
+    swept on all of them: its grid cut down to those, so every square of it has
+    a sum. The stored record is not touched, and it comes back as it is with
+    no such dataset, or none of whose combinations were swept on them all."""
+    spec = record["spec"]
+    counted = [d for d in partial_datasets(spec) if d["name"] in set(names)]
+    if not counted:
+        return record
+    shared = set.intersection(*({overrides_key(o) for o in d["combos"]} for d in counted))
+    if not shared:
+        return record
+    key = ("with_partial", tuple(d["name"] for d in counted))
+    return _kept_view(record, key, lambda: _with_partial(record, counted, shared))
+
+
+def _with_partial(record: dict, counted: "list[dict]", shared: "set[str]") -> dict:
+    """`with_partial` worked out afresh, with its summed grid as `_summed`."""
+    spec = record["spec"]
+    kept = [o for o in combos(spec) if overrides_key(o) in shared]
+    axes = [
+        {**axis, "values": [v for v in axis["values"] if any(o[axis["name"]] == v for o in kept)]}
+        for axis in spec["axes"]
+    ]
+    view = {k: v for k, v in spec.items() if k not in ("partial", "grids")}
+    view["axes"] = axes
+    if len(kept) < cell_count(axes):
+        # Not every combination of those values: each kept one a grid of its own.
+        view["grids"] = [
+            [{"name": a["name"], "values": [o[a["name"]]]} for a in axes] for o in kept
+        ]
+    view["datasets"] = [
+        *spec["datasets"], *({k: v for k, v in d.items() if k != "combos"} for d in counted)
+    ]
+    names = dataset_names(view)
+    out = {
+        **record,
+        "spec": view,
+        "cells": {
+            name: [c for c in record["cells"].get(name) or ()
+                   if overrides_key(c["overrides"]) in shared]
+            for name in names
+        },
+        "baseline": {name: (record.get("baseline") or {}).get(name) for name in names},
+    }
+    summed = _summed_cells(out)
+    _pick_into(out, summed)
+    out["_summed"] = summed
+    return out
 
 
 def _cells_by_key(record: dict, name: str) -> "dict[str, dict]":
@@ -2166,13 +2274,20 @@ def _pick_into(record: dict, summed: "list[dict]") -> dict:
 
 def missing_replays(record: dict) -> int:
     """How many replays the record still has no answer for, over all datasets."""
-    keys = [overrides_key(c) for c in combos(record["spec"])]
-    missing = 0
-    for name in dataset_names(record["spec"]):
-        have = _cells_by_key(record, name)
-        missing += sum(1 for key in keys if key not in have)
-        missing += (record.get("baseline") or {}).get(name) is None
-    return missing
+    return sum(len(keys) for _, keys in _holes(record))
+
+
+def _holes(record: dict) -> "list[tuple[dict, set[str]]]":
+    """(dataset, the `overrides_key`s it has no answer for) for each dataset the
+    record asks any of (`_asked`), the baseline under `overrides_key({})`."""
+    out = []
+    for dataset, cells, with_base in _asked(record["spec"]):
+        have = _cells_by_key(record, dataset["name"])
+        keys = {key for c in cells if (key := overrides_key(c)) not in have}
+        if with_base and (record.get("baseline") or {}).get(dataset["name"]) is None:
+            keys.add(overrides_key({}))
+        out.append((dataset, keys))
+    return out
 
 
 # --- the job store ----------------------------------------------------------
@@ -2447,6 +2562,9 @@ def _answered(record: dict) -> int:
     return sum(
         len(record["cells"].get(name) or ()) + (record["baseline"].get(name) is not None)
         for name in dataset_names(record["spec"])
+    ) + sum(
+        overrides_key(o) in _cells_by_key(record, d["name"])
+        for d in partial_datasets(record["spec"]) for o in d["combos"]
     )
 
 
@@ -2512,8 +2630,9 @@ def delete_job(job_id: str) -> None:
 
 
 def total_replays(spec: dict) -> int:
-    """How many replays a job runs: the grid plus the baseline, on every dataset."""
-    return (len(combos(spec)) + 1) * len(spec.get("datasets") or ())
+    """How many replays a job runs: the grid plus the baseline, on every dataset,
+    and the combinations asked for on each partial one."""
+    return sum(len(cells) + with_base for _, cells, with_base in _asked(spec))
 
 
 def validate(spec: dict) -> "str | None":
@@ -2563,13 +2682,18 @@ def validate(spec: dict) -> "str | None":
     return None
 
 
-def _seed(record: dict, runs: "list[dict] | None", datasets: "list[dict]") -> int:
-    """Fill the record's holes on `datasets` from the run store; how many it filled.
+def _seed(
+    record: dict, runs: "list[dict] | None", datasets: "list[dict]",
+    asked: "list[dict] | None" = None,
+) -> int:
+    """Fill the record's holes on `datasets` from the run store -- those of the
+    combinations `asked`, by default the whole grid's and the baselines; how
+    many it filled.
 
     A cell or baseline the record already holds is never replaced -- it is the
     same replay either way, and the one on the record is the one on screen.
     """
-    prior = prior_cells(record["spec"], runs, datasets)
+    prior = prior_cells(record["spec"], runs, datasets, asked)
     base_key = overrides_key({})
     filled = 0
     for dataset in datasets:
@@ -2685,23 +2809,74 @@ def add_datasets(
     job_id: str, datasets: "list[dict]", runs: "list[dict] | None" = None,
     launch: bool = True,
 ) -> dict:
-    """`add_dataset` for several datasets at once: one restart sweeps them all."""
+    """`add_dataset` for several datasets at once: one restart sweeps them all.
+
+    One the job had swept in part (`partial_datasets`) keeps those cells: only
+    the rest of the grid is replayed."""
     record = _editable(job_id)
     spec = {**record["spec"], "datasets": [*record["spec"]["datasets"], *datasets]}
+    names = {d["name"] for d in datasets}
+    before = partial_datasets(spec)
+    _set_partial(spec, [d for d in before if d["name"] not in names])
     problem = validate(spec)
     if problem:
         raise ValueError(problem)
     record["spec"] = spec
     for dataset in datasets:
-        record["cells"][dataset["name"]] = []
-        record["baseline"][dataset["name"]] = None
+        name = dataset["name"]
+        swept = any(d["name"] == name for d in before)
+        record["cells"][name] = list(record["cells"].get(name) or ()) if swept else []
+        record["baseline"][name] = None
     return _restart(record, _seed(record, runs, datasets), launch)
+
+
+def _set_partial(spec: dict, partial: "list[dict]") -> None:
+    """Set `spec`'s partial datasets in place; none leaves no trace of them."""
+    if partial:
+        spec["partial"] = partial
+    else:
+        spec.pop("partial", None)
+
+
+def add_neighborhood(
+    job_id: str, datasets: "list[dict]", around: dict,
+    runs: "list[dict] | None" = None, launch: bool = True,
+) -> dict:
+    """Sweep the squares at and next to `around` (`neighborhood`) over datasets
+    the job does not have, kept beside its own (`partial_datasets`).
+
+    A dataset swept so before, around another configuration say, keeps what it
+    has and gains the combinations it lacks.
+    """
+    record = _editable(job_id)
+    spec = dict(record["spec"])
+    asked = neighborhood(spec, around)
+    if not asked:
+        raise ValueError("the configuration is not on the job's grid")
+    problem = validate({**spec, "datasets": [*spec["datasets"], *datasets]})
+    if problem:
+        raise ValueError(problem)
+    order = [overrides_key(o) for o in combos(spec)]
+    partial = {d["name"]: d for d in partial_datasets(spec)}
+    for dataset in datasets:
+        name = dataset["name"]
+        found = {
+            overrides_key(o): o for o in [*(partial.get(name) or {}).get("combos", ()), *asked]
+        }
+        partial[name] = {**dataset, "combos": [found[key] for key in order if key in found]}
+        record["cells"].setdefault(name, [])
+    _set_partial(spec, list(partial.values()))
+    record["spec"] = spec
+    return _restart(record, _seed(record, runs, datasets, asked), launch)
 
 
 def resume(job_id: str, runs: "list[dict] | None" = None, launch: bool = True) -> dict:
     """Replay whatever a stopped or failed job, or an upgraded one, still lacks."""
     record = _editable(job_id)
-    return _restart(record, _seed(record, runs, record["spec"]["datasets"]), launch)
+    reused = _seed(record, runs, record["spec"]["datasets"])
+    for dataset in partial_datasets(record["spec"]):
+        reused += _seed(record, runs, [dataset], dataset["combos"])
+    return _restart(record, reused, launch)
 
 
 def remove_dataset(job_id: str, name: str) -> dict:
@@ -2710,17 +2885,21 @@ def remove_dataset(job_id: str, name: str) -> dict:
     Nothing is replayed. The dropped cells are gone with it -- adding the
     dataset back sweeps it again, except where the run store answers a cell.
     A job keeps at least one dataset; deleting the job is the way to lose that.
+    One swept in part only (`partial_datasets`) can always go.
     """
     record = _editable(job_id)
     names = dataset_names(record["spec"])
-    if name not in names:
+    partial = partial_datasets(record["spec"])
+    swept_in_part = any(d["name"] == name for d in partial)
+    if name not in names and not swept_in_part:
         raise ValueError(f"{name} is not a dataset of this job.")
-    if len(names) == 1:
+    if len(names) == 1 and not swept_in_part:
         raise ValueError("A job needs at least one dataset — delete the job instead.")
     record["spec"] = {
         **record["spec"],
         "datasets": [d for d in record["spec"]["datasets"] if d["name"] != name],
     }
+    _set_partial(record["spec"], [d for d in partial if d["name"] != name])
     record["cells"].pop(name, None)
     record["baseline"].pop(name, None)
     record["progress"] = {
@@ -2809,6 +2988,30 @@ def _union_values(name: str, lists: "list[list]") -> list:
                                        choice.options.index(v) if v in choice.options else 0))
 
 
+def _same_tape(first: dict, second: dict) -> bool:
+    """Whether two datasets are the same sessions of the same tape."""
+    return (sorted(first.get("days") or ()), first.get("feed")) == (
+        sorted(second.get("days") or ()), second.get("feed")
+    )
+
+
+def _merged_partial(jobs: "list[dict]", order: "list[str]") -> "list[dict]":
+    """The jobs' partial datasets together, each asked every combination any of
+    them asked of it, with the axes in `order`. One an earlier job has under
+    the same name over other sessions or another tape is left out."""
+    out: "dict[str, dict]" = {}
+    for job in jobs:
+        for dataset in partial_datasets(job["spec"]):
+            kept = out.setdefault(dataset["name"], {**dataset, "combos": []})
+            if not _same_tape(kept, dataset):
+                continue
+            have = {overrides_key(o) for o in kept["combos"]}
+            kept["combos"] += [
+                {n: o[n] for n in order} for o in dataset["combos"] if overrides_key(o) not in have
+            ]
+    return list(out.values())
+
+
 def _merged(survivor: dict, others: "list[dict]") -> dict:
     """`survivor` over its grids and the others', with every cell it lacks
     taken from them. Its own cells and baselines stay where it has them --
@@ -2827,11 +3030,19 @@ def _merged(survivor: dict, others: "list[dict]") -> dict:
     merged_spec["axes"] = axes
     if len(grids) > 1:
         merged_spec["grids"] = grids
+    partial = _merged_partial((survivor, *others), order)
+    _set_partial(merged_spec, partial)
     names = dataset_names(spec)
-    cells = {name: list(survivor["cells"].get(name) or ()) for name in names}
+    cells = {
+        name: list(survivor["cells"].get(name) or ())
+        for name in [*names, *(d["name"] for d in partial)]
+    }
     baseline = dict(survivor.get("baseline") or {})
     for other in others:
-        for name in names:
+        theirs = {d["name"]: d for d in partial_datasets(other["spec"])}
+        shared = [d["name"] for d in partial
+                  if d["name"] in theirs and _same_tape(d, theirs[d["name"]])]
+        for name in [*names, *shared]:
             at = {overrides_key(c["overrides"]): i for i, c in enumerate(cells[name])}
             for cell in other["cells"].get(name) or ():
                 # In the survivor's axis order, which the tables list them in.
@@ -2846,10 +3057,10 @@ def _merged(survivor: dict, others: "list[dict]") -> dict:
                 elif is_scored(cell) and not is_scored(cells[name][at[key]]) \
                         and "invalid" not in cells[name][at[key]]:
                     cells[name][at[key]] = cell
-            if baseline.get(name) is None:
+            if name in names and baseline.get(name) is None:
                 baseline[name] = (other.get("baseline") or {}).get(name)
     position = {overrides_key(o): i for i, o in enumerate(combos(merged_spec))}
-    for name in names:
+    for name in cells:
         cells[name].sort(key=lambda c: position.get(overrides_key(c["overrides"]), len(position)))
     history: "list[dict]" = []
     for entry in [
@@ -3055,28 +3266,46 @@ def sweep_plan(jobs: "list[dict]", datasets: "list[dict]") -> "list[dict]":
     return plan
 
 
-def sweep_cost(job: dict, datasets: "list[dict]", prior: "dict | None" = None) -> dict:
-    """What sweeping `datasets` into this job replays: `{"replays", "reused", "seconds"}`.
+def missing_around(job: dict, datasets: "list[dict]", around: dict) -> "list[dict]":
+    """Those of `datasets` (`missing_datasets`) this job has not swept at and
+    next to `around` (`neighborhood`), oldest first; none if it is off its grid."""
+    keys = [overrides_key(o) for o in neighborhood(job["spec"], around)]
+    return [
+        d for d in missing_datasets(job, datasets)
+        if any(key not in _cells_by_key(job, d["name"]) for key in keys)
+    ]
 
-    `prior` is `prior_cells`' answer for those datasets. A stopped job's own
+
+def sweep_cost(
+    job: dict, datasets: "list[dict]", prior: "dict | None" = None,
+    around: "dict | None" = None,
+) -> dict:
+    """What sweeping `datasets` into this job replays: `{"replays", "reused", "seconds"}`
+    -- its whole grid, or with `around` only the squares at and next to it.
+
+    `prior` is `prior_cells`' answer for those datasets. What the job swept of
+    one in part (`partial_datasets`) is not replayed. A stopped job's own
     holes are replayed by the same restart, so they count too -- but not a
     running job's, which its worker fills before the sweep gets to it.
     """
     spec = job["spec"]
-    prior = prior or {}
-    cells = len(combos(spec))
-    reused = sum(len(prior.get(d["name"]) or ()) for d in datasets)
-    replays = (cells + 1) * len(datasets) - reused
-    seconds = estimated_seconds(spec, prior, datasets)
+    asked = [*combos(spec), {}] if around is None else neighborhood(spec, around)
+    keys = {overrides_key(o) for o in asked}
+    replays = reused = sessions = 0
+    for dataset in datasets:
+        left = keys - set(_cells_by_key(job, dataset["name"]))
+        stored = left & set((prior or {}).get(dataset["name"]) or ())
+        reused += len(stored)
+        replays += len(left - stored)
+        sessions += len(left - stored) * len(dataset["days"])
+    workers = max(1, int(spec.get("workers") or 1))
+    seconds = SECONDS_PER_SESSION * sessions / min(workers, max(replays, 1))
     if job.get("status") != RUNNING:
-        keys = [overrides_key(c) for c in combos(spec)]
-        workers = max(1, int(spec.get("workers") or 1))
-        for dataset in spec["datasets"]:
-            have = _cells_by_key(job, dataset["name"])
-            holes = sum(1 for key in keys if key not in have)
-            holes += (job.get("baseline") or {}).get(dataset["name"]) is None
-            replays += holes
-            seconds += SECONDS_PER_SESSION * holes * len(dataset["days"]) / workers
+        swept = {d["name"] for d in datasets}
+        for dataset, holes in _holes(job):
+            count = len(holes - keys if dataset["name"] in swept else holes)
+            replays += count
+            seconds += SECONDS_PER_SESSION * count * len(dataset["days"]) / workers
     return {"replays": replays, "reused": reused, "seconds": seconds}
 
 
@@ -3120,7 +3349,9 @@ def sweep_current(queue: "dict | None") -> "str | None":
 
 def start_sweep(plan: "list[dict]", launch: bool = True) -> dict:
     """Queue `plan` (`sweep_plan`'s shape, `base_replays.sweep_plan`'s items
-    among them) and start the sweep process.
+    among them) and start the sweep process. A job's item with `around` -- a
+    combination of its grid -- sweeps the squares at and next to it only
+    (`add_neighborhood`), not the whole grid.
 
     Raises ValueError while another sweep runs -- two would run their jobs side
     by side, which is what a sweep is there to avoid -- or for an empty plan.
@@ -3138,7 +3369,7 @@ def start_sweep(plan: "list[dict]", launch: bool = True) -> dict:
         "items": [
             {"job_id": item["job_id"], "datasets": list(item["datasets"]),
              "status": SWEEP_WAITING, "detail": None,
-             **({"base": dict(item["base"])} if item.get("base") else {})}
+             **{key: dict(item[key]) for key in ("base", "around") if item.get(key)}}
             for item in plan
         ],
     }
@@ -3268,7 +3499,12 @@ def run_sweep(
             _sweep_bases(queue, progress)
             continue
         job = get_job(item["job_id"])
-        todo = missing_datasets(job, item["datasets"]) if job else []
+        around = item.get("around")
+        todo = (
+            [] if job is None
+            else missing_datasets(job, item["datasets"]) if around is None
+            else missing_around(job, item["datasets"], around)
+        )
         if not todo:
             into = merged_into(item["job_id"]) if job is None else None
             item.update(
@@ -3280,7 +3516,10 @@ def run_sweep(
             progress(f"{item['job_id']}: skipped, {item['detail']}")
             continue
         try:
-            record = add_datasets(item["job_id"], todo, launch=False)
+            record = (
+                add_datasets(item["job_id"], todo, launch=False) if around is None
+                else add_neighborhood(item["job_id"], todo, around, launch=False)
+            )
         except ValueError as exc:
             item.update(status=SWEEP_SKIPPED, detail=str(exc))
             _write_sweep(queue)
@@ -3331,7 +3570,9 @@ def _run_tasks(
     because every child ends up importing torch through the day-range model and
     a forked OpenMP runtime is not something to rely on.
     """
-    by_name = {d["name"]: d for d in spec["datasets"]}
+    by_name = {
+        d["name"]: {k: v for k, v in d.items() if k != "combos"} for d, _, _ in _asked(spec)
+    }
     cash = spec["starting_cash"]
     if workers <= 1:
         for name, kind, overrides in tasks:
@@ -3363,7 +3604,8 @@ def run_job(job_id: str, progress: "Callable[[str], None]" = print) -> dict:
     Only the replays the record does not already hold are run: `submit`,
     `add_dataset` and `resume` seed it with every cell the run store answers,
     and what is left is the holes -- on a new job the whole grid, on an added
-    dataset that dataset's grid, on a resumed job whatever was not reached.
+    dataset that dataset's grid -- or the part of it asked for (`_asked`) --
+    on a resumed job whatever was not reached.
     """
     record = get_job(job_id)
     if record is None:
@@ -3388,12 +3630,13 @@ def run_job(job_id: str, progress: "Callable[[str], None]" = print) -> dict:
         )
 
     tasks = []
-    for name in dataset_names(spec):
+    asked = _asked(spec)
+    for dataset, wanted, with_base in asked:
+        name = dataset["name"]
         record["cells"].setdefault(name, [])
-        record["baseline"].setdefault(name, None)
         have = _cells_by_key(record, name)
-        tasks += [(name, "cell", c) for c in cells if overrides_key(c) not in have]
-        if record["baseline"][name] is None:
+        tasks += [(name, "cell", c) for c in wanted if overrides_key(c) not in have]
+        if with_base and record["baseline"].setdefault(name, None) is None:
             tasks.append((name, BASELINE, {}))
     # A session stored before it was over ends every replay of it early; fetch
     # it whole first if it can be had now (once here, not in every worker).
@@ -3403,7 +3646,7 @@ def run_job(job_id: str, progress: "Callable[[str], None]" = print) -> dict:
         ticker = make_config(spec["base"], {}).ticker
     except (TypeError, ValueError):
         ticker = None  # every cell reports the invalid base itself
-    for dataset in spec["datasets"] if ticker else ():
+    for dataset, _, _ in asked if ticker else ():
         if any(name == dataset["name"] for name, _, _ in tasks):
             sim_data.repair_for_replay(
                 [ticker], [date.fromisoformat(d) for d in dataset["days"]], dataset["feed"],
@@ -3412,7 +3655,7 @@ def run_job(job_id: str, progress: "Callable[[str], None]" = print) -> dict:
     _run_tasks(tasks, spec, workers, on_done)
 
     order = {overrides_key(c): i for i, c in enumerate(cells)}
-    for name in dataset_names(spec):
+    for name in (dataset["name"] for dataset, _, _ in asked):
         record["cells"][name].sort(key=lambda c: order[overrides_key(c["overrides"])])
     refresh_pick(record)
     record.update(status=FINISHED, finished_at=_now_iso())

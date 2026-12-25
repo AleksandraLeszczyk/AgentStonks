@@ -741,6 +741,18 @@ class TestLeftOutDays:
         [series] = ms.base_series(jobs, bases=self.stored(skip))
         return series
 
+    def test_so_is_one_on_a_week_swept_only_around_it(self):
+        """A neighborhood sweep's dataset is none of the job's own
+        (`tuning.partial_datasets`), but its replays are read, special days
+        included."""
+        held = job("a", WEEK1)
+        [week] = job("b", WEEK2)["spec"]["datasets"]
+        held["spec"]["partial"] = [{**week, "name": "w2", "combos": [{"buy_k": 0.5}]}]
+        config = tu.make_config(held["spec"]["base"], {})
+        held["cells"]["w2"] = [{**baseline(WEEK2), "overrides": {"buy_k": config.buy_k}}]
+        s = self.series([held])
+        assert s.daily == {**WEEK1, **WEEK2} and s.left_out == {self.CPI_DAY: ("cpi",)}
+
     def test_a_replay_trading_more_special_days_is_the_bases(self):
         s = self.series([job("a", WEEK2)])
         assert s.source == ms.FROM_BASE and s.job_ids == ["a"]

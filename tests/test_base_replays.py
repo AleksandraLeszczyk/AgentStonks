@@ -348,7 +348,9 @@ def _sweep_section() -> None:
     ml_app._render_tuning_sweep(ml_app.sim_tuning.list_jobs())
 
 
-def test_the_sweep_table_lists_a_base_no_job_replays(monkeypatch):
+@pytest.mark.parametrize("scope", ["current", "around", "grid"])
+def test_the_sweep_table_lists_a_base_no_job_replays(monkeypatch, scope):
+    """Whatever is swept: a session missing on Insights is always offered."""
     from streamlit.testing.v1 import AppTest
 
     from ml_lab import app as ml_app
@@ -361,6 +363,7 @@ def test_the_sweep_table_lists_a_base_no_job_replays(monkeypatch):
     started = []
     monkeypatch.setattr(tu, "start_sweep", lambda plan, launch=True: started.append(plan))
     app = AppTest.from_function(_sweep_section, default_timeout=60).run()
+    app.selectbox[0].set_value(scope).run()
     assert not app.exception, app.exception
     assert app.multiselect[0].value == ["w"]
     button = app.button(key="tune_sweep_go")
@@ -373,7 +376,7 @@ def test_the_sweep_table_lists_a_base_no_job_replays(monkeypatch):
     keep(config_of(stored(0.55)), "w", WEEK1)
     app.run()
     assert not app.multiselect
-    assert any("every current configuration is replayed" in c.value for c in app.caption)
+    assert any("very current configuration is replayed" in c.value for c in app.caption)
 
 
 def _summary_tab() -> None:
