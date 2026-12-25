@@ -1,6 +1,6 @@
 """Last night's option positioning, rebuilt from Alpaca's daily option bars.
 
-Alpaca keeps no history of open interest, and the option inputs two models read
+Alpaca keeps no history of open interest, and the option inputs GoodMoments reads
 -- the near-term walls, dealer gamma, the implied move, put/call volume -- are
 functions of it. FinNotebooks' `HighLow_3m` project rebuilt it per contract as
 the running sum of daily volume weighted by the root of the average trade size,
@@ -10,16 +10,13 @@ yield. This module does the same, from Alpaca's daily option bars cached per
 expiration (`_options_dir`).
 
 It was HighLow_3m's (`highlow3m_model`) until that model was removed from the
-app on 2026-10-20. What it kept is what the models still reading the chain
-need:
-
-* `goodmoments_model` -- prices the same contracts its own notebook's way, from
-  the cached contract list and daily bars (`option_history`).
-* `highlow2_options` (HighLow Chain's HighLow_4h) -- reuses these caches and
-  pricing functions for HighLow2_5m's own tables.
+app on 2026-10-20. What it kept is what the model still reading the options
+needs: `goodmoments_model` prices the same contracts its own notebook's way,
+from the cached contract list and daily bars (`option_history`).
 
 Fast&Furious's stop read `positioning_rows` directly until that model was
-removed on 2026-12-20; the tables stay pinned to HighLow_3m's notebook by
+removed on 2026-12-20, and HighLow Chain's afternoon model built its own tables
+on these caches and pricing functions until 2026-12-25; the tables stay pinned to HighLow_3m's notebook by
 `tests/test_option_positioning.py`.
 
 The mirror contract

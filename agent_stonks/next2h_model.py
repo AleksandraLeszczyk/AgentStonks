@@ -44,7 +44,7 @@ The volatility clock on FOMC days
 On an FOMC day the expected variance of each minute is scaled by the mean, over the FOMC sessions
 before it, of realised over expected variance at that minute (smoothed over 5 minutes, clipped to
 0.5-10; none until three such sessions exist). The pack carries those rows for every FOMC session
-in the notebook's data; the sessions after it (`highlow_window_model.fomc_dates`, the calendar plus
+in the notebook's data; the sessions after it (`fomc_dates`, the calendar plus
 the statements announced since) are measured here from the SIP history, once each, and cached.
 
 The live tape
@@ -842,12 +842,26 @@ def premarket_bars(symbol: str, day: pd.Timestamp, through: int, key: "str | Non
 _fomc_lock = threading.Lock()
 
 
-def fomc_dates() -> pd.DatetimeIndex:
-    """The FOMC statement days: the shock calendar's (the notebook's) plus those announced after
-    it, as HighLow Chain reads them."""
-    from .highlow_window_model import fomc_dates as listed
+# The FOMC statements the shock calendar (`event_days.CALENDAR_PATH`, the notebook's copy) does not
+# list yet: it ends with the notebook's traded week. The Fed's published 2026 schedule; the calendar
+# file is left alone because tuning fingerprints it.
+FOMC_AFTER_CALENDAR = ("2026-10-28", "2026-12-09")
 
-    return listed()
+
+def fomc_dates() -> pd.DatetimeIndex:
+    """The FOMC statement days: the calendar's `fomc` rows known before the open (the notebook's)
+    plus `FOMC_AFTER_CALENDAR`."""
+    from .event_days import CALENDAR_PATH
+
+    try:
+        cal = pd.read_csv(CALENDAR_PATH, parse_dates=["date"])
+        cal["known_before_open"] = cal["known_before_open"].astype(str).str.lower().eq("true")
+        rows = cal[cal["scope"].isin(["ALL"]) & cal["category"].isin(["fomc"]) & cal["known_before_open"]]
+        listed = list(rows["date"].dt.strftime("%Y-%m-%d"))
+    except (OSError, ValueError, KeyError):
+        listed = []
+    days = sorted(set(listed) | set(FOMC_AFTER_CALENDAR))
+    return pd.DatetimeIndex(pd.to_datetime(days), name="date").as_unit("ns")
 
 
 def _fomc_path(symbol: str) -> Path:

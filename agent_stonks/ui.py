@@ -4293,24 +4293,6 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "Alpaca history is cached in `data/minute_tapes/`. The notebook's "
             "separate trading policy lost 9.71% after costs in its paper simulation."
         ),
-        "model_highlow_chain": (
-            "The day-range rules, unchanged, on a forecast that is made again through the "
-            "day.\n\n"
-            "- At 9:35 it is HighLow2's (see that model). From 10:30, at every fifth minute, "
-            "HighLow_1h forecasts the high and low **from then to 13:30**; from 13:30, "
-            "HighLow_4h **from then to the close**. Each replaces the last, and the buy and "
-            "sell levels are rebuilt from it; between them the breach rules move it as usual.\n"
-            "- A window forecast is narrower than a day's — at 13:25 it covers five minutes — "
-            "so the levels under it close in on the price as its window runs out.\n"
-            "- Its distances were never swept: they start from the shared defaults. Sweep "
-            "them on ML Lab's Tuning tab before trusting a number.\n"
-            "- From 10:30 it reads the session as a basic plan shows it (SIP to 15 minutes "
-            "back, IEX since) from Alpaca every five minutes, and for the afternoon last "
-            "night's option table and, on an FOMC day, every FOMC session since 2024 (fetched "
-            "once and cached under `data/highlow_window/`). These are warmed in the background "
-            "at 9:35.\n"
-            "- On a 13:00 half day there are no window forecasts: HighLow2's stands all day."
-        ),
         "model_medianmove": (
             "The day-range rules, unchanged, on no model at all — the baseline the HighLow "
             "models are measured against.\n\n"

@@ -250,7 +250,7 @@ class TestHistory:
 
 class TestRegistry:
     def test_every_highlow_instrument_has_its_baseline(self):
-        for key in (apple_models.HIGHLOW_KEY, apple_models.HIGHLOW2_KEY, apple_models.HIGHLOW_CHAIN_KEY):
+        for key in (apple_models.HIGHLOW_KEY, apple_models.HIGHLOW2_KEY, apple_models.HIGHLOW3_KEY):
             for ticker in apple_models.MODELS[key].tickers:
                 assert apple_models.covers(apple_models.MEDIANMOVE_KEY, ticker), (key, ticker)
         assert apple_models.strategy(apple_models.MEDIANMOVE_KEY) == apple_models.STRATEGY_DAYRANGE

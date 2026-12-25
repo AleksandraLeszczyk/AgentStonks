@@ -32,10 +32,6 @@ Overlays
                      the same way until that model was removed, 2026-10-25.)
 `highlow2_range`     HighLow2's, drawn the same way. See `highlow2_model`.
 `highlow3_range`     HighLow3's AAPL range from the AAPL and QQQ openings.
-`highlow_chain_range` HighLow Chain's: HighLow2's from 9:35, then from 10:30
-                     the window models' forecasts made every five minutes
-                     (HighLow_1h to 13:30, HighLow_4h to the close), stepped
-                     at each, off the same walk. See `highlow_chain_model`.
 `medianmove_range`   MedianMove's: no model, the 9:35 price plus the median
                      move of the last 60 sessions -- the baseline the HighLow
                      ranges are measured against, drawn the same way. See
@@ -129,7 +125,6 @@ TRADER_LEVELS_KEY = "trader_levels"
 HIGHLOW_RANGE_KEY = "highlow_range"
 HIGHLOW2_RANGE_KEY = "highlow2_range"
 HIGHLOW3_RANGE_KEY = "highlow3_range"
-HIGHLOW_CHAIN_RANGE_KEY = "highlow_chain_range"
 MEDIANMOVE_RANGE_KEY = "medianmove_range"
 GOODMOMENTS_SIGNAL_KEY = "goodmoments_signal"
 GOODMOMENTS5_SIGNAL_KEY = "goodmoments5_signal"
@@ -238,24 +233,6 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
         requires=apple_models.get(apple_models.HIGHLOW3_KEY).requires,
         tickers=apple_models.HIGHLOW3_TICKERS,
         models=(apple_models.HIGHLOW3_KEY,),
-    ),
-    HIGHLOW_CHAIN_RANGE_KEY: ModelOverlay(
-        key=HIGHLOW_CHAIN_RANGE_KEY,
-        label="Predicted range (HighLow Chain)",
-        name="HighLow Chain",
-        summary=(
-            "HighLow Chain's forecast: HighLow2's of the session's high and low at 9:35, then "
-            "from 10:30 HighLow_1h's of the high and low from that minute to 13:30, and from "
-            "13:30 HighLow_4h's from that minute to the close, each made again every five "
-            "minutes. A stepped band: it moves at every one of those, and where the session "
-            "trades outside it in between."
-        ),
-        requires=(
-            "LightGBM, the HighLow2, HighLow_1h and HighLow_4h bundles, Alpaca SIP and IEX "
-            "minute history and today's bars, and last night's option table"
-        ),
-        tickers=apple_models.HIGHLOW_CHAIN_TICKERS,
-        models=(apple_models.HIGHLOW_CHAIN_KEY,),
     ),
     MEDIANMOVE_RANGE_KEY: ModelOverlay(
         key=MEDIANMOVE_RANGE_KEY,
@@ -815,9 +792,6 @@ def compute(
         HIGHLOW3_RANGE_KEY: lambda: range_items(
             HIGHLOW3_RANGE_KEY, lambda: highlow_forecast(apple_models.HIGHLOW3_KEY)
         ),
-        HIGHLOW_CHAIN_RANGE_KEY: lambda: range_items(
-            HIGHLOW_CHAIN_RANGE_KEY, lambda: highlow_forecast(apple_models.HIGHLOW_CHAIN_KEY)
-        ),
         MEDIANMOVE_RANGE_KEY: lambda: range_items(
             MEDIANMOVE_RANGE_KEY, lambda: highlow_forecast(apple_models.MEDIANMOVE_KEY)
         ),
@@ -880,7 +854,6 @@ _RANGE_OVERLAYS = {
     apple_models.HIGHLOW_KEY: HIGHLOW_RANGE_KEY,
     apple_models.HIGHLOW2_KEY: HIGHLOW2_RANGE_KEY,
     apple_models.HIGHLOW3_KEY: HIGHLOW3_RANGE_KEY,
-    apple_models.HIGHLOW_CHAIN_KEY: HIGHLOW_CHAIN_RANGE_KEY,
     apple_models.MEDIANMOVE_KEY: MEDIANMOVE_RANGE_KEY,
 }
 
@@ -995,15 +968,7 @@ def _highlow_forecast(
                 f"the first {want} minutes the forecast needs are not here."
             )
         key, secret = credentials or (None, None)
-        if model_key == apple_models.HIGHLOW_CHAIN_KEY:
-            # And the window forecasts made through the last closed bar (a live
-            # buffer's newest row can be the minute still trading), which the
-            # walk swaps in at their decision bars.
-            closed = session[session.index + pd.Timedelta(minutes=1) <= pd.Timestamp(clock.now())]
-            through = int(round(float(closed["minutes_from_open"].iloc[-1]))) if len(closed) else -1
-            forecast = module.forecast_session(bundle, symbol, opening, day, key, secret, through=through)
-        else:
-            forecast = module.forecast_session(bundle, symbol, opening, day, key, secret)
+        forecast = module.forecast_session(bundle, symbol, opening, day, key, secret)
     except Exception as exc:  # a decoration must never take the chart down
         return failed(str(exc))
     return {"forecast": forecast, "made_at": opening.index[-1], "problem": ""}
@@ -1080,12 +1045,6 @@ def _day_range_items(
     # One band rather than a span plus two levels: the span's whole job was to
     # tint between the two lines, which is what a band already does, and three
     # items that must agree bar by bar are three chances to disagree.
-    how = (
-        f"HighLow2's {made_at}, made again every five minutes from 10:30 (HighLow_1h, the "
-        "high and low to 13:30; from 13:30 HighLow_4h, to the close) and revised where the "
-        "session traded outside it"
-        if forecast.get("chain") else f"the {made_at}, revised where the session traded outside it"
-    )
     return (
         [
             _band(
@@ -1093,7 +1052,8 @@ def _day_range_items(
                 [row["t"] for row in walked], lows, highs, color,
                 lower_label="Pred. low", upper_label="Pred. high", step=True,
                 note=(
-                    f"{how} ({low:.2f} – {high:.2f} at {pd.Timestamp(x0):%H:%M}, "
+                    f"the {made_at}, revised where the session traded outside it "
+                    f"({low:.2f} – {high:.2f} at {pd.Timestamp(x0):%H:%M}, "
                     f"{lows[-1]:.2f} – {highs[-1]:.2f} now)"
                 ),
             )

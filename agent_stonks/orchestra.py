@@ -272,7 +272,6 @@ SHORT_MODEL_NAMES = {
     "highlow": "HighLow",
     "highlow2": "HighLow2",
     "highlow3": "HighLow3",
-    "highlow_chain": "HighLow Chain",
     "medianmove": "MedianMove",
     "goodmoments": "GoodMoments",
     "highlow_goodmoments": "HighLow + GoodMoments",

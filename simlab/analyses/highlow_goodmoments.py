@@ -114,10 +114,11 @@ def _evaluate(task: tuple) -> dict:
     return tuning.evaluate(dataset, config, {}, STARTING_CASH)
 
 
-def replays(analysis_id: str, asked: "dict[str, tuple[dict, list[dict]]]") -> dict:
-    """{name: (daily, counts, sessions with no forecast)} of every
-    (configuration, datasets) asked for, all on one pool. Cached under
-    `inputs_dir`, so a record can be rebuilt without replaying."""
+def replayed(analysis_id: str, asked: "dict[str, tuple[dict, list[dict]]]",
+             evaluate=_evaluate) -> "dict[str, list[dict]]":
+    """{name: its cell on each dataset} of every (configuration, datasets)
+    asked for, all on one pool. Cached under `inputs_dir`, so a record can be
+    rebuilt without replaying."""
     path = inputs_dir(analysis_id) / "replays.json"
     cells = json.loads(path.read_text()) if path.exists() else {}
 
@@ -131,17 +132,26 @@ def replays(analysis_id: str, asked: "dict[str, tuple[dict, list[dict]]]") -> di
         print(f"{analysis_id}: replaying {len(todo)} weeks on {WORKERS} workers", flush=True)
         context = multiprocessing.get_context("spawn")
         with ProcessPoolExecutor(max_workers=WORKERS, mp_context=context) as pool:
-            cells.update(zip(todo, pool.map(_evaluate, todo.values())))
+            cells.update(zip(todo, pool.map(evaluate, todo.values())))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(cells))
     out = {}
     for name, (config, datasets) in asked.items():
-        daily, counts, unforecast = {}, {}, []
-        for dataset in datasets:
-            cell = cells[key(config, dataset)]
+        out[name] = [cells[key(config, d)] for d in datasets]
+        for dataset, cell in zip(datasets, out[name]):
             if not tuning.is_scored(cell):
                 raise ValueError(f"{dataset['name']} did not replay: "
                                  f"{cell.get('invalid') or cell.get('error')}")
+    return out
+
+
+def replays(analysis_id: str, asked: "dict[str, tuple[dict, list[dict]]]",
+            evaluate=_evaluate) -> dict:
+    """`replayed`, each as (daily, counts, sessions with no forecast)."""
+    out = {}
+    for name, cells in replayed(analysis_id, asked, evaluate).items():
+        daily, counts, unforecast = {}, {}, []
+        for cell in cells:
             daily.update({d: float(p) for d, p in cell["daily"].items()})
             counts.update(cell["day_counts"])
             unforecast += cell["no_forecast_days"]
@@ -273,24 +283,27 @@ def parted(mine: tuple, stored: tuple) -> "list[str]":
 # --- figures -----------------------------------------------------------------
 
 
-def threshold_figure(frame: pd.DataFrame, current: float, picked: str, after_n: int) -> go.Figure:
-    """The median combination's profit at each entry threshold, on the sessions
-    the configuration was picked on and on the ones since."""
-    by = frame.groupby("gm_enter")[["before", "after"]].median()
+def threshold_figure(frame: pd.DataFrame, current: float, picked: str, after_n: int,
+                     axis: str = "gm_enter", what: str = "Entry edge (gm_enter)",
+                     name: str = "Entry") -> go.Figure:
+    """The median combination's profit at each value of one axis (the entry
+    threshold's), on the sessions the configuration was picked on and on the
+    ones since."""
+    by = frame.groupby(axis)[["before", "after"]].median()
     xs = [f"{e:.2f}" for e in by.index]
     fig = go.Figure()
-    for column, name, colour in (
-        ("before", f"Through {_day(picked)} (picked on these)", PALETTE["accent"]),
+    for column, part, colour in (
+        ("before", f"To the pick on {_day(picked)}", PALETTE["accent"]),
         ("after", f"The {after_n} sessions since", PALETTE["orange"]),
     ):
         fig.add_trace(go.Bar(
-            x=xs, y=by[column], name=name, marker_color=colour,
-            hovertemplate="Entry %{x}<br>%{y:$,.0f}<extra>" + name + "</extra>",
+            x=xs, y=by[column], name=part, marker_color=colour,
+            hovertemplate=name + " %{x}<br>%{y:$,.0f}<extra>" + part + "</extra>",
         ))
     # By position: plotly reads "0.09" on a category axis as the number, not the label.
     fig.add_annotation(x=xs.index(f"{current:.2f}"), y=1, yref="paper", yanchor="top",
                        text="current", showarrow=False, bgcolor=PALETTE["panel"])
-    fig.update_xaxes(title="Entry edge (gm_enter)", type="category", showgrid=False)
+    fig.update_xaxes(title=what, type="category", showgrid=False)
     fig.update_yaxes(title="Median profit", tickformat="$,.0f")
     fig.update_layout(barmode="group", bargap=0.3, bargroupgap=0.08)
     _layout(fig, 380)
@@ -381,8 +394,8 @@ def vote_table(rows: "list[tuple[str, dict, dict, dict, dict]]") -> pd.DataFrame
     return pd.DataFrame(out)
 
 
-def models_table(current: "dict[str, Current]", picked: str) -> pd.DataFrame:
-    order = [MODEL_KEY, *sorted((k for k in current if k != MODEL_KEY),
+def models_table(current: "dict[str, Current]", picked: str, first: str = MODEL_KEY) -> pd.DataFrame:
+    order = [first, *sorted((k for k in current if k != first),
                                 key=lambda k: -total(current[k].daily))]
     rows = []
     for key in order:

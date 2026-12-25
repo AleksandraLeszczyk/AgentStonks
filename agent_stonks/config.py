@@ -1161,8 +1161,6 @@ MODEL_OVERLAY_COLORS: dict[str, str] = {
     # HighLow2's: the same family, a step further toward indigo.
     "highlow2_range": "#818cf8",
     "highlow3_range": "#e879f9",
-    # HighLow Chain's: the same family the other way, toward sky.
-    "highlow_chain_range": "#38bdf8",
     # MedianMove's no-model range: teal, off the blue family, so a model's
     # band and the baseline it is measured against tell apart when both show.
     "medianmove_range": "#2dd4bf",

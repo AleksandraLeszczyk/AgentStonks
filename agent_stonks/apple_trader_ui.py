@@ -1220,8 +1220,8 @@ def extension_params(
 def rearm_param(defaults: AppleTraderConfig, copy: FormCopy) -> bool:
     """Whether a buy level a forecast update moved onto the price waits for a
     bar above it before it buys (2026-12-03). Drawn under every policy, since
-    containment and HighLow Chain move the range under "hold" too; it reads
-    nothing where the range never moves."""
+    containment moves the range under "hold" too; it reads nothing where the
+    range never moves."""
     return bool(
         st.checkbox(
             "A buy level the update moved onto the price waits for a dip",

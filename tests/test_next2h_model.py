@@ -288,6 +288,13 @@ class TestArithmetic:
         assert M.fomc_ratio(rows) is None
         assert M.fomc_ratio(np.empty((0, M.SESSION_MINUTES))) is None
 
+    def test_the_fomc_days_run_past_the_calendar(self):
+        days = M.fomc_dates()
+        assert pd.Timestamp("2024-01-31") in days
+        assert pd.Timestamp("2026-09-16") in days          # the calendar's last
+        assert pd.Timestamp("2026-10-28") in days and pd.Timestamp("2026-12-09") in days
+        assert days.is_monotonic_increasing and days.is_unique
+
     def test_the_fomc_scaling_is_their_mean_clipped(self):
         rows = np.full((3, M.SESSION_MINUTES), 2.0)
         rows[:, 300] = 50.0                              # a burst, clipped at 10 after smoothing

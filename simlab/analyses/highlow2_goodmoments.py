@@ -186,13 +186,14 @@ def largest_drawdown(daily: dict) -> "tuple[float, str, str]":
     return best
 
 
-def mismatches(job: dict, overrides: "dict | None") -> "list[str]":
-    """Where this builder's sums of a cell differ from ML Lab's own."""
+def mismatches(job: dict, overrides: "dict | None", name=label) -> "list[str]":
+    """Where this builder's sums of a cell differ from ML Lab's own; `name`
+    writes the cell's settings."""
     daily, counts = sessions_of(job, overrides)
     mine = metrics(daily, counts)
     summed = tuning.summed_baseline(job) if overrides is None \
         else tuning.summed_cell(job, overrides)
-    where = f"{job['job_id']} {'start' if overrides is None else label(overrides)}"
+    where = f"{job['job_id']} {'start' if overrides is None else name(overrides)}"
     out = []
     if abs(mine["profit"] - summed["profit"]) > _PROFIT_TOLERANCE:
         out.append(f"{where}: profit {mine['profit']:.2f} ≠ {summed['profit']:.2f}")

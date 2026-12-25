@@ -2,9 +2,8 @@
 fetches are cut -- SIP through bar t-15, IEX through t -- and how the SIP + IEX
 history cache grows.
 
-Every per-minute model (GoodMoments, Next2h, HighLow Chain's window
-models) and the SPY breaker read today's session through `live_tapes` and the
-days before it through `raw_history`. Written for Fast&Furious (2026-10-13),
+Every per-minute model (GoodMoments, Next2h) and the SPY breaker read today's
+session through `live_tapes` and the days before it through `raw_history`. Written for Fast&Furious (2026-10-13),
 whose tests these were until that model was removed (2026-12-20).
 """
 

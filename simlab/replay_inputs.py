@@ -39,7 +39,7 @@ def replay_inputs(config, days, feed) -> "list[Path]":
         # so the momentum confirmation's neutral band) is measured from.
         for prior in minute_momentum.prior_week_days(stamp):
             paths.append(sim_data.stored_bars_path(symbol, prior, feed))
-    # The saved model the run reads (all three of HighLow Chain's).
+    # The saved model the run reads.
     paths.extend(apple_models.bundle_files(config.model_key, symbol))
     if config.skip_events:
         paths += [event_days.CALENDAR_PATH, EARNINGS_DIR / f"{symbol}.json"]

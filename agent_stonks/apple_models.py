@@ -54,13 +54,6 @@ named X" and never branch on which one they got.
                      (`apple_trader.gm_rules_for`).
                      Its bundle carries `kind="next2h"` and the forecasts
                      come from `next2h_model`.
-`highlow_chain`      HighLow Chain (2026-11-04): HighLow2's forecast at 9:35,
-                     then re-made every five minutes by the model whose hour it
-                     is -- HighLow_1h from 10:30 (the high and low from now to
-                     13:30) and HighLow_4h from 13:30 (from now to the close).
-                     The day-range rules, unchanged, hang off whichever is the
-                     latest. Its bundle carries `kind="highlow_chain"` and the
-                     forecasts come from `highlow_chain_model`.
 `medianmove`         MedianMove (2026-11-04): HighLow's question with no model
                      in it -- the 9:35 price plus the median of HighLow's own
                      targets over the last 60 sessions, the "no model" every
@@ -210,21 +203,12 @@ NEXT2H_TICKERS = ("AMD", "MU", "GOOG", "AAPL")
 # analysis tab).
 HIGHLOW_GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "NVDA")
 
-# Which symbols HighLow Chain is wired up for: where HighLow2 and both window
-# models (`highlow_1h_<TICKER>.*`, saved 2026-11-02, and `highlow_4h_<TICKER>.*`,
-# 2026-11-04) are fitted -- AAPL only. Adding one is this tuple plus the two
-# window bundles in `Code/Models` -- `highlow_window_model._build_bundle`
-# refuses a bundle reading a feature it does not compute -- and, as the 4h
-# model reads the option table, the ticker's entry in
-# `highlow2_options.NOTEBOOK_OPTIONS`.
-HIGHLOW_CHAIN_TICKERS = (DEFAULT_TICKER,)
-
 # Which symbols MedianMove is offered on: every one a HighLow model trades, so
 # each has its no-model baseline. It is fitted on nothing and would run on any
 # symbol with ~150 sessions of SIP history; adding one is this tuple, and a
 # HighLow model on the symbol for its rules (`_medianmove_rules_of`).
 MEDIANMOVE_TICKERS = tuple(dict.fromkeys(
-    HIGHLOW_TICKERS + HIGHLOW2_TICKERS + HIGHLOW3_TICKERS + HIGHLOW_CHAIN_TICKERS
+    HIGHLOW_TICKERS + HIGHLOW2_TICKERS + HIGHLOW3_TICKERS
 ))
 
 
@@ -405,34 +389,6 @@ def _next2h_unavailable(ticker: str = DEFAULT_TICKER) -> str:
     return next2h_model.unavailable_reason(ticker)
 
 
-def _load_highlow_chain(ticker: str = DEFAULT_TICKER) -> "dict | None":
-    """HighLow2's bundle and the two window models', imported late (LightGBM)."""
-    try:
-        from . import highlow_chain_model
-    except ImportError:
-        return None
-    return highlow_chain_model.load_bundle(ticker)
-
-
-def _highlow_chain_path(ticker: str = DEFAULT_TICKER) -> Path:
-    """The 4h model's file: the newest of the three, and the one a missing
-    window bundle most likely is. `chain_paths` lists all three."""
-    try:
-        from . import highlow_window_model
-    except ImportError:
-        return Path(f"highlow_4h_{(ticker or DEFAULT_TICKER).upper()}.joblib")
-    return highlow_window_model.model_path(ticker, "4h")
-
-
-def _highlow_chain_unavailable(ticker: str = DEFAULT_TICKER) -> str:
-    """Which of the three models is missing, by name."""
-    try:
-        from . import highlow_chain_model
-    except ImportError:
-        return "HighLow Chain needs LightGBM and joblib, which are not installed."
-    return highlow_chain_model.unavailable_reason(ticker)
-
-
 def _load_medianmove(ticker: str = DEFAULT_TICKER) -> "dict | None":
     """MedianMove's settings for one ticker -- there is no saved model --
     imported late: the history it reads is `highlow_model`'s (torch)."""
@@ -489,7 +445,6 @@ HIGHLOW3_KEY = "highlow3"
 GOODMOMENTS_KEY = "goodmoments"
 NEXT2H_KEY = "next2h"
 GOODMOMENTS5_KEY = "goodmoments5"
-HIGHLOW_CHAIN_KEY = "highlow_chain"
 MEDIANMOVE_KEY = "medianmove"
 HIGHLOW_GOODMOMENTS_KEY = "highlow_goodmoments"
 
@@ -499,7 +454,6 @@ RANGE_MODULES = {
     HIGHLOW_KEY: "highlow_model",
     HIGHLOW2_KEY: "highlow2_model",
     HIGHLOW3_KEY: "highlow3_model",
-    HIGHLOW_CHAIN_KEY: "highlow_chain_model",
     MEDIANMOVE_KEY: "medianmove_model",
 }
 
@@ -575,37 +529,6 @@ MODELS: "dict[str, AppleModel]" = {
         tickers=HIGHLOW2_TICKERS,
         load=_load_highlow2,
         path=_highlow2_path,
-    ),
-    HIGHLOW_CHAIN_KEY: AppleModel(
-        key=HIGHLOW_CHAIN_KEY,
-        label="HighLow Chain",
-        summary=(
-            "Three FinNotebooks forecasts of where the high and low will land, each used for "
-            "the stretch of the day it was fitted on: HighLow2_5m's of the whole session at "
-            "9:35; from 10:30, HighLow_1h's of the high and low from now to 13:30, made again "
-            "every five minutes; from 13:30, HighLow_4h's from now to the close, every five "
-            "minutes. The window models read the session as a basic plan shows it (SIP to 15 "
-            "minutes back, IEX since) -- today's volatility against the same minutes of recent "
-            "sessions, the range so far, momentum, the median past excursion at this minute, "
-            "and for the afternoon last night's option walls and implied moves and past FOMC "
-            "afternoons. On their 2026 holdouts each beats HighLow2 read for its window by "
-            "three quarters ($0.63 against $2.41 per extreme at 1h, $0.63 against $2.49 at 4h) "
-            "and the model-free median excursion by under 3%. Only the forecast changes: the "
-            "levels, exits and breach rules are the day-range strategy's, hung off the latest "
-            "forecast. Never measured as a chain, and its levels are untuned."
-        ),
-        requires=(
-            "LightGBM and joblib, HighLow2's bundle and both window models', Alpaca credentials "
-            "for ~150 sessions of SIP and IEX minute history (extended hours for HighLow2) and "
-            "today's live bars, the shared option cache (the contract list and daily option "
-            "bars, Yahoo's ^IRX) and, on an FOMC day, the SIP tape of every FOMC session since "
-            "2024"
-        ),
-        strategy=STRATEGY_DAYRANGE,
-        tickers=HIGHLOW_CHAIN_TICKERS,
-        load=_load_highlow_chain,
-        path=_highlow_chain_path,
-        unavailable=_highlow_chain_unavailable,
     ),
     MEDIANMOVE_KEY: AppleModel(
         key=MEDIANMOVE_KEY,
@@ -900,21 +823,13 @@ def strategy(key: "str | None") -> str:
 
 def bundle_files(key: "str | None", ticker: "str | None" = None) -> "list[Path]":
     """Every saved file the named model's forecast reads for one symbol -- its
-    bundle with the sidecars sharing its stem, for HighLow Chain all three
-    models' and for a hybrid its levels model's too -- for a caller that
-    fingerprints them (ML Lab's tuning)."""
+    bundle with the sidecars sharing its stem, and for a hybrid its levels
+    model's too -- for a caller that fingerprints them (ML Lab's tuning)."""
     symbol = (ticker or DEFAULT_TICKER).upper()
     model = get(key)
     stems = [model.path(symbol)]
     if model.levels_of is not None:
         stems.append(get(model.levels_of).path(symbol))
-    if model.key == HIGHLOW_CHAIN_KEY:
-        try:
-            from . import highlow_chain_model
-
-            stems = highlow_chain_model.paths(symbol)
-        except ImportError:
-            pass
     out: "list[Path]" = []
     for stem in stems:
         out.extend(sorted(stem.parent.glob(f"{stem.stem}*")))

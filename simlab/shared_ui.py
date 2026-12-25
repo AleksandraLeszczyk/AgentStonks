@@ -460,19 +460,6 @@ APPLE_TRADER_COPY = dict(
             "Both openings must have all five bars. The notebook's paper trading "
             "policy is separate from the day-range rules used here."
         ),
-        "model_highlow_chain": (
-            "The day-range rules on HighLow2's 9:35 forecast, made again every five minutes "
-            "from 10:30 by HighLow_1h (the high and low to 13:30) and from 13:30 by HighLow_4h "
-            "(to the close); the levels are rebuilt from each. Never tuned: it starts from the "
-            "shared defaults, so sweep it on ML Lab's Tuning tab.\n\n"
-            "- Reads every input from Alpaca, whatever the dataset's tape: HighLow2's history "
-            "and morning (`data/highlow2/`), the SIP and IEX minute tape before and of each "
-            "replayed day, cut at each decision as a basic plan would see it "
-            "(`data/minute_tapes/`), last night's option table (`data/option_positioning/`) and, "
-            "on an FOMC day, every FOMC session since 2024 (`data/highlow_window/`) — "
-            "ALPACA_API_KEY / ALPACA_SECRET; the first replay fetches what is missing.\n"
-            "- No window forecasts on a 13:00 half day: HighLow2's stands all session."
-        ),
         "model_medianmove": (
             "The day-range rules on no model: the 9:35 price plus the median move of the last "
             "60 sessions, in 14-day ranges — the baseline the HighLow notebooks trade their "

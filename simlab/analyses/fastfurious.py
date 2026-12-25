@@ -73,6 +73,8 @@ COMPARE = {
     "highlow2": "HighLow2, its current configuration",
     "goodmoments": "GoodMoments, its current configuration",
     "highlow_goodmoments": "HighLow + GoodMoments, its current configuration",
+    # Removed 2026-12-25 with its base replays: the saved record has its row,
+    # a rebuild would not find it.
     "highlow_chain": "HighLow Chain, its current configuration",
     "medianmove": "MedianMove (no model), its current configuration",
 }

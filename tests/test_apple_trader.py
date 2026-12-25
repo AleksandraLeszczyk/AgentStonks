@@ -3801,12 +3801,12 @@ class TestInstrument:
         # HighLow_5m has been run on AAPL and INTC among others; HighLow2_5m
         # on AAPL (its INTC bundle removed 2026-10-20), GoodMoments on AAPL and
         # AMD (Fast&Furious and HighLow2 + GoodMoments removed 2026-12-20);
-        # HighLow Chain where HighLow2 and both window models are (AAPL);
-        # MedianMove, which fits nothing, wherever a HighLow model trades;
-        # HighLow + GoodMoments on AAPL and NVDA (off AMD and MU 2026-12-25);
+        # HighLow Chain on AAPL until 2026-12-25; MedianMove, which fits
+        # nothing, wherever a HighLow model trades; HighLow + GoodMoments on
+        # AAPL and NVDA (off AMD and MU 2026-12-25);
         # Next2h on AAPL too (2026-12-20), HighLow3 on AAPL only (2026-12-22).
         assert apple_models.keys_for(TICKER) == [
-            "highlow", "highlow2", "highlow_chain", "medianmove", "goodmoments",
+            "highlow", "highlow2", "medianmove", "goodmoments",
             "highlow_goodmoments", "next2h", "highlow3",
         ]
         assert apple_models.keys_for(NON_AAPL) == ["highlow", "medianmove"]
@@ -3848,7 +3848,7 @@ class TestInstrument:
         """A stored config naming a model that has been taken out of the app
         must not run as the model that is left -- that would file one strategy's
         numbers under another's name."""
-        for key in ("persistence", "nbeats", "momentum_change"):
+        for key in ("persistence", "nbeats", "momentum_change", "highlow_chain"):
             error = at.model_ticker_error(AppleTraderConfig(model_key=key))
             assert error is not None and key in error and "removed" in error
 

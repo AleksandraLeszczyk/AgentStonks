@@ -21,16 +21,14 @@ def history_files(key: str, symbol: str) -> list[Path]:
     paths = []
     if key in (models.HIGHLOW_KEY, models.HIGHLOW_GOODMOMENTS_KEY, models.MEDIANMOVE_KEY):
         paths.extend(sorted((DATA / "highlow").glob("*_sip_sessions.json")))
-    if key in (models.HIGHLOW2_KEY, models.HIGHLOW_CHAIN_KEY):
+    if key == models.HIGHLOW2_KEY:
         paths.append(DATA / "highlow2" / f"{symbol}_sessions.json")
-    if key == models.HIGHLOW_CHAIN_KEY:
-        paths.append(DATA / "highlow_window" / f"{symbol}_events.json")
     if key == models.NEXT2H_KEY:
         paths.extend(sorted((DATA / "next2h").glob(f"{symbol}_*.json")))
     if key in (models.GOODMOMENTS_KEY, models.HIGHLOW_GOODMOMENTS_KEY, models.NEXT2H_KEY):
         paths.extend(sorted((DATA / "goodmoments").rglob(f"{symbol}_*")))
     if key in (models.GOODMOMENTS_KEY, models.HIGHLOW_GOODMOMENTS_KEY, models.NEXT2H_KEY,
-               models.HIGHLOW2_KEY, models.HIGHLOW_CHAIN_KEY):
+               models.HIGHLOW2_KEY):
         root = DATA / "option_positioning"
         paths.extend(sorted(root.glob(f"{symbol}_*.json")))
         paths.append(root / "irx.json")
@@ -65,8 +63,6 @@ def prepare_replay(config) -> None:
         from .goodmoments_model import reset_caches
     elif key == models.NEXT2H_KEY:
         from .next2h_model import reset_caches
-    elif key == models.HIGHLOW_CHAIN_KEY:
-        from .highlow_window_model import reset_caches
     else:
         return
     paths = history_files(key, symbol)
@@ -95,7 +91,7 @@ def tape_version(key: str, symbol: str, days, *, spy: bool = False) -> tuple:
         windows.extend([(symbol, first - timedelta(days=HISTORY_DAYS), last, ("sip",)),
                         ("QQQ", first - timedelta(days=14), end, ("sip",))])
     elif key in (models.GOODMOMENTS_KEY, models.HIGHLOW_GOODMOMENTS_KEY,
-                 models.NEXT2H_KEY, models.HIGHLOW_CHAIN_KEY):
+                 models.NEXT2H_KEY):
         # Packs select their own context/peer ETFs. Include all stored peers
         # conservatively without deserializing a model during a store scan.
         symbols = {symbol, *(p.name.split("_")[0] for p in tapes.HISTORY_DIR.glob("*_tape.json"))}

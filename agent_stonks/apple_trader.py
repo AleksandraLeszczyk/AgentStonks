@@ -1244,14 +1244,9 @@ class AppleTraderConfig:
     @property
     def range_can_move(self) -> bool:
         """Whether anything moves the forecast -- and the levels with it --
-        after 9:35: a breach policy, containment, or HighLow Chain's window
-        forecasts, which replace it under any policy. What `breach_rearm`
-        means anything under."""
-        return (
-            self.breach_update != BREACH_OFF
-            or self.contain_range
-            or self.model_key == "highlow_chain"
-        )
+        after 9:35: a breach policy or containment. What `breach_rearm` means
+        anything under."""
+        return self.breach_update != BREACH_OFF or self.contain_range
 
     @property
     def unit_phrase(self) -> str:
@@ -2179,10 +2174,6 @@ def config_error(config: AppleTraderConfig, bundle: "dict | None" = None) -> "st
     return model_ticker_error(config)
 
 
-def _chain():
-    return apple_models.range_module(apple_models.HIGHLOW_CHAIN_KEY)
-
-
 def session_forecast(
     bundle: dict,
     ticker: str,
@@ -2210,7 +2201,7 @@ def session_forecast(
         return module.forecast_session(bundle, ticker, opening, today, key, secret), None
     raise ValueError(
         f"no day-range forecast for a bundle of kind {bundle.get('kind')!r} -- "
-        "HighLow, HighLow2, HighLow3, HighLow Chain and MedianMove are the models that make one."
+        "HighLow, HighLow2, HighLow3 and MedianMove are the models that make one."
     )
 
 
@@ -3030,9 +3021,6 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         # A forecast just re-made for a switched model is the 9:35 one and has
         # not yet seen this bar, so it is moved even when the bar is not new.
         if (fresh_bar or replanned) and self.plan is not None:
-            # HighLow Chain's window forecast made at this bar's close, if this
-            # is a decision bar; `_update_range` swaps it in.
-            self._extend_windows(state, bundle, frame)
             # The high this bar is judged a breach of, recorded before the bar
             # is allowed to move it. Testing against the updated number would
             # be testing the bar against a level it had just pushed out of its
@@ -3256,11 +3244,6 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         if warning:
             _log(state, {"type": "status", "text": f"Forecast caveat: {warning}"})
         _log(state, {"type": "analysis", "text": self._plan_summary()})
-        # HighLow Chain: the window forecasts a run started after 10:30 has
-        # missed, so the restart's range and the catch-up below swap each in at
-        # its own bar; and the afternoon's inputs warmed ahead of 10:30.
-        self._extend_windows(state, bundle, frame)
-        self._prewarm_windows(state, bundle)
         if seed is not None:
             self._take_back_range(state, prior, frame)
         self._catch_up(state, frame)
@@ -3332,13 +3315,13 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             return
         history = plan.setdefault("history", [])
         recorded_to = pd.Timestamp(history[-1]["t"]) if history else None
-        revised, remade, added = [], [], False
+        revised, added = [], False
         for ts in missed:
             self._set_levels(ts)
             buy_before = float(plan["buy_level"])
             before = self._move_range(frame[frame.index <= ts], ts)
             if before is not None:
-                (remade if before.get("window") else revised).append(ts)
+                revised.append(ts)
             self._set_levels(ts)
             # Quietly: the line below says where it left the level.
             self._track_arming(None, frame.loc[ts], ts, buy_before)
@@ -3354,21 +3337,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             out = ", ".join(f"{ts:%H:%M}" for ts in stamps[:8])
             return out + (f" and {len(stamps) - 8} more" if len(stamps) > 8 else "")
 
-        if revised or remade:
-            what = []
-            if remade:
-                # A window forecast is made at a decision bar's close and read
-                # from the next bar: stamped with the minute it was made.
-                made = [ts + timedelta(minutes=1) for ts in remade]
-                what.append(
-                    f"the forecast was made again by {self._window_label()} at {times(made)}"
-                )
-            if revised:
-                what.append(
-                    ("it was revised" if remade else "the forecast was revised")
-                    + f" at the bars that traded outside it ({times(revised)})"
-                )
-            said = "; ".join(what)
+        if revised:
             disarmed = plan.get("disarmed")
             _log(
                 state,
@@ -3376,8 +3345,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                     "type": "analysis",
                     "text": (
                         f"{self.ticker}: caught up on the {len(missed)} bars since "
-                        f"{start:%H:%M}. " + said[0].upper() + said[1:] + "; predicted range "
-                        f"is now ${float(plan['pred_low']):,.2f} – ${float(plan['pred_high']):,.2f}, "
+                        f"{start:%H:%M}. The forecast was revised at the bars that traded "
+                        f"outside it ({times(revised)}); predicted range is now "
+                        f"${float(plan['pred_low']):,.2f} – ${float(plan['pred_high']):,.2f}, "
                         f"buy ${plan['buy_level']:,.2f}, sell ${plan['sell_level']:,.2f}."
                         + (
                             f" The update at {pd.Timestamp(disarmed['at']):%H:%M} moved the buy "
@@ -4259,17 +4229,10 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         (`session_levels`) and must not invent a second reading of the same
         settings -- but it has no agent log to write to, and a decoration that
         logged would be a decoration with side effects.
-
-        On a HighLow Chain decision bar the window model's forecast made at its
-        close replaces the range whatever the breach rules (`_apply_window`);
-        the returned levels then carry it under `window`.
         """
         config, plan = self.config, self.plan
         if plan is None:
             return None
-        window = self._window_at(ts)
-        if window is not None and ts > plan["opening_end"]:
-            return self._apply_window(window, ts)
         # "off" with containment on still has work to do -- it does not lead
         # the tape, but it does not keep a high the tape has passed either --
         # so the early return is about having *neither*, not about the policy.
@@ -4390,147 +4353,6 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         plan["extended"] = extended
         return extended
 
-    # --- HighLow Chain: the forecast made again every five minutes ----------
-
-    def _window_at(self, ts) -> "dict | None":
-        """The chain's window forecast made at the close of bar `ts`, if it is
-        a decision bar the plan holds one for (`plan["windows"]`, keyed by
-        decision minute: the bar after `ts`)."""
-        windows = (self.plan or {}).get("windows")
-        if not windows:
-            return None
-        return windows.get(_chain().bar_minute(ts) + 1)
-
-    def _apply_window(self, row: dict, ts) -> dict:
-        """Replace the range with a window model's forecast made at the close
-        of bar `ts`, and rebuild the levels from it; the levels as they were.
-
-        The forecast is of the bars *after* `ts` -- from the decision minute to
-        13:30 (HighLow_1h) or the close (HighLow_4h) -- so the session's extremes
-        are read afresh from the next bar, starting from the price it was made
-        at, which is inside it: a breach is a bar trading outside this
-        forecast, not outside what the morning printed. A breach in progress
-        under "conditional" is dropped with the forecast it broke, and the
-        width a breach keeps (`forecast_width`) is this forecast's own.
-        """
-        plan = self.plan
-        self._set_levels(ts)
-        before = {k: float(plan[k]) for k in ("pred_high", "pred_low", "buy_level", "sell_level")}
-        high, low, price = float(row["pred_high"]), float(row["pred_low"]), float(row["price"])
-        plan["pred_high"], plan["pred_low"] = high, low
-        plan["forecast_width"] = high - low
-        plan["held"] = {}
-        plan.pop("extended", None)
-        plan["seen_high"] = plan["seen_low"] = price
-        plan["seen_to"] = ts
-        plan["window"] = {
-            "head": str(row["head"]),
-            "minute": int(row["minute"]),
-            "end": int(row["window_end"]),
-            "price": price,
-            "width": high - low,
-            "at": pd.Timestamp(ts).isoformat(),
-        }
-        plan["range_updates"] = int(plan.get("range_updates", 0)) + 1
-        plan["revised_at"] = pd.Timestamp(ts).isoformat()
-        self._set_levels(ts)
-        before["window"] = dict(plan["window"])
-        return before
-
-    def _window_label(self, window: "dict | None" = None) -> str:
-        """Which window model made the current forecast (or the chain's two)."""
-        from .highlow_window_model import HEADS
-
-        window = window or (self.plan or {}).get("window")
-        if window and window.get("head") in HEADS:
-            return HEADS[window["head"]].label
-        return "HighLow_1h / HighLow_4h"
-
-    def _extend_windows(self, state: AppState, bundle: dict, frame) -> None:
-        """HighLow Chain: take in the window forecasts made since the last cycle.
-
-        The chain's forecast is HighLow2's until 10:30, then the window model's
-        latest (`highlow_chain_model`). Each is asked for once its decision
-        bar has closed and kept in the plan; `_move_range` swaps it in at that
-        bar, which is also how a restart's catch-up and the chart's walk place
-        it. Nothing for any other model.
-
-        A decision that cannot be forecast -- no option table yet for the
-        afternoon model, a gap in the tape -- is said once (again only when the
-        reason changes), and the range stays where the last forecast, moved by
-        the breach rules, left it. A session the window models cannot forecast
-        at all (a 13:00 half day, a history too short) keeps HighLow2's all day,
-        said once; a failed fetch is tried again at the next bar.
-        """
-        plan = self.plan
-        if plan is None or (bundle or {}).get("kind") != "highlow_chain" or not len(frame):
-            return
-        chain = _chain()
-        through = chain.bar_minute(frame.index[-1])
-        windows = plan.setdefault("windows", {})
-        refused = plan.setdefault("window_problems", {})
-        due = [m for m in chain.decisions() if m - 1 <= through and m not in windows and m not in refused]
-        if not due or plan.get("windows_off"):
-            return
-        key, secret = tape_credentials(state)
-        try:
-            rows, problems = chain.window_forecasts(bundle, self.ticker, plan["date"], through, key, secret)
-        except ValueError as exc:
-            plan["windows_off"] = str(exc)
-            _log(state, {"type": "error", "text": (
-                f"{self.ticker}: HighLow Chain makes no HighLow_1h / HighLow_4h forecasts today, so "
-                f"HighLow2's 9:35 forecast stands all session, moved only by the breach rules: {exc}"
-            )})
-            return
-        except Exception as exc:  # noqa: BLE001 -- a fetch that failed; the next bar asks again
-            if plan.get("window_error") != str(exc):
-                plan["window_error"] = str(exc)
-                _log(state, {"type": "error", "text": (
-                    f"{self.ticker}: HighLow Chain could not fetch the window forecast "
-                    f"({exc}); the range stays as it is and the next bar asks again."
-                )})
-            return
-        plan.pop("window_error", None)
-        windows.update({m: rows[m] for m in due if m in rows})
-        fresh = {m: why for m, why in problems.items() if m in due}
-        refused.update(fresh)
-        for m, why in sorted(fresh.items()):
-            if why == plan.get("window_problem_said"):
-                continue
-            plan["window_problem_said"] = why
-            from .highlow_window_model import head_at
-
-            head = head_at(m)
-            made = (pd.Timestamp("09:30") + timedelta(minutes=m)).strftime("%H:%M")
-            _log(state, {"type": "status", "text": (
-                f"{self.ticker}: {head.label if head else 'the window model'} could not forecast at "
-                f"{made} — {why} The range stays where the last forecast, moved by the breach "
-                "rules, left it."
-            )})
-
-    def _prewarm_windows(self, state: AppState, bundle: dict) -> None:
-        """HighLow Chain, live only: fill what the window forecasts read -- the
-        minute tape, last night's option table, on an FOMC day every FOMC
-        session since 2024 -- in the background at 9:35, rather than holding
-        the 10:30 and 13:30 bars for it. A failure is not reported: the
-        forecast makes the same reads and reports its own."""
-        if (bundle or {}).get("kind") != "highlow_chain" or getattr(state, "bar_tape_override", ""):
-            return
-        plan = self.plan
-        if plan is None or plan.get("windows_warmed"):
-            return
-        plan["windows_warmed"] = True
-        chain, ticker, day = _chain(), self.ticker, plan["date"]
-        key, secret = tape_credentials(state)
-
-        def work() -> None:
-            try:
-                chain.warm_history(bundle, ticker, day, key, secret)
-            except Exception:  # noqa: BLE001 -- the forecast retries and reports
-                pass
-
-        threading.Thread(target=clock.inherit(work), name=f"highlow-chain-warm-{ticker}", daemon=True).start()
-
     def _held_breaches(self, frame, ts) -> "tuple[float | None, float | None]":
         """Which breaches "conditional" extends on this bar: for the high and
         for the low, the predicted level a breach broke once it has held --
@@ -4648,10 +4470,6 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         revision `_read_extremes` does not count. (A run that holds its
         forecast through anything -- `off`, no containment -- reads no extremes
         at all.)
-
-        A HighLow Chain row made under a window forecast (`row["window"]`) takes
-        that forecast back with it: its width, and the session read from the
-        bar it was made at, as `_apply_window` left them.
         """
         plan = self.plan
         ts = _market_ts(row["t"], frame.index.tz)
@@ -4665,14 +4483,6 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         plan["extended"] = {side: True for side in row.get("extended") or ()}
         if row.get("revised_at"):
             plan["revised_at"] = row["revised_at"]
-        window = row.get("window")
-        if window:
-            at = _market_ts(window["at"], frame.index.tz)
-            plan["window"] = dict(window)
-            plan["forecast_width"] = float(window["width"])
-            if at <= ts:
-                plan["seen_high"] = plan["seen_low"] = float(window["price"])
-                plan["seen_to"] = at
         high, low = self._read_extremes(frame[frame.index <= ts], ts)
         plan["seen_high"] = min(high, plan["pred_high"])
         plan["seen_low"] = max(low, plan["pred_low"])
@@ -4690,12 +4500,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         that reported levels that had not changed (or missed ones that had)
         would be the reader's problem on every grinding session, which is
         exactly when it matters.
-
-        A HighLow Chain forecast made again by a window model writes its own
-        line (`_window_summary`).
         """
-        if before.get("window"):
-            return self._window_summary(ts, before)
         plan, config = self.plan, self.config
         moved = []
         breached_high = before.get("breached_high", plan["pred_high"] != before["pred_high"])
@@ -4852,20 +4657,6 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             f"Both levels are rebuilt from it: buy ${plan['buy_level']:,.2f} (was "
             f"${before['buy_level']:,.2f}), sell ${plan['sell_level']:,.2f} (was "
             f"${before['sell_level']:,.2f})."
-        )
-
-    def _window_summary(self, ts, before: dict) -> str:
-        """The line a HighLow Chain decision writes: which window model made
-        the forecast again, for which stretch, from what price."""
-        plan, window = self.plan, before["window"]
-        made = ts + timedelta(minutes=1)
-        until = "13:30" if int(window["end"]) < 390 else "the close"
-        return (
-            f"{self.ticker} forecast made again at {made:%H:%M} by {self._window_label(window)}: "
-            f"the high and low from now to {until}, from ${float(window['price']):,.2f}, are "
-            f"${float(plan['pred_low']):,.2f} – ${float(plan['pred_high']):,.2f} (was "
-            f"${before['pred_low']:,.2f} – ${before['pred_high']:,.2f}). "
-            f"{self._levels_moved(before)}"
         )
 
     # --- the check on an open position -------------------------------------
@@ -5683,22 +5474,12 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             else f"sell at ${plan['sell_level']:,.2f} (ref − {config.sell_k:g} × "
             f"{config.unit_phrase})"
         )
-        chain = ""
-        if plan.get("chain"):
-            # HighLow Chain: the predicted high is flat only until 10:30.
-            rests = (
-                f"The {'buy level rests' if above else 'levels rest'} under the predicted high."
-            )
-            chain = (
-                " From 10:30 the forecast is made again every five minutes, and the levels "
-                "rebuilt from it: by HighLow_1h (the high and low from then to 13:30) to 13:25, "
-                "then by HighLow_4h (from then to the close)."
-            )
+        source = ""
         median = plan.get("median_move")
         if median:
             # MedianMove: where the two numbers came from, since no model made them.
             made = pd.Timestamp(plan["opening_end"]) + timedelta(minutes=1)
-            chain += (
+            source = (
                 f" No model: the high is the {made:%H:%M} price "
                 f"${float(median['price']):,.2f} plus the median move up of the last "
                 f"{int(median['sessions'])} sessions ({float(median['up']):.2f} × the 14-day "
@@ -5712,7 +5493,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             f"${plan['pred_low']:,.2f}{day} (yesterday's average ${plan['prev_avg']:,.2f}, "
             f"14-day average range ${plan['adr14_abs']:,.2f}). {rests} Buy at "
             f"${plan['buy_level']:,.2f} (ref − {config.buy_k:g} × {config.unit_phrase}), "
-            f"{sell}. {held}{chain}"
+            f"{sell}. {held}{source}"
         )
 
     def _read_summary(self, bar, ts, position: float, frame=None) -> str:
@@ -5725,15 +5506,9 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         ]
         updates = int(plan.get("range_updates") or 0)
         if updates:
-            # So a level read off this line is never mistaken for the 9:35 one
-            # -- or, under HighLow Chain, for another window model's.
-            window = plan.get("window")
-            made = (
-                f" ({self._window_label(window)} {pd.Timestamp(window['at']) + timedelta(minutes=1):%H:%M})"
-                if window else ""
-            )
+            # So a level read off this line is never mistaken for the 9:35 one.
             parts.append(
-                f"H ${plan['pred_high']:,.2f} / L ${plan['pred_low']:,.2f}{made}, "
+                f"H ${plan['pred_high']:,.2f} / L ${plan['pred_low']:,.2f}, "
                 f"updated ×{updates}"
             )
         if self.config.momentum_confirmation_bars and frame is not None:
@@ -5846,9 +5621,7 @@ def _levels_row(config: AppleTraderConfig, plan: dict, ts) -> dict:
     mid-session (`_adopt_form_model`). `held`, only while "conditional" is
     counting a breach towards its extension, is that count
     (`DayRangeTrader._held_breaches`), so a restart from this row goes on
-    counting. `window`, under HighLow Chain from 10:30, is the window forecast
-    the range hangs off (`DayRangeTrader._apply_window`), so a restart takes
-    that back too."""
+    counting."""
     row = {
         "t": ts,
         "model_key": config.model_key,
@@ -5861,8 +5634,6 @@ def _levels_row(config: AppleTraderConfig, plan: dict, ts) -> dict:
     }
     if plan.get("held"):
         row["held"] = {side: dict(run) for side, run in plan["held"].items()}
-    if plan.get("window"):
-        row["window"] = dict(plan["window"])
     # Under a shrinking extension, which sides are extensions and when the
     # tape last revised the range: a restart taking the range back from this
     # row goes on shrinking the same sides, and a circuit breaker's pause
@@ -5935,13 +5706,6 @@ def session_levels(
         ),
         **forecast,
     }
-    if forecast.get("chain"):
-        # HighLow Chain: the window forecasts made through the last bar, each
-        # swapped in at its decision bar as the running agent swaps it in.
-        windows = forecast.get("windows")
-        if windows is None:
-            windows = chain_windows(config.ticker, session)
-        trader.plan["windows"] = {int(m): row for m, row in (windows or {}).items()}
 
     def row(ts) -> dict:
         return _levels_row(config, trader.plan, ts)
@@ -5962,28 +5726,6 @@ def session_levels(
         trader._set_levels(ts)
         out.append(row(ts))
     return out
-
-
-def chain_windows(ticker: str, session) -> "dict[int, dict]":
-    """HighLow Chain's window forecasts made through the last bar of `session`
-    (a day's minute frame), for a walk that has none in hand -- or {} when
-    there are none to be had. Read with the environment's Alpaca keys, and
-    without waiting for a bar IEX has not published: a drawing takes what is
-    there. The forecasts a running agent has made are memoised, so a chart
-    beside it asks Alpaca for nothing."""
-    if not len(session):
-        return {}
-    try:
-        bundle = apple_models.load(apple_models.HIGHLOW_CHAIN_KEY, ticker)
-        if bundle is None:
-            return {}
-        chain = _chain()
-        last = session.index[-1]
-        day = pd.Timestamp(last).tz_convert(market_hours.MARKET_TZ).normalize().tz_localize(None)
-        rows, _ = chain.window_forecasts(bundle, ticker, day, chain.bar_minute(last), wait=False)
-    except Exception:  # noqa: BLE001 -- a drawing without the windows is HighLow2's alone
-        return {}
-    return rows
 
 
 # --- Alpaca keys for the minute tapes ------------------------------------------

@@ -1159,102 +1159,6 @@ def _highlow3_spec(ticker: str) -> ModelSpec:
     )
 
 
-def _highlow_chain_spec(ticker: str) -> ModelSpec:
-    """HighLow Chain: HighLow2's card is its own; this one describes the two
-    window models it hands the forecast to and how the three are strung."""
-    day = _saved_path("APPLE_HIGHLOW2_MODEL", "highlow2_5m_{ticker}.joblib", ticker)
-    one = _saved_path("APPLE_HIGHLOW_1H_MODEL", "highlow_1h_{ticker}.joblib", ticker)
-    four = _saved_path("APPLE_HIGHLOW_4H_MODEL", "highlow_4h_{ticker}.joblib", ticker)
-    files = (
-        ModelFile("HighLow2 bundle", day),
-        ModelFile("HighLow_1h bundle", one),
-        ModelFile("HighLow_1h metadata", one.with_suffix(".json")),
-        ModelFile("HighLow_4h bundle", four),
-        ModelFile("HighLow_4h metadata", four.with_suffix(".json")),
-    )
-    available, reason = _availability(files, "lightgbm", "joblib")
-    metas = {"1h": _read_json(one.with_suffix(".json")), "4h": _read_json(four.with_suffix(".json"))}
-    metrics: "dict[str, object]" = {}
-    for head, meta in metas.items():
-        for name, value in (meta.get("walk_forward") or {}).items():
-            metrics[f"{head} · {name}"] = value
-    holdout = {
-        head: (meta.get("walk_forward") or {}).get(f"2026 to 4 Sep (holdout) | HighLow_{head}")
-        for head, meta in metas.items()
-    }
-    features = tuple(dict.fromkeys(
-        f for meta in metas.values() for f in ((meta.get("recipe") or {}).get("features") or [])
-    ))
-    model = apple_models.get(apple_models.HIGHLOW_CHAIN_KEY)
-    return ModelSpec(
-        key=apple_models.HIGHLOW_CHAIN_KEY,
-        label=model.label,
-        summary=model.summary,
-        ticker=ticker,
-        ticker_note=(
-            f"Each window model trained on {ticker} with "
-            f"{', '.join((metas['1h'].get('recipe') or {}).get('pool') or []) or 'five mega-caps'} "
-            "pooled in at half weight"
-        ),
-        project="HighLow2_5m + HighLow_1h + HighLow_4h, mirrors `highlow2`, `highlow1h`, `highlow4h`",
-        predicts=(
-            "Where the high and low will land, asked three times over: at 9:35 of the **whole "
-            "session** (HighLow2), and every five minutes of **what is left of a window** — from "
-            "10:30 to 13:25 of the bars until 13:30 (HighLow_1h), from 13:30 to 15:55 of the "
-            "bars until the close (HighLow_4h). Each window forecast replaces the last in Apple "
-            "Trader's day range, and the levels are rebuilt from it."
-        ),
-        target=(
-            "up = log(win_high / price) / scale, down = log(price / win_low) / scale, "
-            "scale = adr14 × √(minutes left / 390), price = the last print a basic plan sees "
-            "(SIP to 15 minutes back, IEX since); the 4h model's trees correct the median past "
-            "excursion at this minute"
-        ),
-        algorithm=(
-            "LightGBM, L1 loss weighted by the scale (the metric itself), three seeds averaged: "
-            "depth-2 trees on 28 features (1h), depth-3 on 50 (4h); HighLow2's day forecast "
-            "before 10:30"
-        ),
-        family="LightGBM chain (3 models)",
-        consumers=(
-            "Apple Trader — day-range strategy",
-            "Chart overlay — predicted range (HighLow Chain)",
-        ),
-        features=features,
-        inputs=(
-            "Per decision, today's tape as a basic plan sees it (SIP to 15 minutes back, IEX "
-            "since; the SIP pre-market for the 1h model's two-hour momentum before 11:31), the "
-            "SIP daily rollups of ~127 sessions, the minute tape of the last 60 (the median past "
-            "excursion at this minute, the 14-session volatility curve); for the 4h model, last "
-            "night's HighLow2_5m option table and on an FOMC day every FOMC afternoon since 2024"
-        ),
-        metrics=metrics,
-        headline=(
-            ("Holdout MAE 1h / 4h (log)", f"{holdout['1h']:.5f} / {holdout['4h']:.5f}")
-            if holdout["1h"] is not None and holdout["4h"] is not None else None
-        ),
-        files=files,
-        trained_at=str(metas["4h"].get("fit_through") or ""),
-        data_note=(
-            f"Both fitted through {metas['1h'].get('fit_through', '?')} "
-            f"({metas['1h'].get('training_sessions', '?')} / {metas['4h'].get('training_sessions', '?')} "
-            "sessions) · chosen on 2025 · held out 1 Jan – 4 Sep 2026 · tested 7–18 Sep 2026"
-        ),
-        versions={},
-        threshold=None,
-        requires=model.requires,
-        available=available,
-        unavailable_reason=reason,
-        caveat=(
-            "Each window model beats HighLow2 read for its window by about three quarters, and "
-            "the model-free median excursion by under 3%. The chain itself was never measured "
-            "as one, its three parts were fitted and scored apart, and both window notebooks' "
-            "own trading rules failed their holdouts. Its levels are the shared defaults until "
-            "an ML Lab Tuning pick is made for it."
-        ),
-    )
-
-
 def _medianmove_spec(ticker: str) -> ModelSpec:
     """MedianMove: nothing saved, so the card is the rule and the history it reads."""
     rule = ModelFile("rule (nothing fitted)", Path(__file__).resolve().parent / "medianmove_model.py")
@@ -1331,7 +1235,6 @@ _BUILDERS = {
     apple_models.HIGHLOW_KEY: _highlow_spec,
     apple_models.HIGHLOW2_KEY: _highlow2_spec,
     apple_models.HIGHLOW3_KEY: _highlow3_spec,
-    apple_models.HIGHLOW_CHAIN_KEY: _highlow_chain_spec,
     apple_models.MEDIANMOVE_KEY: _medianmove_spec,
     apple_models.GOODMOMENTS_KEY: _goodmoments_spec,
     apple_models.NEXT2H_KEY: _next2h_spec,
