@@ -384,8 +384,8 @@ APPLE_TRADER_COPY = dict(
             "HighLow's buy level. Every exit is GoodMoments'.\n\n"
             "- Reads both models' inputs (see each one's note): GoodMoments' from Alpaca at "
             "every minute, HighLow's at 09:35 from ~220 days of the ticker's SIP history (with "
-            "SPY's, its peers' and the pre-market where its HighLow reads them; MU's opening from "
-            "IEX), cached under `data/highlow/`, and the dataset's opening.\n"
+            "SPY's, its peers' and the pre-market where its HighLow reads them), cached under "
+            "`data/highlow/`, and the dataset's opening.\n"
             "- With no base configuration of its own it starts from GoodMoments' pair (its "
             "base, if set) and HighLow's buy distance, unit and breach rule."
         ),

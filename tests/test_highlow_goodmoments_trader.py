@@ -2,10 +2,10 @@
 
 The hybrid's trader is `apple_trader.HybridGoodMomentsTrader` with HighLow's
 forecast in the vote, so these pin whose forecast the vote reads and names, the
-defaults and signature (on AMD, the first ticker it was asked for), the wiring
-on all four tickers both models are fitted on, and a restart the same day
-voting with the forecast the earlier run made, not a new one. The HighLow2 +
-GoodMoments hybrid it was first built beside was removed on 2026-12-20.
+defaults and signature (on NVDA), the wiring on the two tickers it runs on, and
+a restart the same day voting with the forecast the earlier run made, not a new
+one. The HighLow2 + GoodMoments hybrid it was first built beside was removed on
+2026-12-20, and this one from AMD and MU on 2026-12-25.
 `tests/test_hybrid_goodmoments_rules.py` pins the rules themselves.
 """
 
@@ -25,7 +25,7 @@ from agent_stonks.broker import Broker
 from agent_stonks.decisions import DecisionTracker
 from agent_stonks.state import AppState
 
-TICKER = "AMD"
+TICKER = "NVDA"
 KEY = apple_models.HIGHLOW_GOODMOMENTS_KEY
 # 10:30 ET on a Tuesday.
 MIDSESSION = datetime(2026, 7, 21, 14, 30, tzinfo=timezone.utc)
@@ -184,7 +184,7 @@ class TestHighLowVotes:
         cycle(trader, state, tracker, bundle)
         assert tape.forecasts_made == 1
         assert trader.levels.plan["buy_level"] == pytest.approx(BUY_LEVEL)
-        assert any(t.startswith("HighLow's forecast for AMD at the 09:34 bar")
+        assert any(t.startswith("HighLow's forecast for NVDA at the 09:34 bar")
                    for t in _texts(state, "analysis"))
         assert any(t.startswith("Hybrid with HighLow:") for t in _texts(state, "analysis"))
 
@@ -210,14 +210,14 @@ class TestHighLowVotes:
         assert "HighLow agrees" in decision["reasoning"]
         assert "HighLow buy $99.60" in _texts(state, "analysis")[-1]
 
-    def test_the_exits_are_goodmoments_with_amds_stop(self, monkeypatch, state):
+    def test_the_exits_are_goodmoments(self, monkeypatch, state):
         trader, tracker, tape, bundle = _setup(monkeypatch, state)
         tape.window()
         cycle(trader, state, tracker, bundle)
         tape.append(99.5, edge=ENTER)
         assert cycle(trader, state, tracker, bundle) == "bought"
-        assert trader.config.gm_stop_k == 0.5
-        assert trader.entry["stop"] == pytest.approx(99.5 * math.exp(-0.5 * ADR))
+        assert trader.config.gm_stop_k == 0.2
+        assert trader.entry["stop"] == pytest.approx(99.5 * math.exp(-0.2 * ADR))
         tape.append(99.8, high=trader.entry["take"] + 0.01)
         assert cycle(trader, state, tracker, bundle) == "sold"
         assert _exits(state) == [at.GoodMomentsTrader.EXIT_TAKE]
@@ -228,7 +228,7 @@ class TestHighLowVotes:
         tape.window()
         cycle(trader, state, tracker, bundle)
         errors = _texts(state, "error")
-        assert len(errors) == 1 and errors[0].startswith("HighLow cannot forecast today's AMD range")
+        assert len(errors) == 1 and errors[0].startswith("HighLow cannot forecast today's NVDA range")
         from ml_lab import tuning
 
         events = [e for e in state.agent_log if e.get("session_outcome")]
@@ -310,9 +310,9 @@ class TestRestart:
 
 
 class TestWiring:
-    def test_it_is_offered_wherever_both_models_are(self):
-        assert apple_models.get(KEY).tickers == ("AAPL", "AMD", "NVDA", "MU")
-        for ticker in ("AAPL", "AMD", "NVDA", "MU"):
+    def test_it_is_offered_on_aapl_and_nvda(self):
+        assert apple_models.get(KEY).tickers == ("AAPL", "NVDA")
+        for ticker in ("AAPL", "NVDA"):
             assert KEY in apple_models.keys_for(ticker)
         for ticker in ("INTC", "AMGN", "TMO", "GOOG"):                 # HighLow but no GoodMoments
             assert KEY not in apple_models.keys_for(ticker)
@@ -326,6 +326,17 @@ class TestWiring:
             assert type(trader) is at.HighLowGoodMomentsTrader and trader.levels_name == "HighLow"
         assert at.HighLowGoodMomentsTrader().config.model_key == KEY
         assert at.HybridGoodMomentsTrader().config.model_key == KEY
+
+    @pytest.mark.parametrize("ticker", ["AMD", "MU"])
+    def test_it_is_gone_from_amd_and_mu(self, ticker):
+        """Removed 2026-12-25 though both halves are still fitted there: not
+        offered, and a stored run on it is refused, not replayed on a half."""
+        assert KEY not in apple_models.keys_for(ticker)
+        assert {"highlow", "goodmoments"} <= set(apple_models.keys_for(ticker))
+        assert f"{ticker}:{KEY}" not in orchestra.all_pairs()
+        assert model_catalogue._hybrid_consumers(apple_models.HIGHLOW_KEY, ticker) == ()
+        error = at.model_ticker_error(AppleTraderConfig(model_key=KEY, ticker=ticker))
+        assert error and f"cannot trade {ticker}" in error
 
     def test_the_highlow2_hybrid_is_gone(self):
         """Removed 2026-12-20: not offered, and a stored run on it is refused
@@ -348,14 +359,14 @@ class TestWiring:
         monkeypatch.setattr(apple_models, "_load_highlow", lambda t: None)
         assert apple_models.load(KEY, TICKER) is None
         reason = apple_models.unavailable_reason(KEY, TICKER)
-        assert "highlow15m_AMD.joblib" in reason and "goodmoments" not in reason
+        assert "highlow15m_NVDA.joblib" in reason and "goodmoments" not in reason
 
     def test_a_replay_is_stale_when_either_models_files_change(self, monkeypatch, tmp_path):
-        for name in ("goodmoments_AMD.joblib", "goodmoments_AMD_timevol.joblib",
-                     "highlow15m_AMD.joblib", "highlow15m_AMD_nbeats.pt"):
+        for name in ("goodmoments_NVDA.joblib", "goodmoments_NVDA_timevol.joblib",
+                     "highlow15m_NVDA.joblib", "highlow15m_NVDA_nbeats.pt"):
             (tmp_path / name).write_text("")
-        for key, stem in ((apple_models.GOODMOMENTS_KEY, "goodmoments_AMD"),
-                          (apple_models.HIGHLOW_KEY, "highlow15m_AMD")):
+        for key, stem in ((apple_models.GOODMOMENTS_KEY, "goodmoments_NVDA"),
+                          (apple_models.HIGHLOW_KEY, "highlow15m_NVDA")):
             monkeypatch.setitem(apple_models.MODELS, key, replace(
                 apple_models.MODELS[key], path=lambda t, stem=stem: tmp_path / f"{stem}.joblib",
             ))
@@ -364,15 +375,14 @@ class TestWiring:
             model, path=apple_models.MODELS[apple_models.GOODMOMENTS_KEY].path,
         ))
         assert [p.name for p in apple_models.bundle_files(KEY, TICKER)] == [
-            "goodmoments_AMD.joblib", "goodmoments_AMD_timevol.joblib",
-            "highlow15m_AMD.joblib", "highlow15m_AMD_nbeats.pt",
+            "goodmoments_NVDA.joblib", "goodmoments_NVDA_timevol.joblib",
+            "highlow15m_NVDA.joblib", "highlow15m_NVDA_nbeats.pt",
         ]
 
-    @pytest.mark.parametrize("ticker", ["AAPL", "AMD", "NVDA", "MU"])
+    @pytest.mark.parametrize("ticker", ["AAPL", "NVDA"])
     def test_each_ticker_opens_on_its_two_models_shipped_rules(self, ticker):
         """No base anywhere: GoodMoments' rules as its notebook picked them on
-        the ticker (NVDA's +0.10 entry, MU's -0.02 exit, AMD's 0.5 stop), and
-        HighLow's buy distance on it."""
+        the ticker (NVDA's +0.10 entry), and HighLow's buy distance on it."""
         config = at.default_config(ticker, KEY)
         goodmoments = at.default_config(ticker, apple_models.GOODMOMENTS_KEY)
         highlow = at.default_config(ticker, apple_models.HIGHLOW_KEY)
@@ -402,7 +412,7 @@ class TestWiring:
     def test_its_signature_names_it_and_adds_the_buy_level(self):
         config = hybrid_config(breach_update=at.BREACH_BROWNIAN, keep_width=True)
         assert config_signature(config) == (
-            "highlow_goodmoments_AMD(enter=+0.02,exit=off,take=0.2A,stop=0.5A,raise=0.05/stop,"
+            "highlow_goodmoments_NVDA(enter=+0.02,exit=off,take=0.2A,stop=0.2A,raise=0.05/stop,"
             "buy<=H-0.6R,breach=brownian,keep_width,size=95%)"
         )
 
@@ -419,9 +429,9 @@ class TestWiring:
 
     def test_orchestra_races_it_under_its_short_name(self):
         assert sorted(p for p in orchestra.all_pairs() if p.endswith(f":{KEY}")) == [
-            f"{t}:{KEY}" for t in ("AAPL", "AMD", "MU", "NVDA")
+            f"{t}:{KEY}" for t in ("AAPL", "NVDA")
         ]
-        assert orchestra.racer_label(f"{TICKER}:{KEY}") == "AMD · HighLow + GoodMoments"
+        assert orchestra.racer_label(f"{TICKER}:{KEY}") == "NVDA · HighLow + GoodMoments"
         assert orchestra.pair_fields(KEY) == orchestra.HYBRID_PAIR_FIELDS
         assert "under HighLow's buy 0.6" in orchestra.racer_terms(hybrid_config())
 
@@ -476,7 +486,7 @@ class TestForm:
             prefix="t", unavailable_suffix="", instrument_help="", model_help="",
             sections={"hybrid_levels": "The vote of {model}."},
         )
-        st.session_state["out"] = apple_trader_ui.params(["AMD", "AAPL"], copy)
+        st.session_state["out"] = apple_trader_ui.params(["NVDA", "AAPL"], copy)
 
     @pytest.fixture
     def app(self, monkeypatch):
@@ -489,7 +499,7 @@ class TestForm:
 
     def test_the_form_opens_on_highlows_buy_level(self, app):
         app.selectbox(key="t_ticker").set_value(TICKER).run()
-        app.selectbox(key="t_model_AMD").select(KEY).run()
+        app.selectbox(key="t_model_NVDA").select(KEY).run()
         assert not app.exception, app.exception
         out = app.session_state["out"]
         assert out.model_key == KEY and out.sell_k == 0.0

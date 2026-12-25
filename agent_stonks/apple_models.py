@@ -71,8 +71,8 @@ named X" and never branch on which one they got.
                      SIP history. A pair with no base of its own trades its
                      HighLow model's (`AppleModel.rules_of`).
 `highlow_goodmoments`
-                     A hybrid of HighLow and GoodMoments (2026-11-05: AMD,
-                     then AAPL, NVDA and MU): GoodMoments' rules, the edge
+                     A hybrid of HighLow and GoodMoments (2026-11-05; on
+                     AAPL and NVDA): GoodMoments' rules, the edge
                      alone buying in the opening window, and from 09:35 a
                      buy also needing the bar's close at or under HighLow's
                      buy level (`AppleModel.levels_of`). Its bundle is
@@ -204,9 +204,11 @@ GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "AMD", "NVDA", "MU")
 # `next2h_model.mirrored(peer)` (`_build_bundle` refuses one that does not).
 NEXT2H_TICKERS = ("AMD", "MU", "GOOG", "AAPL")
 
-# HighLow + GoodMoments: wherever both are fitted -- AMD first (2026-11-05),
-# then AAPL, NVDA and MU the same day.
-HIGHLOW_GOODMOMENTS_TICKERS = tuple(t for t in GOODMOMENTS_TICKERS if t in HIGHLOW_TICKERS)
+# HighLow + GoodMoments: both models have to be fitted on the symbol. AMD and MU
+# have both and had the hybrid from 2026-11-05 until it was removed from them on
+# 2026-12-25 (reports `highlow-goodmoments-amd` and `-mu` in SimLab's Custom
+# analysis tab).
+HIGHLOW_GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "NVDA")
 
 # Which symbols HighLow Chain is wired up for: where HighLow2 and both window
 # models (`highlow_1h_<TICKER>.*`, saved 2026-11-02, and `highlow_4h_<TICKER>.*`,
@@ -698,8 +700,7 @@ MODELS: "dict[str, AppleModel]" = {
             "everything GoodMoments needs (LightGBM, SciPy, both its saved files, ~130 days of "
             "Alpaca SIP and IEX minute bars, the option cache, Yahoo's analyst targets) and "
             "everything HighLow needs (PyTorch, its bundle, ~220 days of SIP minute history for "
-            "the ticker and, where its HighLow reads them, SPY, its peers and the pre-market; "
-            "MU's opening from IEX)"
+            "the ticker and, where its HighLow reads them, SPY, its peers and the pre-market)"
         ),
         strategy=STRATEGY_PROBABILITY,
         tickers=HIGHLOW_GOODMOMENTS_TICKERS,

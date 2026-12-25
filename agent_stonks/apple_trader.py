@@ -7832,7 +7832,7 @@ class HybridGoodMomentsTrader(GoodMomentsTrader):
 
 
 class HighLowGoodMomentsTrader(HybridGoodMomentsTrader):
-    """HighLow + GoodMoments (2026-11-05: AMD, AAPL, NVDA, MU): HighLow votes."""
+    """HighLow + GoodMoments (2026-11-05; AAPL and NVDA): HighLow votes."""
 
     DEFAULT_KEY = apple_models.HIGHLOW_GOODMOMENTS_KEY
 
