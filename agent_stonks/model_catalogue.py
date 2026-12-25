@@ -1072,6 +1072,40 @@ def _next2h_spec(ticker: str) -> ModelSpec:
     )
 
 
+def _goodmoments5_spec(ticker: str) -> ModelSpec:
+    from . import goodmoments5_model as gm5
+
+    model = apple_models.get(apple_models.GOODMOMENTS5_KEY)
+    path = gm5.model_path(ticker)
+    pack = gm5.read_pack(path) if model.covers(ticker) else None
+    meta = (pack or {}).get("metadata", {})
+    scores = meta.get("test_metrics", {})
+    available = pack is not None and not _installed("lightgbm")
+    return ModelSpec(
+        key=model.key, label=model.label, ticker=ticker, ticker_note="", project="GoodMoments5",
+        summary=model.summary, predicts="Probability that a strictly later MU high reaches the barrier.",
+        target="max(high after this minute through the close) ≥ close + 0.15 × ADR14",
+        algorithm="LightGBM binary classifier on the clock and realized volatility.",
+        family="LightGBM", features=tuple(gm5.FEATURES),
+        consumers=("Apple Trader and Orchestra", "Chart overlay — GoodMoments5 probability"),
+        inputs=(
+            "Completed MU minutes and 75 prior SIP sessions. Each minute's usual variance "
+            "comes from the previous 60 sessions, normalized by each day's prior 14-day range."
+        ),
+        metrics=scores, headline=("Test log loss", format_metric(scores.get("log_loss"))),
+        files=(ModelFile("pack", path),), requires=model.requires, available=available,
+        unavailable_reason="" if available else apple_models.unavailable_reason(model.key, ticker),
+        data_note=(
+            f"Fitted through {meta['fit_through']} · tested {' – '.join(meta['test_window'])} "
+            f"({meta['test_sessions']} sessions)" if meta else ""
+        ),
+        caveat=(
+            "The notebook used consolidated bars. Recent live bars can come from IEX. "
+            "The application trades at broker fills and retains its own risk controls."
+        ),
+    )
+
+
 def _highlow3_spec(ticker: str) -> ModelSpec:
     from . import highlow3_model
 
@@ -1301,6 +1335,7 @@ _BUILDERS = {
     apple_models.MEDIANMOVE_KEY: _medianmove_spec,
     apple_models.GOODMOMENTS_KEY: _goodmoments_spec,
     apple_models.NEXT2H_KEY: _next2h_spec,
+    apple_models.GOODMOMENTS5_KEY: _goodmoments5_spec,
     INTRADAY_VOL_KEY: _intraday_vol_spec,
 }
 

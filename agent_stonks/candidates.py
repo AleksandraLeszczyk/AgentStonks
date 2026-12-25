@@ -338,6 +338,8 @@ def target_k(config) -> float:
     strategy = apple_models.strategy(config.model_key)
     if strategy == apple_models.STRATEGY_PROBABILITY:
         return float(config.gm_take_k)
+    if strategy == apple_models.STRATEGY_BARRIER:
+        return float(config.gm5_take_k)
     if strategy == apple_models.STRATEGY_ROOM:
         return float(config.next2h_take_k) * typical_room_up(config.model_key, config.ticker)
     if getattr(config, "sell_gain_k", 0.0):

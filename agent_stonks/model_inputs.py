@@ -85,7 +85,11 @@ def tape_version(key: str, symbol: str, days, *, spy: bool = False) -> tuple:
     first, last = min(dates), max(dates)
     end = last + timedelta(days=1)
     windows = []
-    if key == models.HIGHLOW3_KEY:
+    if key == models.GOODMOMENTS5_KEY:
+        from .goodmoments5_model import HISTORY_DAYS
+
+        windows.append((symbol, first - timedelta(days=HISTORY_DAYS), last, ("sip",)))
+    elif key == models.HIGHLOW3_KEY:
         from .highlow3_model import HISTORY_DAYS
 
         windows.extend([(symbol, first - timedelta(days=HISTORY_DAYS), last, ("sip",)),

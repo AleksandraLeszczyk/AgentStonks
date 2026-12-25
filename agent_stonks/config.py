@@ -1034,6 +1034,12 @@ APPLE_TRADER_GM_COOLDOWN_BARS = 15
 # signals as marginal as the ones that stopped out. Not swept. 0 switches it off, which is what every
 # SimLab record made before it replays as (`simlab.rule_agents._APPLE_LEGACY`).
 APPLE_TRADER_GM_STOP_RAISE = 0.05
+# GoodMoments5's frozen MU policy, in probabilities and multiples of dollar ADR.
+APPLE_TRADER_GM5_ENTER = 0.78
+APPLE_TRADER_GM5_EXIT = 0.74
+APPLE_TRADER_GM5_TAKE_K = 0.15
+APPLE_TRADER_GM5_STOP_K = 0.225
+
 # Next2h (`apple_models.NEXT2H_KEY`, `apple_trader.Next2hTrader`,
 # 2026-12-18): at the close of every bar from 09:34 to 13:59, AMD's highest high
 # and lowest low over the next 120 minutes, two independent forecasts as room up
@@ -1175,6 +1181,7 @@ MODEL_OVERLAY_COLORS: dict[str, str] = {
     # away from the day-range blues and the fuchsia of yesterday's profile
     # lines.
     "goodmoments": "#bef264",
+    "goodmoments5": "#38bdf8",
     # Next2h's 2-hour high/low band and its buy markers: amber, away from
     # the agent's orange orders.
     "next2h": "#fbbf24",

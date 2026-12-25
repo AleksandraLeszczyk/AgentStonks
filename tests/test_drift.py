@@ -620,8 +620,11 @@ class TestVerdict:
 class TestPairs:
     def test_every_model_is_paired_with_the_symbols_it_exists_for(self, store):
         got = dr.pairs(FEED, [TICKER])
-        assert got == [(key, TICKER) for key in dr.MODELS]
-        assert [k for k, _ in got] == list(dr.MODELS)  # model-major, catalogue order
+        assert got == [(key, TICKER) for key in dr.MODELS if key != "goodmoments5"]
+        sim_data._write_gz(sim_data.daily_path("MU", FEED), {"symbol": "MU", "bars": []})
+        both = dr.pairs(FEED, [TICKER, "MU"])
+        assert ("goodmoments5", "MU") in both
+        assert list(dict.fromkeys(k for k, _ in both)) == list(dr.MODELS)  # catalogue order
 
     def test_a_symbol_the_store_does_not_carry_is_dropped(self, store):
         assert dr.pairs(FEED, ["NVDA"]) == []

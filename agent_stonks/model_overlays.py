@@ -132,6 +132,7 @@ HIGHLOW3_RANGE_KEY = "highlow3_range"
 HIGHLOW_CHAIN_RANGE_KEY = "highlow_chain_range"
 MEDIANMOVE_RANGE_KEY = "medianmove_range"
 GOODMOMENTS_SIGNAL_KEY = "goodmoments_signal"
+GOODMOMENTS5_SIGNAL_KEY = "goodmoments5_signal"
 NEXT2H_RANGE_KEY = "next2h_range"
 
 
@@ -289,6 +290,18 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
         models=(
             apple_models.GOODMOMENTS_KEY, apple_models.HIGHLOW_GOODMOMENTS_KEY,
         ),
+    ),
+    GOODMOMENTS5_SIGNAL_KEY: ModelOverlay(
+        key=GOODMOMENTS5_SIGNAL_KEY,
+        label="GoodMoments5 probability (+0.15 ADR by close)",
+        name="GoodMoments5",
+        summary=(
+            "MU's probability of a later high at least 0.15 ADR above this minute's close, "
+            "with entry and exit thresholds. The triangle marks the first qualifying signal."
+        ),
+        requires=apple_models.get(apple_models.GOODMOMENTS5_KEY).requires,
+        tickers=apple_models.GOODMOMENTS5_TICKERS,
+        models=(apple_models.GOODMOMENTS5_KEY,),
     ),
     NEXT2H_RANGE_KEY: ModelOverlay(
         key=NEXT2H_RANGE_KEY,
@@ -624,6 +637,7 @@ def compute(
     credentials: "tuple[str, str] | None" = None,
     trader_history: "dict | None" = None,
     trader_running: "bool | None" = None,
+    timeframe: str = "1Min",
 ) -> dict:
     """Draw instructions for the requested overlays, plus why any are empty.
 
@@ -815,12 +829,18 @@ def compute(
                 getattr(recorded[1], "model_key", None)
             ) == apple_models.STRATEGY_PROBABILITY else None,
         ),
+        GOODMOMENTS5_SIGNAL_KEY: lambda: _goodmoments5_items(
+            symbol, session, day, credentials, trader_config, recorded
+        ),
         NEXT2H_RANGE_KEY: lambda: _next2h_range_items(next2h_forecast()),
         TRADER_LEVELS_KEY: trader_items,
     }
 
     for key in wanted:
         overlay = OVERLAYS[key]
+        if key == GOODMOMENTS5_SIGNAL_KEY and timeframe != "1Min":
+            notes.append("GoodMoments5 requires the 1Min timeframe.")
+            continue
         if not overlay.covers(symbol):
             notes.append(
                 f"{overlay.label}: not available for {symbol} — the model was fitted "
@@ -894,6 +914,7 @@ def session_forecast(
         # Its forecast is made every minute and is not a range of the day.
         label = apple_models.get(model_key).label
         what = {
+            apple_models.STRATEGY_BARRIER: "the chance of a +0.15 ADR rise before the close",
             apple_models.STRATEGY_ROOM: "the next two hours' high and low",
         }.get(apple_models.strategy(model_key), "the chance of a +0.2 ADR rise before the close")
         result = {"forecast": None, "made_at": None, "problem": (
@@ -1491,6 +1512,7 @@ def _resting_items(
 # The overlay that draws each per-minute model's signals.
 _SIGNAL_OVERLAYS = {
     apple_models.GOODMOMENTS_KEY: GOODMOMENTS_SIGNAL_KEY,
+    apple_models.GOODMOMENTS5_KEY: GOODMOMENTS5_SIGNAL_KEY,
     apple_models.NEXT2H_KEY: NEXT2H_RANGE_KEY,
 }
 
@@ -1556,8 +1578,7 @@ def _signal_trader_items(
     `idle` (no running agent rests it)."""
     overlay = OVERLAYS[TRADER_LEVELS_KEY]
     model = apple_models.get(model_key)
-    gm_rules = model.strategy == apple_models.STRATEGY_PROBABILITY
-    room_rules = model.strategy == apple_models.STRATEGY_ROOM
+    barrier = model.strategy == apple_models.STRATEGY_BARRIER
     vote = _hybrid_buy_items(
         model, recorded[0] if recorded is not None else walked,
         idle=idle and recorded is None,
@@ -1566,19 +1587,18 @@ def _signal_trader_items(
         if isinstance(vote, str):
             return [], f"{overlay.label}: {vote}"
         signals = OVERLAYS[_SIGNAL_OVERLAYS.get(model.signal_of or model.key, GOODMOMENTS_SIGNAL_KEY)].name
-        drawn = "take and stop are" if gm_rules or room_rules else "stop is"
         return vote, "" if vote else (
             f"{overlay.label}: {model.label.replace(' model', '')} rests no levels — its buys "
-            f"are signals (the {signals} overlay); a running agent's {drawn} drawn here."
+            f"are signals (the {signals} overlay); a running agent's take and stop are drawn here."
         )
     rows, config = recorded
     stamps = [row["t"] for row in rows]
     items = [] if isinstance(vote, str) else list(vote)
-    if gm_rules:
+    if barrier or model.strategy == apple_models.STRATEGY_PROBABILITY:
         takes = [row.get("take") for row in rows]
         if any(v is not None for v in takes):
-            take_k = getattr(config, "gm_take_k", 0)
-            take_min_k = getattr(config, "gm_take_min_k", None)
+            take_k = config.gm5_take_k if barrier else getattr(config, "gm_take_k", 0)
+            take_min_k = None if barrier else getattr(config, "gm_take_min_k", None)
             take_note = (
                 f"Apple Trader's take, {take_k:g} ADR over the fill at the session's most "
                 f"volatile minute to {take_min_k:g} at its quietest, moved every bar with the "
@@ -1591,7 +1611,8 @@ def _signal_trader_items(
                 MODEL_OVERLAY_COLORS["trader_levels"], step=True,
                 note=take_note,
             ))
-        stop_note = f"Apple Trader's stop, {getattr(config, 'gm_stop_k', 0):g} ADR under the fill"
+        stop_k = config.gm5_stop_k if barrier else getattr(config, "gm_stop_k", 0)
+        stop_note = f"Apple Trader's stop, {stop_k:g} ADR under the fill"
     else:  # room rules
         takes = [row.get("take") for row in rows]
         if any(v is not None for v in takes):
@@ -1618,6 +1639,49 @@ def _signal_trader_items(
 
 
 # --- GoodMoments ------------------------------------------------------------
+
+
+def _goodmoments5_items(symbol, session, day, credentials, config, recorded):
+    """Plot scores on closed candles. Prefer the trader's original score over revised bars."""
+    from . import goodmoments5_model as gm5
+    from .apple_trader import default_config
+
+    key = GOODMOMENTS5_SIGNAL_KEY
+    model_key = apple_models.GOODMOMENTS5_KEY
+    bundle = apple_models.load(model_key, symbol)
+    if bundle is None:
+        return [], apple_models.unavailable_reason(model_key, symbol)
+    if getattr(config, "model_key", None) != model_key:
+        config = default_config(symbol, model_key)
+    closed = session[session.index + pd.Timedelta(minutes=1) <= pd.Timestamp(clock.now())]
+    if closed.empty:
+        return [], "GoodMoments5 needs a completed MU bar."
+    ctx = gm5.session_inputs(day, *(credentials or (None, None)))
+    closed = closed[closed.minutes_from_open < ctx.length]
+    fc = gm5.forecast_from(bundle, ctx, closed)
+    if recorded and recorded[1].model_key == model_key:
+        for row in recorded[0]:
+            if row["t"] in fc.index:
+                fc.loc[row["t"], ["probability", "barrier"]] = row.get("probability"), row.get("barrier")
+    color = MODEL_OVERLAY_COLORS["goodmoments5"]
+    items = [
+        _series(key, "Probability of +0.15 ADR", fc.index, (100 * fc.probability).tolist(),
+                color, unit="%", text=[f"MU high of ${v:,.2f} or more by the close" for v in fc.barrier]),
+        _series(key, "Entry probability", fc.index, [100 * config.gm5_enter] * len(fc),
+                color, unit="%", dash="dash", width=1.0),
+        _series(key, "Exit probability", fc.index, [100 * config.gm5_exit] * len(fc),
+                MODEL_OVERLAY_COLORS["trader_stop"], unit="%", dash="dot", width=1.0),
+    ]
+    cutoff = ctx.length - max(1, config.flatten_before_close_min)
+    signals = fc[(fc.probability >= config.gm5_enter) & (closed.minutes_from_open + 2 < cutoff)]
+    if len(signals):
+        stamp = signals.index[0]
+        items.append(_event(
+            key, f"First buy signal at {signals.probability.iloc[0]:.1%}", stamp, color, icon="▲",
+            price=float(closed.at[stamp, "close"]), line=False,
+            note="Probability signal only. Orders wait one minute after bar close and require risk checks.",
+        ))
+    return items, ""
 
 
 def _goodmoments_forecast(
@@ -2031,15 +2095,16 @@ def _live_overlay_inputs(sym_state, bars: "list[dict]", wanted: "list[str]") -> 
     # which grows once a cycle and changes the moment a sidebar edit is
     # adopted -- which can be mid-bar.
     # And whether it runs: ▶ Start and ▶ Stop turn the levels orange and gray.
-    config, history = live_trader_view(getattr(sym_state, "app", None), sym_state.symbol)
-    running = live_trader_running(getattr(sym_state, "app", None))
+    app = getattr(sym_state, "app", None)
+    config, history = live_trader_view(app, sym_state.symbol)
+    running = live_trader_running(app)
+    timeframe = getattr(app, "timeframe", "1Min")
     rows = (history or {}).get("rows") or []
     key = (
-        bars[-1].get("t"), tuple(wanted), len(bars),
+        bars[-1].get("t"), tuple(wanted), len(bars), timeframe,
         None if config is None else astuple(config),
         len(rows), tuple(rows[-1].values()) if rows else None, running,
     )
-    app = getattr(sym_state, "app", None)
     return key, (
         (wanted, sym_state.symbol, bars),
         {
@@ -2048,6 +2113,7 @@ def _live_overlay_inputs(sym_state, bars: "list[dict]", wanted: "list[str]") -> 
             "trader_config": config,
             "trader_history": history,
             "trader_running": running,
+            "timeframe": timeframe,
             "credentials": (getattr(app, "api_key", "") or None, getattr(app, "api_secret", "") or None),
         },
     )

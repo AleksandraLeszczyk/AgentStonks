@@ -4190,7 +4190,7 @@ _ML_WINDOWS = {
 # #facc15, and Fast&Furious's #f472b6, after #a78bfa, both 2026-12-20), so
 # the ones after it keep theirs.
 _ML_MODEL_COLORS = [
-    "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#facc15", "#b45309", "#22d3ee", "#e879f9",
+    "#60a5fa", "#26c6a2", "#fb923c", "#a78bfa", "#facc15", "#b45309", "#22d3ee", "#e879f9", "#f43f5e",
 ]
 
 

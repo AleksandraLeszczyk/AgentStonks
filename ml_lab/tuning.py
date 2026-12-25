@@ -93,7 +93,7 @@ from agent_stonks.config import (
 from agent_stonks import apple_models, cache_files, event_days, trading_costs
 from simlab.replay_inputs import replay_inputs as _replay_inputs, replay_version
 from agent_stonks.apple_models import (
-    STRATEGY_DAYRANGE, STRATEGY_PROBABILITY, STRATEGY_ROOM,
+    STRATEGY_DAYRANGE, STRATEGY_PROBABILITY, STRATEGY_ROOM, STRATEGY_BARRIER,
 )
 from agent_stonks.market_hours import MARKET_TZ
 
@@ -314,6 +314,14 @@ TUNABLES: "dict[str, Tunable]" = {
             "gm_stop_raise", "Entry raise per stop (edge, circuit breaker)", 0.0, 0.30, 0.005,
             (0.0, 0.10, 0.025), "%.3f",
         ),
+        Tunable("gm5_enter", "Entry probability (at least)", 0.01, 1.0, 0.01,
+                (0.75, 0.81, 0.01), "%.3f"),
+        Tunable("gm5_exit", "Exit probability (at most)", 0.0, 0.99, 0.01,
+                (0.50, 0.74, 0.04), "%.3f"),
+        Tunable("gm5_take_k", "Take-profit (ADR over fill)", 0.005, 2.0, 0.005,
+                (0.10, 0.25, 0.025), "%.3f"),
+        Tunable("gm5_stop_k", "Stop (ADR under fill)", 0.005, 3.0, 0.005,
+                (0.075, 0.30, 0.075), "%.3f"),
         # Next2h's rules (the room strategy), the same way. Notebook 5's
         # grid was room ratio 1.0-1.25 x take 0.5-1.0 x stop 0.5-3 (x long only
         # or both sides, which this long-only ledger does not offer). The grid
@@ -417,6 +425,7 @@ CHOICES: "dict[str, Choice]" = {
 # run signature does not carry it (`config_signature`), and Results identifies
 # a configuration by that signature, so varying it would queue several runs
 # that collapse into one row -- a grid that looks like a comparison and is not.
+BARRIER_AXES = ("gm5_enter", "gm5_exit", "gm5_take_k", "gm5_stop_k")
 SWEEPABLE: "tuple[str, ...]" = (
     "buy_k",
     "sell_k",
@@ -440,6 +449,7 @@ SWEEPABLE: "tuple[str, ...]" = (
     "gm_stop_k",
     "gm_confirm_bars",
     "gm_stop_raise",
+    *BARRIER_AXES,
     "next2h_rr",
     "next2h_take_k",
     "next2h_stop_k",
@@ -471,6 +481,7 @@ DEFAULT_AXES = {
     STRATEGY_DAYRANGE: ("buy_k", "sell_k"),
     STRATEGY_PROBABILITY: ("gm_enter", "gm_stop_k"),
     STRATEGY_ROOM: ("next2h_rr", "next2h_stop_k"),
+    STRATEGY_BARRIER: ("gm5_enter", "gm5_stop_k"),
 }
 HYBRID_DEFAULT_AXES = ("gm_enter", "buy_k")
 
@@ -482,7 +493,9 @@ def axes_for(model_key: "str | None", names) -> "list[str]":
         return [n for n in names if n in PROBABILITY_AXES or n in hybrid]
     if apple_models.strategy(model_key) == STRATEGY_ROOM:
         return [n for n in names if n in ROOM_AXES]
-    return [n for n in names if not n.startswith(("gm_", "next2h_"))]
+    if apple_models.strategy(model_key) == STRATEGY_BARRIER:
+        return [n for n in names if n in BARRIER_AXES or n == "position_pct"]
+    return [n for n in names if not n.startswith(("gm_", "gm5_", "next2h_"))]
 
 
 def default_axes(model_key: "str | None") -> "tuple[str, ...]":

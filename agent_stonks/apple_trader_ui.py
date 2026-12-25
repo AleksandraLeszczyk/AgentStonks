@@ -163,6 +163,8 @@ def params(
         return probability_params(defaults, model_key, ticker, copy)
     if apple_models.strategy(model_key) == apple_models.STRATEGY_ROOM:
         return room_params(defaults, model_key, ticker, copy)
+    if apple_models.strategy(model_key) == apple_models.STRATEGY_BARRIER:
+        return barrier_params(defaults, copy)
     return dayrange_params(defaults, model_key, ticker, copy, seed)
 
 
@@ -306,6 +308,49 @@ def probability_params(
         no_buy_down_negative_gamma=down_gamma,
         no_buy_spy_fall_k=spy_fall,
         **levels,
+    )
+
+
+def barrier_inputs(defaults: AppleTraderConfig, copy: FormCopy) -> dict:
+    """The same four policy settings in Apple Trader and Orchestra."""
+    left, right = st.columns(2)
+    suffix = f"{defaults.model_key}_{defaults.ticker}"
+    enter = left.number_input(
+        "Entry probability ≥", min_value=0.01, max_value=1.0, value=defaults.gm5_enter,
+        step=0.01, format="%.3f", key=copy.key(f"gm5_enter_{suffix}"),
+        help="A value of 0.78 means 78%. Only one long can open per session.",
+    )
+    # Keep the exit strictly below the entry when the entry is lowered.
+    upper = round(enter - 0.001, 6)
+    exit_p = right.number_input(
+        "Exit probability ≤", min_value=0.0, max_value=upper, value=min(defaults.gm5_exit, upper),
+        step=0.01, format="%.3f", key=copy.key(f"gm5_exit_{suffix}"),
+        help="Only forecasts from the entry minute onward can trigger this exit.",
+    )
+    take = left.number_input(
+        "Take-profit (ADR over fill)", min_value=0.005, max_value=2.0, value=defaults.gm5_take_k,
+        step=0.005, format="%.3f", key=copy.key(f"gm5_take_k_{suffix}"),
+    )
+    stop = right.number_input(
+        "Stop (ADR under fill)", min_value=0.005, max_value=3.0, value=defaults.gm5_stop_k,
+        step=0.005, format="%.3f", key=copy.key(f"gm5_stop_k_{suffix}"),
+    )
+    return {"gm5_enter": enter, "gm5_exit": exit_p, "gm5_take_k": take, "gm5_stop_k": stop}
+
+
+def barrier_params(defaults: AppleTraderConfig, copy: FormCopy) -> AppleTraderConfig:
+    section("Barrier probability", apple_models.get(defaults.model_key).summary)
+    numbers = barrier_inputs(defaults, copy)
+    size = st.number_input(
+        "Position size (% of cash)", min_value=1.0, max_value=100.0, value=defaults.position_pct,
+        step=5.0, key=copy.key("dayrange_size"), help=copy.help.get("position_pct"),
+    )
+    drop = spy_drop_param(defaults, copy)
+    section("Circuit breaker", copy.sections.get("spy_breaker"))
+    return replace(
+        defaults, **numbers, position_pct=size, sell_on_spy_drop_k=drop,
+        no_buy_spy_fall_k=spy_fall_param(defaults, copy), skip_events=skip_param(defaults, copy),
+        no_buy_down_negative_gamma=down_gamma_param(defaults, copy),
     )
 
 
@@ -1467,7 +1512,7 @@ def orchestra_params(
     """
     from .orchestra import (
         MODE_LABELS, MODE_SPLIT,
-        build_orchestra_config, default_pairs, all_pairs, is_room, is_signal, pairs_widget,
+        build_orchestra_config, default_pairs, all_pairs, is_barrier, is_room, is_signal, pairs_widget,
         rank_pairs, racer_key, racer_label, ranking_error, tuning_profits,
     )
 
@@ -1522,7 +1567,8 @@ def orchestra_params(
     # read an edge every bar, the Next2h pairs their room up and down --
     # each kind gets its own table, with its own columns.
     ranged = [key for key in pairs if not is_signal(key)]
-    signals = [key for key in pairs if is_signal(key) and not is_room(key)]
+    signals = [key for key in pairs if is_signal(key) and not is_room(key) and not is_barrier(key)]
+    barriers = [key for key in pairs if is_barrier(key)]
     rooms = [key for key in pairs if is_room(key)]
     # An even split, rounded down to a tenth so it never adds up past 100.
     even = math.floor(1000.0 / len(pairs)) / 10.0
@@ -1609,6 +1655,17 @@ def orchestra_params(
         levels.update(signal_pair_params(signals, copy, label, split, even, budget_pct))
     if rooms:
         levels.update(room_pair_params(rooms, copy, label, split, even, budget_pct))
+    for key in barriers:
+        ticker, _, model_key = key.partition(":")
+        section(label(key), apple_models.get(model_key).summary)
+        pair_copy = replace(copy, suffix=pair_suffix(model_key, ticker))
+        levels[key] = barrier_inputs(default_config(ticker, model_key), pair_copy)
+        if split:
+            budget_pct[key] = st.number_input(
+                f"{label(key)} budget %", min_value=0.5, max_value=100.0, value=even, step=5.0,
+                format="%.1f", key=copy.key(f"budget_pct_{model_key}_{ticker}"),
+                help=copy.help.get("pair_budget_pct"),
+            )
     if split:
         total = sum(budget_pct.values())
         if total <= 100.0 + 1e-6:

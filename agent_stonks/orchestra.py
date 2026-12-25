@@ -161,12 +161,10 @@ MODE_LABELS = {
     MODE_SPLIT: "Split — each pair trades its own share, all at once",
 }
 
-# The rule sets Orchestra runs pairs on: the day-range rules (two resting
-# levels), GoodMoments' probability rules (an edge read every bar) and
-# Next2h's room rules (the next two hours' room up against room down,
-# read every bar from 09:34 to 13:59; since 2026-12-20, the user's request).
+# Each supported strategy supplies its own pair fields and trader.
 STRATEGIES = (
-    apple_models.STRATEGY_DAYRANGE, apple_models.STRATEGY_PROBABILITY, apple_models.STRATEGY_ROOM,
+    apple_models.STRATEGY_DAYRANGE, apple_models.STRATEGY_PROBABILITY,
+    apple_models.STRATEGY_ROOM, apple_models.STRATEGY_BARRIER,
 )
 
 # What Orchestra sets on each day-range racer, over the rules they share: the
@@ -200,6 +198,8 @@ HYBRID_PAIR_FIELDS = SIGNAL_PAIR_FIELDS + ("buy_k",)
 # configuration: its whole rule -- the room up a buy needs as a multiple of the
 # room down, the take and the stop as multiples of the two, and the clock.
 ROOM_PAIR_FIELDS = ("next2h_rr", "next2h_take_k", "next2h_stop_k", "next2h_hold_minutes")
+# GoodMoments5 uses two absolute probabilities and two distances in ADR.
+BARRIER_PAIR_FIELDS = ("gm5_enter", "gm5_exit", "gm5_take_k", "gm5_stop_k")
 # The pair numbers counted in whole bars or minutes rather than in units.
 _WHOLE_FIELDS = ("momentum_confirmation_bars", "gm_confirm_bars", "next2h_hold_minutes")
 
@@ -219,8 +219,13 @@ def is_signal(config_or_key) -> bool:
     Next2h's (`is_room`) -- rather than resting two levels on the
     day-range rules, which the day-range pairs share."""
     return _strategy_of(config_or_key) in (
-        apple_models.STRATEGY_PROBABILITY, apple_models.STRATEGY_ROOM,
+        apple_models.STRATEGY_PROBABILITY, apple_models.STRATEGY_ROOM, apple_models.STRATEGY_BARRIER,
     )
+
+
+def is_barrier(config_or_key) -> bool:
+    """GoodMoments5 buys on the probability itself, once per session."""
+    return _strategy_of(config_or_key) == apple_models.STRATEGY_BARRIER
 
 
 def is_room(config_or_key) -> bool:
@@ -230,9 +235,10 @@ def is_room(config_or_key) -> bool:
 
 
 def pair_fields(model_key: str) -> "tuple[str, ...]":
-    """The numbers a racer is given by Orchestra: a day-range one's, a
-    GoodMoments one's (the hybrid's buy distance too) or a Next2h one's."""
+    """The numbers Orchestra sets on a racer for its particular strategy."""
     strategy = apple_models.strategy(model_key)
+    if strategy == apple_models.STRATEGY_BARRIER:
+        return BARRIER_PAIR_FIELDS
     if strategy == apple_models.STRATEGY_ROOM:
         return ROOM_PAIR_FIELDS
     if strategy != apple_models.STRATEGY_PROBABILITY:
@@ -271,6 +277,7 @@ SHORT_MODEL_NAMES = {
     "goodmoments": "GoodMoments",
     "highlow_goodmoments": "HighLow + GoodMoments",
     "next2h": "Next2h",
+    "goodmoments5": "GoodMoments5",
 }
 
 
@@ -290,9 +297,7 @@ def racer_label(config_or_key) -> str:
 
 
 def all_pairs() -> "list[str]":
-    """Every (ticker, model) pair Orchestra can be given, as racer keys: each
-    symbol some model covers, with each day-range, GoodMoments and
-    Next2h model it has, in picker order."""
+    """All supported (ticker, model) pairs as racer keys, in picker order."""
     return [
         f"{ticker}:{key}"
         for ticker in apple_models.tickers()
@@ -474,7 +479,7 @@ class OrchestraConfig:
         other = [r for r in self.racers if r.strategy not in STRATEGIES]
         if other:
             raise ValueError(
-                f"Orchestra races the day-range, GoodMoments and Next2h rules, and "
+                f"Orchestra races the day-range, GoodMoments, GoodMoments5 and Next2h rules, and "
                 f"{racer_label(other[0])} runs its own: run it as Apple Trader"
             )
         keys = [racer_key(r) for r in self.racers]
@@ -557,7 +562,7 @@ def signal_racer(
     is off, and so is its curve."""
     pair = at.default_config(ticker, model_key)
     given = _pair_numbers(model_key, numbers)
-    if is_room(model_key):
+    if is_room(model_key) or is_barrier(model_key):
         return replace(
             pair, ticker=ticker, model_key=model_key,
             **{name: getattr(base, name) for name in SHARED_BY_ALL}, **given,
@@ -680,7 +685,7 @@ def orchestra_signature(race: OrchestraConfig) -> str:
         ranged,
         key=lambda r: (own_confirmation and bool(r.momentum_confirmation_bars))
         + (own_stop and r.has_stop),
-        default=next((r for r in race.racers if not is_room(r)), race.racers[0]),
+        default=next((r for r in race.racers if r.strategy == apple_models.STRATEGY_PROBABILITY), race.racers[0]),
     )
     single = at.config_signature(first)
     rules = single[single.index("size="):-1]
@@ -718,6 +723,11 @@ def racer_terms(config: AppleTraderConfig) -> str:
                 if config.stop_gain_fraction else "no stop"
             )
             + ", " + _confirmation_terms(config.momentum_confirmation_bars)
+        )
+    if is_barrier(config):
+        return (
+            f"one entry at ≥ {config.gm5_enter:.1%}, exit at ≤ {config.gm5_exit:.1%}, "
+            f"take {config.gm5_take_k:g} / stop {config.gm5_stop_k:g} ADR"
         )
     if is_room(config):
         return (
@@ -1412,10 +1422,11 @@ class Orchestra:
             # Reading its edge (its rooms), and inside the minutes it may buy in.
             minute = getattr(trader, "last_minute", None)
             session = getattr(trader, "session", None)
-            first, last = _entry_minutes(racer.config)
+            first, last = _entry_minutes(racer.config, session)
             return (
                 trader.blocked is None
                 and session is not None
+                and not session.get("used")
                 and not session.get("spy_breaker")
                 and (minute is None or first <= minute <= last)
             )
@@ -1443,9 +1454,14 @@ class Orchestra:
             trader = racer.trader
             signal = is_signal(racer.config)
             room = is_room(racer.config)
+            barrier = is_barrier(racer.config)
             account = self.accounts.get(racer.key)
             ratio = rr = None
-            if room:
+            if barrier:
+                plan = {}
+                edge = entry = None
+                probability = (trader.forecast or {}).get("probability")
+            elif room:
                 plan = {}
                 edge = entry = None
                 ratio = (getattr(trader, "forecast", None) or {}).get("ratio")
@@ -1466,7 +1482,9 @@ class Orchestra:
                 "key": racer.key,
                 "label": racer.label,
                 "ticker": trader.ticker,
-                "kind": "room" if room else "signal" if signal else "levels",
+                "kind": "barrier" if barrier else "room" if room else "signal" if signal else "levels",
+                "probability": probability if barrier else None,
+                "threshold": racer.config.gm5_enter if barrier else None,
                 "status": self._status(racer),
                 "close": close,
                 "buy": None if buy is None else float(buy),
@@ -1507,9 +1525,11 @@ class Orchestra:
         if is_signal(racer.config):
             session = getattr(trader, "session", None)
             minute = getattr(trader, "last_minute", None)
-            first, last = _entry_minutes(racer.config)
+            first, last = _entry_minutes(racer.config, session)
             if session is None or (minute is not None and minute < first):
                 return "waiting for the forecast"
+            if session.get("used"):
+                return "entry used today"
             if session.get("spy_breaker"):
                 return f"stood down ({session['spy_breaker']})"
             if minute is not None and minute < int(session.get("cool_until") or 0):
@@ -1590,6 +1610,10 @@ class Orchestra:
                     for row in rooms
                 )
             )
+        for row in racing:
+            if row["kind"] == "barrier" and row["probability"] is not None:
+                parts.append(f"{row['label']} probability {row['probability']:.1%} "
+                             f"vs entry {row['threshold']:.1%}")
         if not parts:
             return
         head = "the pairs without a position" if self.split or self.held else "flat"
@@ -1830,12 +1854,14 @@ def _how_pairs_read(kept: "list[AppleTraderConfig]", split: bool = False) -> str
     edge at every bar, each Next2h pair's rooms at every bar to 13:59."""
     kinds = {
         "day-range": [c for c in kept if not is_signal(c)],
-        "GoodMoments": [c for c in kept if is_signal(c) and not is_room(c)],
+        "GoodMoments": [c for c in kept if c.strategy == apple_models.STRATEGY_PROBABILITY],
+        "GoodMoments5": [c for c in kept if is_barrier(c)],
         "Next2h": [c for c in kept if is_room(c)],
     }
     ways = {
         "day-range": "forecasts its own session at 9:35 and rests its own levels",
         "GoodMoments": "reads its own edge at the close of every bar",
+        "GoodMoments5": "reads its barrier probability for one entry per day",
         "Next2h": (
             "forecasts its own room up and down at the close of every bar from 09:34 to 13:59"
         ),
@@ -1856,7 +1882,9 @@ def _signal_stop_terms(kept: "list[AppleTraderConfig]") -> str:
     """How a GoodMoments or Next2h pair's stop differs from a day-range
     one's, for the end of the loop's opening line: neither stands the pair down."""
     notes = []
-    if any(is_signal(c) and not is_room(c) for c in kept):
+    if any(is_barrier(c) for c in kept):
+        notes.append("a GoodMoments5 pair makes no further entries after a sale")
+    if any(c.strategy == apple_models.STRATEGY_PROBABILITY for c in kept):
         notes.append(
             f"a GoodMoments stop pauses only that pair, for {APPLE_TRADER_GM_COOLDOWN_BARS} bars"
         )
@@ -1865,10 +1893,13 @@ def _signal_stop_terms(kept: "list[AppleTraderConfig]") -> str:
     return f" ({'; '.join(notes)})." if notes else "."
 
 
-def _entry_minutes(config: AppleTraderConfig) -> "tuple[int, int]":
+def _entry_minutes(config: AppleTraderConfig, session=None) -> "tuple[int, int]":
     """The first and the last minute of the session (0 = 09:30) a signal
     pair may buy in: GoodMoments' to 15:30, Next2h's from its first
     forecast at 09:34 to its last at 13:59."""
+    if is_barrier(config):
+        length = getattr((session or {}).get("context"), "length", 390)
+        return 0, length - max(config.flatten_before_close_min, 1) - 2
     if is_room(config):
         next2h = at._next2h()
         return int(next2h.FIRST_DECISION), int(next2h.LAST_DECISION)

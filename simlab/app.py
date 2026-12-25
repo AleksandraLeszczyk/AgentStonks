@@ -337,7 +337,22 @@ def _render_apple_rules() -> None:
                         f"naming this model on {symbol} will fail until it is available."
                     )
                     continue
-                if bundle.get("kind") == "goodmoments":
+                if bundle.get("kind") == apple_models.GOODMOMENTS5_KEY:
+                    meta = bundle["metadata"]
+                    scores = meta["test_metrics"]
+                    cols = st.columns(4)
+                    cols[0].metric("Fitted through", meta["fit_through"])
+                    cols[1].metric("Test AUC", f"{scores['auc']:.3f}")
+                    cols[2].metric("Brier score", f"{scores['brier']:.4f}")
+                    cols[3].metric("Test log loss", f"{scores['log_loss']:.4f}")
+                    agent_note(
+                        f"Tested on {meta['test_sessions']} sessions from {' to '.join(meta['test_window'])}. "
+                        "The notebook used consolidated bars and standing stops and targets. "
+                        "SimLab scores the selected tape and sends orders after bar close."
+                    )
+                    st.json({"features": bundle["features"], "notebook_policy": bundle["policy"]},
+                            expanded=False)
+                elif bundle.get("kind") == "goodmoments":
                     _render_goodmoments_bundle(bundle)
                     # A hybrid's levels model rides along under its key.
                     if model.levels_of and bundle.get(model.levels_of):

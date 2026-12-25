@@ -1422,7 +1422,8 @@ def _live_chart_controls() -> None:
                 "(±5 minutes pooled), measured once a day on ▶ Start. With the "
                 "**GoodMoments** model prediction selected, the lime line is its "
                 "edge, in percentage points on the right-hand axis, with its "
-                "entry threshold.\n"
+                "entry threshold. **GoodMoments5** shows the MU barrier probability "
+                "in blue with its entry and exit thresholds.\n"
                 "- **Momentum Δ** — this bar's momentum minus the previous bar's: "
                 "above zero the move is speeding up (or a fall is easing), below "
                 "zero it is slowing (or a fall is steepening). Its dark band is the "
@@ -2840,6 +2841,7 @@ def _orchestra_board(state: AppState) -> None:
     split = race.get("mode") == "split"
     signals = any(row.get("kind") == "signal" for row in board)
     rooms = any(row.get("kind") == "room" for row in board)
+    barriers = any(row.get("kind") == "barrier" for row in board)
     holder = race.get("holder")
     labels = race.get("labels") or {}
     holders = [labels.get(k, k) for k in race.get("holders") or []]
@@ -2871,6 +2873,8 @@ def _orchestra_board(state: AppState) -> None:
                 "Buy": row["buy"],
                 "Sell": row["sell"],
                 **({"Edge": row.get("edge"), "Entry": row.get("entry")} if signals else {}),
+                **({"Probability": row.get("probability"), "Entry probability": row.get("threshold")}
+                   if barriers else {}),
                 **({"Room ratio": row.get("ratio"), "Entry ratio": row.get("rr")} if rooms else {}),
                 **({"Tuning $/session": row.get("profit_per_session")} if profits else {}),
                 **(
@@ -2917,6 +2921,10 @@ def _orchestra_board(state: AppState) -> None:
                 help="The edge a GoodMoments pair's buy needs now — its entry, raised by its "
                 "circuit breaker after a stop.",
             ),
+            "Probability": st.column_config.NumberColumn(
+                format="%.3f", help="GoodMoments5 probability of reaching +0.15 ADR by the close."
+            ),
+            "Entry probability": st.column_config.NumberColumn(format="%.3f"),
             "Room ratio": st.column_config.NumberColumn(
                 format="%.3f",
                 help="A Next2h pair's last forecast: the room up over the next two hours "

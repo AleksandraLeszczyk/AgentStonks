@@ -39,6 +39,9 @@ named X" and never branch on which one they got.
                      `kind="goodmoments"` and the forecasts come from
                      `goodmoments_model` (NVDA's and MU's own features from
                      `goodmoments_context`).
+`goodmoments5`       MU's probability of reaching the close plus 0.15 dollar
+                     ADR on a later bar. Its one-entry barrier rules use the
+                     probability directly, with a full minute of routing lag.
 `next2h`             Next2h (2026-12-18, AMD and MU; GOOG, AAPL 2026-12-20): two forecasts at the
                      close of every bar from 09:34 to 13:59 -- the highest high
                      and the lowest low of the next two hours -- each the
@@ -101,8 +104,8 @@ in `Code/Models`) is the whole change needed to offer it.
 `AppleModel.strategy` names which rule set a model drives, and
 `apple_trader.build_trader` turns it into a state machine: the range
 models drive the day-range rules (two resting levels), GoodMoments the
-probability rules (a
-per-minute edge, a take and a stop in ADRs) and Next2h the room rules (a
+probability rules (a per-minute edge), GoodMoments5 the barrier rules
+(one entry on an absolute probability) and Next2h the room rules (a
 per-minute forecast of the next two hours' high and low, bought when there is
 more room up than down). A caller written for one of them
 -- Orchestra, the day-range levels on the chart, a tuning axis -- asks
@@ -127,6 +130,7 @@ from .config import APPLE_TRADER_MODEL
 STRATEGY_DAYRANGE = "dayrange"
 STRATEGY_PROBABILITY = "probability"
 STRATEGY_ROOM = "room"
+STRATEGY_BARRIER = "barrier"
 
 # The symbol everything here defaults to, and what a config or a stored record
 # arriving without one means.
@@ -172,6 +176,7 @@ HIGHLOW2_TICKERS = (DEFAULT_TICKER, "GOOG")
 
 # HighLow3 (2026-12-22), fitted through 2025-12-31. QQQ is an input only.
 HIGHLOW3_TICKERS = (DEFAULT_TICKER,)
+GOODMOMENTS5_TICKERS = ("MU",)
 
 # Which symbols GoodMoments has saved a bundle for (`goodmoments_<TICKER>.*`,
 # plus the `_timevol` twin its rules read the edge against): AAPL (fitted
@@ -328,6 +333,24 @@ def _highlow3_unavailable(ticker: str = DEFAULT_TICKER) -> str:
     return highlow3_model.unavailable_reason(ticker)
 
 
+def _load_goodmoments5(ticker: str) -> dict | None:
+    from . import goodmoments5_model
+
+    return goodmoments5_model.load_bundle(ticker)
+
+
+def _goodmoments5_path(ticker: str) -> Path:
+    from . import goodmoments5_model
+
+    return goodmoments5_model.model_path(ticker)
+
+
+def _goodmoments5_unavailable(ticker: str) -> str:
+    from . import goodmoments5_model
+
+    return goodmoments5_model.unavailable_reason(ticker)
+
+
 def _load_goodmoments(ticker: str = DEFAULT_TICKER) -> "dict | None":
     """The GoodMoments bundle for one ticker (the saved model and its
     time-and-volatility twin), imported late (LightGBM, SciPy)."""
@@ -463,6 +486,7 @@ HIGHLOW2_KEY = "highlow2"
 HIGHLOW3_KEY = "highlow3"
 GOODMOMENTS_KEY = "goodmoments"
 NEXT2H_KEY = "next2h"
+GOODMOMENTS5_KEY = "goodmoments5"
 HIGHLOW_CHAIN_KEY = "highlow_chain"
 MEDIANMOVE_KEY = "medianmove"
 HIGHLOW_GOODMOMENTS_KEY = "highlow_goodmoments"
@@ -766,6 +790,24 @@ MODELS: "dict[str, AppleModel]" = {
         path=_highlow3_path,
         unavailable=_highlow3_unavailable,
     ),
+    GOODMOMENTS5_KEY: AppleModel(
+        key=GOODMOMENTS5_KEY,
+        label="GoodMoments5 model",
+        summary=(
+            "GoodMoments5 estimates the probability that a later MU high reaches the "
+            "current close plus 0.15 ADR before the bell. ADR is the mean dollar range "
+            "of the previous 14 sessions. The first probability of at least 78% signals "
+            "one long for the day. A probability of 74% or less signals an exit. "
+            "Orders based on probability wait one full minute after the bar closes. "
+            "The original trading rule lost money in both held-out periods."
+        ),
+        requires="LightGBM, the goodmoments5_MU.json export and 75 prior MU sessions of SIP minute bars",
+        strategy=STRATEGY_BARRIER,
+        tickers=GOODMOMENTS5_TICKERS,
+        load=_load_goodmoments5,
+        path=_goodmoments5_path,
+        unavailable=_goodmoments5_unavailable,
+    ),
 }
 
 DEFAULT_MODEL = APPLE_TRADER_MODEL if APPLE_TRADER_MODEL in MODELS else HIGHLOW_KEY
@@ -900,6 +942,5 @@ def rules_of(key: "str | None", ticker: "str | None" = None) -> "str | None":
 
 
 def keys_for_strategy(ticker: "str | None", rule_set: str) -> "list[str]":
-    """`keys_for(ticker)` narrowed to the models that drive one rule set --
-    Orchestra offers day-range, GoodMoments and Next2h pairs."""
+    """`keys_for(ticker)` narrowed to the models that drive one rule set."""
     return [key for key in keys_for(ticker) if MODELS[key].strategy == rule_set]

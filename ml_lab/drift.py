@@ -23,6 +23,8 @@ What each model is scored on
                 only decides which sessions are scored.
 `highlow3`      AAPL's stored opening, with QQQ's opening and both symbols'
                 history from the minute tape cache. Only after the fit date.
+`goodmoments5`  Per-session log loss and Brier score for MU's intraday
+                barrier probabilities, graded on the selected settled tape.
 `intraday_vol`  IntradayVolatility's daily-bar forecast of the log day range
                 against the day's ln(high/low) -- daily bars only, so the whole
                 stored daily history -- plus how well each session's 5-minute
@@ -751,6 +753,59 @@ def highlow2_training(ticker: str) -> dict:
     return highlow2_training_from_metadata(_read_json(path))
 
 
+def goodmoments5_training(ticker: str) -> dict:
+    bundle = apple_models.load(apple_models.GOODMOMENTS5_KEY, ticker)
+    if not bundle:
+        return {"cutoffs": [], "references": []}
+    meta = bundle["metadata"]
+    window = " – ".join(meta["test_window"])
+    return {
+        "cutoffs": [Cutoff(meta["fit_through"], "Trained through", "MU volatility tree")],
+        "references": [
+            Reference(name, meta["test_metrics"][name], "Held-out test window", f"{window}, SIP minutes")
+            for name in ("log_loss", "brier")
+        ],
+    }
+
+
+def evaluate_goodmoments5(ticker: str, feed: str) -> dict:
+    """Compare each completed minute with the remaining highs of the same session."""
+    from agent_stonks import goodmoments5_model as gm5
+
+    key = apple_models.GOODMOMENTS5_KEY
+    bundle = apple_models.load(key, ticker)
+    if bundle is None:
+        return {"rows": [], "notes": [apple_models.unavailable_reason(key, ticker)]}
+    notes = [
+        "Scores use the stored, settled tape for each session. Recent live prices can differ."
+    ]
+    rows = []
+    failures = {}
+    for day in stored_minute_days(ticker, feed):
+        if day.isoformat() <= bundle["metadata"]["fit_through"]:
+            continue
+        try:
+            ctx = gm5.session_inputs(day)
+            bars = _session_frame(ticker, day, feed)
+            bars = bars[bars.minutes_from_open < ctx.length]
+            if bars.empty or bars.minutes_from_open.iloc[-1] != ctx.length - 1:
+                raise ValueError("missing final minute")
+            forecast = gm5.forecast_from(bundle, ctx, bars)
+        except Exception as exc:
+            failures.setdefault(str(exc).rstrip("."), []).append(day.isoformat())
+            continue
+        # Only scoring looks forward. The current high is never a hit.
+        later = bars.high.iloc[::-1].cummax().iloc[::-1].shift(-1)
+        hit = (later >= forecast.barrier - 1e-10).to_numpy()
+        p = forecast.probability.to_numpy()
+        rows.append({
+            "date": day.isoformat(),
+            "log_loss": float(-np.log(np.maximum(np.where(hit, p, 1 - p), 1e-15)).mean()),
+            "brier": float(np.mean((p - hit) ** 2)),
+        })
+    return {"rows": rows, "notes": notes + _failures_to_notes(failures)}
+
+
 def highlow3_training(ticker: str) -> dict:
     bundle = apple_models.load(apple_models.HIGHLOW3_KEY, ticker)
     meta = (bundle or {}).get("metadata", {})
@@ -1202,6 +1257,24 @@ MODELS: "dict[str, DriftModel]" = {
         catalogue_metric=(
             "MAE (USD) averages both extremes against the stored daily bar. The Models tab "
             "uses SIP minute extremes over the notebook's held-out window."
+        ),
+    ),
+    apple_models.GOODMOMENTS5_KEY: DriftModel(
+        key=apple_models.GOODMOMENTS5_KEY,
+        label=apple_models.get(apple_models.GOODMOMENTS5_KEY).label,
+        summary="MU probability of reaching +0.15 ADR on a later bar, scored through the closing minute.",
+        tickers=apple_models.GOODMOMENTS5_TICKERS,
+        needs_minute_bars=True,
+        metrics=(
+            Metric("log_loss", "Log loss", help="Mean negative log probability of the actual outcome."),
+            Metric("brier", "Brier score", help="Mean squared error of the predicted probability."),
+        ),
+        evaluate=evaluate_goodmoments5,
+        training=goodmoments5_training,
+        headline="log_loss",
+        catalogue_metric=(
+            "The Models tab averages log loss over all test minutes. Each point here averages "
+            "the same loss within one stored session."
         ),
     ),
     "intraday_vol": DriftModel(
