@@ -389,6 +389,26 @@ APPLE_TRADER_COPY = dict(
             "- With no base configuration of its own it starts from GoodMoments' pair (its "
             "base, if set) and HighLow's buy distance, unit and breach rule."
         ),
+        "model_hilo_next": (
+            "HighLow's day-range rules with Next2h's entry in place of the momentum "
+            "confirmation: a bar at the buy level is bought only while the forecast room up over "
+            "the next two hours is at least the entry × the room down (09:34–13:59; no buys "
+            "after, nor on half days). Every exit is HighLow's, less the momentum fade.\n\n"
+            "- Reads both models' inputs (see each one's note). The levels follow the dataset's "
+            "opening as HighLow's do; the ratio is Next2h's own tape, whatever the dataset's.\n"
+            "- With no current configuration of its own it starts from HighLow's, and Next2h's "
+            "entry on the symbol.\n"
+            "- On AAPL Next2h's ratio has not passed 1.015: at the shipped 1.047 a replay makes "
+            "no trade."
+        ),
+        "gate_next2h_rr": (
+            "In place of the momentum confirmation period: a bar at the buy level is bought only "
+            "when Next2h's forecast room up is at least this many times its room down.\n\n"
+            "- In the signature as `rr=0.9`, where `confirm=3b` is on the other day-range "
+            "models.\n"
+            "- A grid axis on ML Lab's Tuning tab (`next2h_rr`), beside the buy distance.\n"
+            "- Opens on Next2h's own current configuration on the symbol, else its shipped rule."
+        ),
         "model_goodmoments": (
             "Its own rules, not the day-range levels: a buy when the model's probability of a "
             "+0.2 ADR rise before the close is at least 2 points over the time-and-volatility "

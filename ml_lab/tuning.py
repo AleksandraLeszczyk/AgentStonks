@@ -486,6 +486,9 @@ DEFAULT_AXES = {
     STRATEGY_BARRIER: ("gm5_enter", "gm5_stop_k"),
 }
 HYBRID_DEFAULT_AXES = ("gm_enter", "buy_k")
+# A day-range model whose buys Next2h allows (`apple_models.gate_of`) sweeps its
+# entry where the others sweep the momentum confirmation, which it has not.
+GATED_DEFAULT_AXES = ("buy_k", "next2h_rr")
 
 
 def axes_for(model_key: "str | None", names) -> "list[str]":
@@ -497,13 +500,22 @@ def axes_for(model_key: "str | None", names) -> "list[str]":
         return [n for n in names if n in ROOM_AXES]
     if apple_models.strategy(model_key) == STRATEGY_BARRIER:
         return [n for n in names if n in BARRIER_AXES or n == "position_pct"]
-    return [n for n in names if not n.startswith(("gm_", "gm5_", "next2h_"))]
+    gated = apple_models.gate_of(model_key) is not None
+    return [
+        n for n in names
+        if (n == "next2h_rr" and gated) or not (
+            n.startswith(("gm_", "gm5_", "next2h_"))
+            or (n == "momentum_confirmation_bars" and gated)
+        )
+    ]
 
 
 def default_axes(model_key: "str | None") -> "tuple[str, ...]":
     """What a new grid on the named model starts from."""
     if apple_models.levels_of(model_key):
         return HYBRID_DEFAULT_AXES
+    if apple_models.gate_of(model_key):
+        return GATED_DEFAULT_AXES
     return DEFAULT_AXES[apple_models.strategy(model_key)]
 
 
@@ -511,6 +523,8 @@ def axes_family(model_key: "str | None") -> str:
     """What the axis pickers are keyed by: the axes on offer differ per rule
     set, and a hybrid's from its rule set's."""
     family = apple_models.strategy(model_key)
+    if apple_models.gate_of(model_key):
+        return f"{family}+gate"
     return f"{family}+levels" if apple_models.levels_of(model_key) else family
 
 # Axes a stored grid may have but a new one is not offered: a field kept only

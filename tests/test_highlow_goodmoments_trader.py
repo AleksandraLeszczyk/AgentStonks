@@ -334,7 +334,11 @@ class TestWiring:
         assert KEY not in apple_models.keys_for(ticker)
         assert {"highlow", "goodmoments"} <= set(apple_models.keys_for(ticker))
         assert f"{ticker}:{KEY}" not in orchestra.all_pairs()
-        assert model_catalogue._hybrid_consumers(apple_models.HIGHLOW_KEY, ticker) == ()
+        # HighLow still feeds another hybrid there, HiLo Next.
+        assert not [
+            line for line in model_catalogue._hybrid_consumers(apple_models.HIGHLOW_KEY, ticker)
+            if "GoodMoments" in line
+        ]
         error = at.model_ticker_error(AppleTraderConfig(model_key=KEY, ticker=ticker))
         assert error and f"cannot trade {ticker}" in error
 

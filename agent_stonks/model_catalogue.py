@@ -537,7 +537,16 @@ def _hybrid_consumers(key: str, ticker: str) -> "tuple[str, ...]":
     hybrid has no card of its own (`specs`), so its parts' cards name it."""
     out = []
     for hybrid in apple_models.MODELS.values():
-        if not hybrid.covers(ticker) or key not in (hybrid.signal_of, hybrid.levels_of):
+        if not hybrid.covers(ticker):
+            continue
+        if hybrid.gate_of is not None:
+            if key == hybrid.gate_of:
+                out.append(f"Apple Trader — {hybrid.label} (allows its buys at HighLow's buy level)")
+            elif key == hybrid.rules_of(ticker):
+                out.append(f"Apple Trader — {hybrid.label} (the day-range rules, Next2h allowing "
+                           "the buys)")
+            continue
+        if key not in (hybrid.signal_of, hybrid.levels_of):
             continue
         voter = apple_models.get(hybrid.levels_of).label.replace(" model", "")
         out.append(
@@ -1015,7 +1024,7 @@ def _next2h_spec(ticker: str) -> ModelSpec:
         consumers=(
             "Apple Trader — room strategy (Next2h rules)",
             "Chart overlay — Next2h 2-hour high and low, buy signals",
-        ),
+        ) + _hybrid_consumers(apple_models.NEXT2H_KEY, ticker),
         # what the trees split on (a whole-pool model takes 87 and reads 8: AAPL's low)
         features=tuple(dict.fromkeys([*(high.get("splits_on", high.get("features")) or []),
                                       *(low.get("splits_on", low.get("features")) or [])])),
@@ -1249,7 +1258,7 @@ def specs() -> "list[ModelSpec]":
     """
     out: "list[ModelSpec]" = []
     for key, model in apple_models.MODELS.items():
-        if model.levels_of is not None:
+        if model.levels_of is not None or model.gate_of is not None:
             # A hybrid has no file of its own: its two models' cards are its
             # description, and each names it among its consumers.
             continue

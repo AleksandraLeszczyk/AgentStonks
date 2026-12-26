@@ -2537,16 +2537,18 @@ _TUNING_CHANGED_TINT = "background-color: rgba(224, 64, 251, 0.25)"
 def _tuning_current_origin(model_key: str, ticker: str) -> str:
     """Where a pair's current configuration comes from
     (`apple_trader.default_config`), in words: when it was set and from which
-    job -- for MedianMove with none of its own, its HighLow model's
-    (`base_record`) -- or the shipped defaults."""
+    job -- for MedianMove or HiLo Next with none of its own, its HighLow model's
+    (`base_record`), HiLo Next's entry being Next2h's -- or the shipped defaults."""
     _, based_on = base_record(model_key, ticker)
     current = base_configs.entry(based_on, ticker) if based_on else None
+    gate = apple_models.gate_of(model_key) if based_on != model_key else None
+    entry = f" with {_apple_model_label(gate)}'s entry" if gate else ""
     if current is None:
-        return "the shipped defaults"
+        return f"the shipped defaults{entry}"
     source = current.get("source") or {}
     origin = f" from job `{source['job_id']}`" if source.get("job_id") else ""
     whose = "" if based_on == model_key else f"{_apple_model_label(based_on)}'s current configuration, "
-    return f"{whose}the one set {str(current.get('set_at', ''))[:10]}{origin}"
+    return f"{whose}the one set {str(current.get('set_at', ''))[:10]}{origin}{',' if entry else ''}{entry}"
 
 
 def _render_tuning_config_compare(job: dict, chosen: dict) -> None:
@@ -2642,7 +2644,11 @@ def _render_tuning_set_base(job: dict, chosen: dict) -> None:
             key=f"tune_clear_base_{job_id}",
             help=f"New runs of {pair} start from "
             + (
-                f"{_apple_model_label(parent)}'s configuration on {ticker} again."
+                f"{_apple_model_label(parent)}'s configuration on {ticker} again"
+                + (
+                    f", with {_apple_model_label(gate)}'s entry."
+                    if (gate := apple_models.gate_of(model_key)) else "."
+                )
                 if (parent := apple_models.rules_of(model_key, ticker))
                 else "the defaults the code ships again."
             ),
@@ -4594,7 +4600,8 @@ def _render_ml_untuned(pairs: "list[dict]", filtered: bool = False) -> None:
     agent_note(
         "Model × instrument pairs the app can trade with no current configuration set: a new "
         "run of one starts from the shipped defaults (a hybrid, from its two models' current "
-        "configurations; MedianMove, from its HighLow model's). A pair no tuning job has replayed "
+        "configurations; MedianMove, from its HighLow model's; HiLo Next, from HighLow's with "
+        "Next2h's entry). A pair no tuning job has replayed "
         "is missing above: "
         "start one in the Tuning tab, on a dataset that carries the instrument. A tuned "
         "one is above, read off its job's starting configuration: pick one in the Tuning "

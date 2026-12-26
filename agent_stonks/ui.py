@@ -1229,7 +1229,8 @@ def _agent_momentum(state, sym_state) -> "tuple[int, str]":
             confirm = int(getattr(config, "gm_confirm_bars", 0) or 0)
         if confirm:
             return confirm, name
-        if day_range and config is not None and (config.has_take or getattr(config, "max_fall_k", 0) > 0):
+        gated = apple_models.gate_of(getattr(config, "model_key", None)) is not None
+        if day_range and not gated and (config.has_take or getattr(config, "max_fall_k", 0) > 0):
             return int(config.fall_bars), name
     elif _reads_momentum_pct(sym_state):
         return minutes_to_bars(TACTICS_MOMENTUM_WINDOW_MIN), "armed tactic"
@@ -2833,14 +2834,15 @@ def _orchestra_board(state: AppState) -> None:
     its status and how far its last close is above its buy level, counted in
     its own level unit so pairs at different prices compare -- and for a
     GoodMoments pair its edge against the entry it needs, for a Next2h
-    pair its room ratio against its entry."""
+    pair (and a HiLo Next one, beside its levels) its room ratio against its entry."""
     race = getattr(state, "orchestra", None) or {}
     board = race.get("board") or []
     if not board or state.llm_personality != ORCHESTRA_KEY:
         return
     split = race.get("mode") == "split"
     signals = any(row.get("kind") == "signal" for row in board)
-    rooms = any(row.get("kind") == "room" for row in board)
+    # A HiLo Next pair rests levels and needs the ratio too.
+    rooms = any(row.get("kind") == "room" or row.get("rr") is not None for row in board)
     barriers = any(row.get("kind") == "barrier" for row in board)
     holder = race.get("holder")
     labels = race.get("labels") or {}
@@ -2927,12 +2929,12 @@ def _orchestra_board(state: AppState) -> None:
             "Entry probability": st.column_config.NumberColumn(format="%.3f"),
             "Room ratio": st.column_config.NumberColumn(
                 format="%.3f",
-                help="A Next2h pair's last forecast: the room up over the next two hours "
-                "÷ the room down.",
+                help="A Next2h or HiLo Next pair's last forecast: the room up over the next two "
+                "hours ÷ the room down.",
             ),
             "Entry ratio": st.column_config.NumberColumn(
                 format="%.3f",
-                help="The room ratio a Next2h pair's buy needs — its entry.",
+                help="The room ratio the pair's buy needs — its Next2h entry.",
             ),
         },
     )
@@ -4088,6 +4090,33 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "nothing is bought after 09:35. A restart the same day votes with the forecast the "
             "earlier run made at 9:35, not a new one."
         ),
+        "model_hilo_next": (
+            "HighLow's day-range rules, with Next2h deciding every buy in place of the momentum "
+            "confirmation.\n\n"
+            "- **Levels** — HighLow's 9:35 forecast sets the buy and the sell level, and they "
+            "move through a breach as on a HighLow run.\n"
+            "- **Buying** — a bar at the buy level is bought only while Next2h's forecast room "
+            "up over the next two hours is at least the entry below × the room down. Next2h "
+            "forecasts from 09:34 to **13:59**, so nothing is bought after that, nor on a half "
+            "day, nor on a bar it has no forecast for.\n"
+            "- **Selling** is HighLow's: the sell level (at once, with no wait for momentum to "
+            "turn), the stop, the forming zone, the time limit, the closing flatten. The "
+            "momentum fade needs the confirmation period, so it is off.\n"
+            "- With no current configuration of its own it opens on HighLow's, and on Next2h's "
+            "entry. It reads both models' inputs (see each one's note).\n"
+            "- **AAPL**: Next2h's ratio there has not passed 1.015, so at the shipped 1.047 "
+            "nothing is ever bought."
+        ),
+        "gate_next2h_rr": (
+            "In place of the momentum confirmation period: a bar at the buy level is bought "
+            "only when Next2h's forecast room up is at least this many times its room down, "
+            "both over the next two hours from that bar's close.\n\n"
+            "- Opens on Next2h's own current configuration on the symbol, else its shipped rule "
+            "(AMD 1.1, MU 0.933, AAPL 1.047 — which AAPL's ratio has not reached).\n"
+            "- Higher buys less often, on more lopsided forecasts. Never swept beside HighLow's "
+            "levels: sweep it on ML Lab's Tuning tab.\n"
+            "- Gates buys only; no exit reads it. Read once, at ▶ Start."
+        ),
         "model_goodmoments": (
             "A different strategy from the range models: no levels, a forecast every minute.\n\n"
             "- It reads today's session as the basic plan shows it: **SIP up to 15 minutes ago "
@@ -4678,6 +4707,8 @@ _ORCHESTRA_COPY = dc_replace(
             "- **Confirm** — each pair's momentum confirmation period, in bars (0 = off), "
             "starting from its base configuration: ML Lab's tuning picks it per pair.\n"
             "- **Budget %** (Split only) — the pair's share of the budget.\n"
+            "- **Next2h** (HiLo Next only, in place of Confirm) — the room up over the next "
+            "two hours a buy at the level needs, as a multiple of the room down.\n"
             "- Everything below the tables is shared by every day-range pair — the "
             "circuit breaker too; the position size, the time limit, the days off and the "
             "negative-gamma rule by every pair."
@@ -4743,7 +4774,8 @@ _ORCHESTRA_COPY = dc_replace(
             "HighLow2 are two pairs. Day-range pairs rest levels under "
             "their 9:35 forecast; GoodMoments pairs (GoodMoments and the hybrid on it) "
             "buy on their edge; Next2h pairs on their two-hour room up against room "
-            "down. The defaults are the pairs ML Lab's "
+            "down. HiLo Next is a day-range pair whose buys also need Next2h's entry. "
+            "The defaults are the pairs ML Lab's "
             "tuning has picked levels for. In a race, buys that fill on the same bar go "
             "to the pair with the higher average profit a session in ML Lab's tuning "
             "first (listed under the picker), whatever order they are picked in. Every "
@@ -4763,6 +4795,13 @@ _ORCHESTRA_COPY = dc_replace(
             "level and its momentum take. 0 switches it off for this pair, and the momentum "
             "take with it. Starts from the pair's base configuration. A running Orchestra "
             "takes a change on ▶ Start."
+        ),
+        "pair_gate_next2h_rr": (
+            "Per HiLo Next pair, in place of the momentum confirmation: a bar at the buy level is "
+            "bought only when Next2h's forecast room up is at least this many times its room "
+            "down. Nothing is bought after 13:59, its last forecast. Starts from the pair's "
+            "current configuration, else Next2h's on the symbol. A running Orchestra takes a "
+            "change on ▶ Start."
         ),
         "pair_gm_confirm_bars": (
             "Per pair: HighLow's momentum confirmation on GoodMoments' rules, in bars — a "
@@ -4935,8 +4974,8 @@ def _orchestra_params(symbols: list[str]) -> "OrchestraConfig | None":
         if seed is not None:
             st.caption(
                 "The running Orchestra picks up a change to a day-range pair's buy or sell "
-                "distance at its next bar. Every other setting — a pair's confirmation, a "
-                "GoodMoments pair's numbers, and adding or removing a pair — takes effect "
+                "distance at its next bar. Every other setting — a pair's confirmation or Next2h "
+                "entry, a GoodMoments pair's numbers, and adding or removing a pair — takes effect "
                 "on ▶ Start."
             )
         if race is not None:

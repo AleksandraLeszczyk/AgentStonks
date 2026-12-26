@@ -41,7 +41,7 @@ import streamlit as st
 from . import apple_models, base_configs, event_days, intraday_vol_model, market_fall
 from .apple_trader import (
     DOWN_GAMMA_LABEL, SPY_DROP_LABEL, SPY_FALL_LABEL, AppleTraderConfig, base_record, confirmation_for, dayrange_levels,
-    default_config, min_win_for, shipped_config, stop_for,
+    default_config, gate_entry_for, min_win_for, shipped_config, stop_for,
 )
 
 if TYPE_CHECKING:
@@ -183,6 +183,33 @@ def pair_suffix(model_key: str, ticker: str) -> str:
             for part in (apple_models.signal_of(model_key), apple_models.levels_of(model_key))
         )
     return ""
+
+
+def gate_suffix(model_key: str, ticker: str) -> str:
+    """The digest of the base Next2h's entry opens on, for a day-range pair it
+    allows the buys of (HiLo Next) that has no base of its own: Next2h's on the
+    symbol (`gate_entry_for`), which `pair_suffix` -- the digest of HighLow's,
+    where the rest of the pair opens -- does not carry. On the entry's own key
+    alone, so a new Next2h base re-seeds that box and nothing else."""
+    gate = apple_models.gate_of(model_key)
+    if gate is None or base_configs.entry(model_key, ticker):
+        return ""
+    return base_configs.key_suffix(gate, ticker)
+
+
+def gate_param(
+    defaults: AppleTraderConfig, model_key: str, ticker: str, copy: FormCopy, column,
+) -> float:
+    """Next2h's entry on the day-range form (HiLo Next), where the momentum
+    confirmation period is on the others: how many times the room down the room
+    up has to be before a bar at the buy level is bought. Keyed by model and
+    instrument, as on Next2h's own form."""
+    return float(column.number_input(
+        "Next2h entry: room up at least (× the room down)",
+        min_value=0.5, max_value=3.0, value=float(defaults.next2h_rr), step=0.01, format="%.3f",
+        key=copy.key(f"next2h_rr_{model_key}_{ticker}{gate_suffix(model_key, ticker)}"),
+        help=copy.help.get("gate_next2h_rr"),
+    ))
 
 
 def probability_params(
@@ -564,6 +591,14 @@ def base_help(model_key: str, ticker: str) -> str:
         "It differs from them in " + "; ".join(changed) + "." if changed
         else "It is the same as the shipped defaults."
     )
+    gate = apple_models.gate_of(model_key)
+    if based_on != model_key and gate is not None:
+        name = apple_models.get(gate).label.replace(" model", "")
+        lines.append(
+            f"The {name} entry opens on {name}'s own current configuration on {ticker}."
+            if base_configs.entry(gate, ticker) else
+            f"The {name} entry opens on {name}'s shipped rule for {ticker}."
+        )
     return "\n\n".join(lines)
 
 
@@ -663,7 +698,13 @@ def dayrange_params(
         key=copy.key(f"buy_k_{model_key}_{ticker}"),
         help=copy.help.get("buy_k", "").format(**levels),
     )
-    sizing = position_params(defaults, unit_label, copy, col_b, confirm_col, ladder=False)
+    gated = apple_models.gate_of(model_key) is not None
+    sizing = position_params(
+        defaults, unit_label, copy, col_b, confirm_col, confirmation=not gated, ladder=False,
+    )
+    if gated:
+        sizing["momentum_confirmation_bars"] = 0
+        sizing["next2h_rr"] = gate_param(defaults, model_key, ticker, copy, confirm_col)
 
     def sell():
         return sell_params(
@@ -782,7 +823,7 @@ def position_params(
     racer), so none of it is keyed by ticker. `col_a` takes the size and
     `col_b` the period.
     Without `confirmation` the period is left out: Orchestra sets one per pair
-    (`orchestra_params`). Without `ladder` there is no "Buy again lower" box
+    (`orchestra_params`), and HiLo Next has Next2h's entry there (`gate_param`). Without `ladder` there is no "Buy again lower" box
     and the ladder is written off, its step kept as the defaults had it --
     Apple Trader's form since 2026-11-14 (the user's ask); Orchestra keeps it."""
     position_pct = col_a.number_input(
@@ -1490,7 +1531,8 @@ def orchestra_params(
     pair's own numbers -- under a split, its share of the budget too -- and the
     rules they all share. None while no pair is picked.
 
-    The day-range pairs are one table (buy, sell, stop, momentum confirmation) and
+    The day-range pairs are one table (buy, sell, stop, momentum confirmation -- on
+    a HiLo Next pair Next2h's entry, in a column of its own) and
     the rules under it -- the circuit breaker too, one for every pair -- are
     theirs; the GoodMoments pairs are another (`signal_pair_params`), and keep
     the rest of their own configuration. The size and the days off are every
@@ -1512,7 +1554,8 @@ def orchestra_params(
     """
     from .orchestra import (
         MODE_LABELS, MODE_SPLIT,
-        build_orchestra_config, default_pairs, all_pairs, is_barrier, is_room, is_signal, pairs_widget,
+        build_orchestra_config, default_pairs, all_pairs, is_barrier, is_gated, is_room, is_signal,
+        pairs_widget,
         rank_pairs, racer_key, racer_label, ranking_error, tuning_profits,
     )
 
@@ -1582,16 +1625,22 @@ def orchestra_params(
         unit_label = UNIT_FORM_LABELS[level_unit]
     running = {racer_key(r): r for r in (seed.racers if seed is not None else [])}
     seeded = {key: r for key, r in running.items() if r.level_unit == level_unit}
-    widths = [1.9, 1, 1, 1, 1, 1] if split else [1.9, 1, 1, 1, 1]
+    gated = [key for key in ranged if is_gated(key)]
+    # The confirmation column goes when every pair has Next2h's entry instead.
+    confirming = len(gated) < len(ranged)
+    widths = [1.9, 1, 1, 1] + [1] * (int(confirming) + int(bool(gated)) + int(split))
     if ranged:
         head = st.columns(widths)
         head[0].caption("Pair")
         head[1].caption("Buy", help=f"× {unit_label} below the pair's predicted high H.")
         head[2].caption("Sell", help=f"× {unit_label} below the pair's predicted high H.")
         head[3].caption("Stop", help=copy.help.get("pair_stop_gain_fraction"))
-        head[4].caption("Confirm", help=copy.help.get("pair_confirmation_bars"))
+        if confirming:
+            head[4].caption("Confirm", help=copy.help.get("pair_confirmation_bars"))
+        if gated:
+            head[4 + confirming].caption("Next2h", help=copy.help.get("pair_gate_next2h_rr"))
         if split:
-            head[5].caption("Budget %", help=copy.help.get("pair_budget_pct"))
+            head[-1].caption("Budget %", help=copy.help.get("pair_budget_pct"))
     for key in ranged:
         ticker, _, model_key = key.partition(":")
         # The pair's base configuration's numbers (`dayrange_levels` reads it
@@ -1608,9 +1657,12 @@ def orchestra_params(
         # whatever the unit.
         start_stop = stop_for(ticker, model_key)
         start_confirm = confirmation_for(ticker, model_key)
+        start_entry = gate_entry_for(ticker, model_key) if key in gated else None
         if key in running:
             start_stop = float(running[key].stop_gain_fraction)
             start_confirm = int(running[key].momentum_confirmation_bars)
+            if key in gated:
+                start_entry = float(running[key].next2h_rr)
         row = st.columns(widths, vertical_alignment="center")
         row[0].markdown(label(key))
         buy_k = row[1].number_input(
@@ -1628,13 +1680,25 @@ def orchestra_params(
             format="%.2f", key=copy.key(f"stop_gain_fraction_{model_key}_{ticker}{suffix}"),
             label_visibility="collapsed",
         )
-        confirm = row[4].number_input(
-            f"{key} confirmation", min_value=0, max_value=60, value=start_confirm, step=1,
-            key=copy.key(f"momentum_confirmation_bars_{model_key}_{ticker}{suffix}"),
-            label_visibility="collapsed",
-        )
+        # Whichever decides the pair's buys at its level: the momentum
+        # confirmation, or on HiLo Next Next2h's entry.
+        if key in gated:
+            decides = {"next2h_rr": float(row[4 + confirming].number_input(
+                f"{key} Next2h entry", min_value=0.5, max_value=3.0, value=start_entry, step=0.01,
+                format="%.3f",
+                key=copy.key(
+                    f"next2h_rr_{model_key}_{ticker}{suffix}{gate_suffix(model_key, ticker)}"
+                ),
+                label_visibility="collapsed",
+            ))}
+        else:
+            decides = {"momentum_confirmation_bars": int(row[4].number_input(
+                f"{key} confirmation", min_value=0, max_value=60, value=start_confirm, step=1,
+                key=copy.key(f"momentum_confirmation_bars_{model_key}_{ticker}{suffix}"),
+                label_visibility="collapsed",
+            ))}
         if split:
-            budget_pct[key] = float(row[5].number_input(
+            budget_pct[key] = float(row[-1].number_input(
                 f"{key} budget %", min_value=0.5, max_value=100.0, value=even, step=5.0,
                 format="%.1f", key=copy.key(f"budget_pct_{model_key}_{ticker}"),
                 label_visibility="collapsed",
@@ -1642,7 +1706,7 @@ def orchestra_params(
         sell_k = repaired_sell(float(buy_k), float(sell_k), racer_label(key))
         levels[key] = {
             "buy_k": float(buy_k), "sell_k": sell_k, "stop_gain_fraction": float(stop),
-            "momentum_confirmation_bars": int(confirm),
+            **decides,
         }
     wide = [racer_label(key) for key in ranged if levels[key]["stop_gain_fraction"] > 1]
     if wide:
@@ -1681,7 +1745,7 @@ def orchestra_params(
         first = levels[ranged[0]]
         rules = rule_params(
             defaults, first["buy_k"] - first["sell_k"], unit_label, copy,
-            take_on=any(levels[key]["momentum_confirmation_bars"] for key in ranged),
+            take_on=any(levels[key].get("momentum_confirmation_bars") for key in ranged),
             stop=False,
         )
         section("Circuit breaker", copy.sections.get("dayrange_breaker"))

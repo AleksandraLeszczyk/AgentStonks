@@ -3804,18 +3804,19 @@ class TestInstrument:
         # HighLow Chain on AAPL until 2026-12-25; MedianMove, which fits
         # nothing, wherever a HighLow model trades; HighLow + GoodMoments on
         # AAPL and NVDA (off AMD and MU 2026-12-25);
-        # Next2h on AAPL too (2026-12-20), HighLow3 on AAPL only (2026-12-22).
+        # Next2h on AAPL too (2026-12-20), HighLow3 on AAPL only (2026-12-22);
+        # HiLo Next (2026-12-25) where both HighLow and Next2h are fitted.
         assert apple_models.keys_for(TICKER) == [
             "highlow", "highlow2", "medianmove", "goodmoments",
-            "highlow_goodmoments", "next2h", "highlow3",
+            "highlow_goodmoments", "next2h", "highlow3", "hilo_next",
         ]
         assert apple_models.keys_for(NON_AAPL) == ["highlow", "medianmove"]
         # Next2h on AMD and MU (2026-12-18).
         assert apple_models.keys_for("AMD") == [
-            "highlow", "medianmove", "goodmoments", "next2h",
+            "highlow", "medianmove", "goodmoments", "next2h", "hilo_next",
         ]
         assert apple_models.keys_for("MU") == [
-            "highlow", "medianmove", "goodmoments", "next2h", "goodmoments5",
+            "highlow", "medianmove", "goodmoments", "next2h", "goodmoments5", "hilo_next",
         ]
         assert apple_models.keys_for(UNMODELLED) == []
 

@@ -18,7 +18,9 @@ stop or the close. GoodMoments5 uses the probability of a +0.15 ADR rise
 directly and opens at most one long per session. Next2h drives the room rules (`Next2hTrader`):
 at every bar from 09:34 to 13:59 a forecast of the next two hours' high and
 low, bought when there is more room up than down, with a take and a stop hung
-off the two forecasts and a two-hour clock. `AppleTraderConfig.model_key` names the model and
+off the two forecasts and a two-hour clock. HiLo Next is the day-range rules with that
+entry test of Next2h's where the momentum confirmation was (`_gate_on_next2h`).
+`AppleTraderConfig.model_key` names the model and
 `build_trader` turns it into a state machine -- see `agent_stonks.apple_models`,
 which owns that mapping.
 
@@ -357,7 +359,8 @@ def base_record(model_key: "str | None", ticker: str) -> "tuple[dict | None, str
     `apple_models.rules_of`) and no base starts from the base of the model
     whose rules it trades on the symbol, re-keyed to itself, so the two open on
     the same levels, exits, breach rule and days off and differ only in the
-    forecast.
+    forecast. HiLo Next takes HighLow's the same way, with the momentum
+    confirmation off and Next2h's entry in its place (`gate_entry_for`).
     """
     model_key = str(model_key or APPLE_TRADER_MODEL)
     symbol = (ticker or DEFAULT_TICKER).strip().upper()
@@ -369,6 +372,9 @@ def base_record(model_key: "str | None", ticker: str) -> "tuple[dict | None, str
     if record is None:
         return None, ""
     record["model_key"] = model_key
+    if apple_models.gate_of(model_key) is not None:
+        record["momentum_confirmation_bars"] = 0
+        record["next2h_rr"] = _gate_model_entry(symbol, model_key)
     return record, parent
 
 
@@ -378,6 +384,28 @@ def _base_number(model_key: "str | None", ticker: str, name: str) -> "float | No
     record, _ = base_record(model_key, ticker)
     value = (record or {}).get(name)
     return None if value is None else float(value)
+
+
+def _gate_model_entry(symbol: str, model_key: str, use_base: bool = True) -> float:
+    """The room ratio the named model's gate (`apple_models.gate_of`) is run
+    at on this symbol: its own base configuration's unless `use_base` is off,
+    else the rule its notebook shipped."""
+    gate = apple_models.gate_of(model_key)
+    if use_base:
+        entry = _base_number(gate, symbol, "next2h_rr")
+        if entry is not None:
+            return entry
+    return float(gm_rules_for(symbol, gate).get("next2h_rr", APPLE_TRADER_NEXT2H_RR))
+
+
+def gate_entry_for(ticker: str, model_key: "str | None" = None) -> float:
+    """The entry a run of a gated day-range model (HiLo Next) starts from: how
+    many times the room down Next2h's room up must be. The pair's own base
+    configuration first, then Next2h's on the symbol -- so the gate opens on
+    the entry Next2h itself is run at there."""
+    symbol = (ticker or DEFAULT_TICKER).strip().upper()
+    entry = _base_number(model_key, symbol, "next2h_rr")
+    return _gate_model_entry(symbol, str(model_key or APPLE_TRADER_MODEL)) if entry is None else entry
 
 
 def _tuned(table: dict, model_key: "str | None", symbol: str):
@@ -473,7 +501,8 @@ def gm_rules_for(ticker: str, model_key: "str | None" = None) -> dict:
     (`config.APPLE_TRADER_GM_RULES_BY_TICKER`: NVDA's +0.10 entry, MU's +0.08
     entry and -0.02 exit), as `AppleTraderConfig` fields -- and Next2h's
     where a stock's rule is not AMD's (`config.APPLE_TRADER_NEXT2H_RULES_BY_TICKER`:
-    MU's and AAPL's long-only rules on their own ratios); empty for any other model or
+    MU's and AAPL's long-only rules on their own ratios), of which a day-range
+    model gated by Next2h (HiLo Next) takes the entry; empty for any other model or
     symbol, which keep the fields' defaults. The stop is `gm_stop_for`'s. Not
     read by `AppleTraderConfig` itself: a stored record carries every field, so
     only a fresh configuration (`default_config`, `shipped_config`) asks."""
@@ -482,6 +511,8 @@ def gm_rules_for(ticker: str, model_key: "str | None" = None) -> dict:
     if key not in apple_models.MODELS:
         return {}
     strategy = apple_models.strategy(key)
+    if apple_models.gate_of(key) is not None:
+        return {"next2h_rr": _gate_model_entry(symbol, key, use_base=False)}
     if strategy == apple_models.STRATEGY_ROOM:
         return dict(APPLE_TRADER_NEXT2H_RULES_BY_TICKER.get(symbol, {}))
     if strategy != apple_models.STRATEGY_PROBABILITY:
@@ -511,8 +542,12 @@ def min_win_for(
 def confirmation_for(ticker: str, model_key: "str | None" = None) -> int:
     """The momentum confirmation period, in bars, a run of this pair starts
     from: its base configuration's (`base_configs`) when it has one -- ML Lab's
-    tuning picks it per pair, 0 on some -- else the shipped default."""
+    tuning picks it per pair, 0 on some -- else the shipped default. 0 for a
+    model whose buys another one allows (`apple_models.gate_of`): that entry
+    stands in its place."""
     symbol = (ticker or DEFAULT_TICKER).strip().upper()
+    if model_key and apple_models.gate_of(model_key) is not None:
+        return 0
     bars = _base_number(model_key, symbol, "momentum_confirmation_bars") if model_key else None
     return int(APPLE_TRADER_MOMENTUM_CONFIRMATION_BARS if bars is None else bars)
 
@@ -575,7 +610,10 @@ def default_config(ticker: str, model_key: "str | None" = None) -> "AppleTraderC
             logging.getLogger(__name__).warning(
                 "The base configuration of %s/%s is refused: %s", model_key, symbol, exc
             )
-    return AppleTraderConfig(ticker=symbol, model_key=model_key, **gm_rules_for(symbol, model_key))
+    rules = gm_rules_for(symbol, model_key)
+    if apple_models.gate_of(model_key) is not None:
+        rules["next2h_rr"] = gate_entry_for(symbol, model_key)
+    return AppleTraderConfig(ticker=symbol, model_key=model_key, **rules)
 
 
 # What a hybrid's buy level is made of, and so what it takes from its levels
@@ -908,8 +946,10 @@ class AppleTraderConfig:
     # top of the 15-bar pause. 0 switches it off, which is what every record
     # made before 2026-10-25 replays as.
     gm_stop_raise: float = APPLE_TRADER_GM_STOP_RAISE
-    # Next2h's rules (`Next2hTrader`, the room strategy), read by no
-    # other model -- notebook 5's pick by default. See the block in `config`.
+    # Next2h's rules (`Next2hTrader`, the room strategy) -- notebook 5's pick
+    # by default. See the block in `config`. Read by no other model, but for
+    # the entry, which HiLo Next's buys at the buy level also need
+    # (`DayRangeTrader._gate_on_next2h`).
     #
     # The entry: the forecast room up (log of the next two hours' high over the
     # close) at least this many times the room down.
@@ -939,6 +979,17 @@ class AppleTraderConfig:
             self.stop_gain_fraction = stop_for(self.ticker, self.model_key)
         if self.breach_update is None:
             self.breach_update = breach_for(self.ticker, self.model_key)
+        if apple_models.gate_of(self.model_key) is not None:
+            # Another model's entry stands where the momentum confirmation
+            # does, so there is none -- whatever a shared form, an Orchestra's
+            # rules or the field's default handed over.
+            self.momentum_confirmation_bars = 0
+            if self.max_fall_k:
+                raise ValueError(
+                    f"max_fall_k {self.max_fall_k!r} is the legacy entry gate a stored record "
+                    f"replays under and cannot be set on {self.model_key}, whose entries "
+                    "Next2h decides"
+                )
         for name in (
             "stop_k", "stop_gain_fraction", "momentum_drop", "momentum_fade_bars",
             "negative_momentum_bars", "hold_min_gain_k", "min_win_k", "max_fall_k",
@@ -1490,6 +1541,22 @@ def sell_phrase(config: AppleTraderConfig) -> str:
     return f"{config.sell_k:g} × {config.unit_phrase} under the predicted high"
 
 
+def _entry_rule_change(old: "AppleTraderConfig", new: "AppleTraderConfig") -> str:
+    """The sentence a switch between a momentum-confirmed model and one gated
+    by Next2h adds to its log line; nothing when the entry test is the same."""
+    if apple_models.gate_of(old.model_key) == apple_models.gate_of(new.model_key):
+        return ""
+    if apple_models.gate_of(new.model_key) is not None:
+        return (
+            f" Buys now need Next2h's room up at least {new.next2h_rr:g} × the room down, in "
+            "place of the momentum confirmation."
+        )
+    return " Next2h no longer decides on buys; " + (
+        f"the momentum confirmation over {new.momentum_confirmation_bars} bars does."
+        if new.momentum_confirmation_bars else "the buy level alone does."
+    )
+
+
 def _distance_change(old: AppleTraderConfig, new: AppleTraderConfig) -> str:
     """A change of the two distances in words, for the sidebar's log lines:
     "buy 0.6 → 0.5 × ADR under the predicted high, sell 0.1 → 0.15" while the
@@ -1671,6 +1738,9 @@ def config_signature(config: "AppleTraderConfig | None" = None) -> str:
     # so every record written before it existed keeps its filed signature.
     if c.momentum_confirmation_bars:
         adds += f",confirm={c.momentum_confirmation_bars}b"
+    # Next2h's entry, in its own signature's token, on a model that asks it.
+    if apple_models.gate_of(c.model_key) is not None:
+        adds += f",rr={c.next2h_rr:g}"
     adds += _down_gamma_token(c) + _spy_fall_token(c) + _spy_drop_token(c)
     breach = "" if c.breach_update == BREACH_OFF else f",breach={c.breach_update}"
     breach += _held_token(c) + _reach_token(c)
@@ -1963,8 +2033,10 @@ def _dayrange_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
         (levels, "Buy distance", f"{c.buy_k:g} × {unit} below the predicted high"),
         (levels, "Position size", f"{c.position_pct:g}% of cash"),
         (levels, "Buy order", "limit at the buy level" if c.limit_entry else "market"),
-        (levels, "Momentum confirmation period",
-         f"{c.momentum_confirmation_bars} bars" if c.momentum_confirmation_bars else "off"),
+        (levels, "Entry: Next2h's room up at least", f"{c.next2h_rr:g} × the room down")
+        if apple_models.gate_of(c.model_key) is not None
+        else (levels, "Momentum confirmation period",
+              f"{c.momentum_confirmation_bars} bars" if c.momentum_confirmation_bars else "off"),
     ]
     if c.position_pct < 100:
         rows.append((levels, "Buy again lower while cash allows", _yes(c.scale_in)))
@@ -2766,7 +2838,61 @@ class SpyDrop:
     reasoning: str
 
 
-class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader):
+class _Next2hForecasts:
+    """Reading Next2h's forecast bar by bar, the same for the model's own rules
+    (`Next2hTrader`) and for the day-range rules that ask it before a buy
+    (`DayRangeTrader._gate_on_next2h`). Expects `ticker` on the trader."""
+
+    #: The session whose caches were last filled ahead (`_warm_next2h`).
+    _prewarmed = None
+    #: The last forecast failure reported, so a feed that is down is said once.
+    _forecast_note: "str | None" = None
+
+    def _warm_next2h(self, bundle: dict, state: AppState) -> None:
+        """Fill the first forecast's caches in the background, once a session: ~130 days
+        of SIP and IEX minute bars, last night's option table and the analyst table. Live
+        only; a failure is not reported, the first forecast makes the same reads."""
+        if getattr(state, "bar_tape_override", ""):
+            return
+        today = pd.Timestamp(clock.now().astimezone(market_hours.MARKET_TZ).date())
+        if self._prewarmed == today or not _next2h().is_session(today):
+            return
+        self._prewarmed = today
+        module, ticker = _next2h(), self.ticker
+        key, secret = tape_credentials(state)
+
+        def work() -> None:
+            try:
+                module.warm(bundle, ticker, today, key, secret)
+            except Exception:  # noqa: BLE001 -- the first forecast retries and reports
+                pass
+
+        threading.Thread(target=clock.inherit(work), name=f"next2h-warm-{ticker}", daemon=True).start()
+
+    def _forecast_for(self, bundle: dict, state: AppState, today, minute: int) -> "dict | None":
+        """This bar's forecast, or None (outside 09:34-13:59, or when it cannot be made
+        -- said once per distinct reason)."""
+        module = _next2h()
+        if not module.FIRST_DECISION <= minute <= module.LAST_DECISION:
+            return None
+        key, secret = tape_credentials(state)
+        try:
+            found = module.forecast_at(bundle, self.ticker, today, minute, key, secret)
+        except Exception as exc:  # noqa: BLE001 -- one bar without a forecast is not the day
+            note = str(exc)
+            if note != self._forecast_note:
+                self._forecast_note = note
+                _log(state, {"type": "error", "text": (
+                    f"No Next2h forecast for {self.ticker} at bar {minute}: {note}"
+                )})
+            return None
+        self._forecast_note = None
+        return found
+
+
+class DayRangeTrader(
+    _Next2hForecasts, _ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
+):
     """The day-range rules: one forecast at 9:35, then two resting levels.
 
     The model says where the session's high and low will
@@ -2811,6 +2937,10 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
     The stop stays under the last actual fill, so a rung is only bought while
     it sits above that stop. Switched off it is the
     notebook's one buy per position.
+
+    HiLo Next runs on these same rules with one exchange: where the momentum
+    confirmation would judge a buy at the buy level, Next2h's forecast at that
+    bar's close does (`_gate_on_next2h`).
 
     Against the notebook
     --------------------
@@ -2874,6 +3004,12 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         # The ticker's `abs_mean_minute_momentum`, read off its state each
         # cycle: what the momentum confirmation's neutral band is a share of.
         self.minute_move: "float | None" = None
+        # Next2h's forecast at the last bar's close, on a model whose buys need
+        # it (`apple_models.gate_of`), and the bar's minute; None without one.
+        self.gate: "dict | None" = None
+        self.gate_minute: "int | None" = None
+        # The day it was last said that Next2h forecasts nothing more today.
+        self._gate_over_noted = None
         # Why this bar did not sell at the sell level, for `run_cycle` to log
         # (`_exit` only returns what to sell).
         self._held_note: "str | None" = None
@@ -2932,6 +3068,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
     def run_cycle(self, bundle: dict, state: AppState, tracker: DecisionTracker) -> str:
         """Read the newest closed bar and act on it. Returns a short outcome
         tag ("bought", "sold", "hold", "warming_up", "closed", "no_data")."""
+        self._prewarm(self._bundle or bundle, state)
         sym_state, refused = self.preflight(state)
         if refused is not None:
             return refused
@@ -3036,6 +3173,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             self._set_levels(ts)
             if fresh_bar:
                 self._track_arming(state, last, ts, buy_before)
+            self._read_gate(bundle, state, today, last)
 
         # Recorded from the same plan the line below prints, in the same cycle,
         # so the chart and the log cannot quote two different levels.
@@ -3126,6 +3264,13 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                 return "hold"
             return "bought" if self._buy(state, tracker, last) else "hold"
         return "hold"
+
+    def _prewarm(self, bundle: dict, state: AppState) -> None:
+        """Fill Next2h's caches ahead, on a model whose buys need its forecast.
+        Orchestra calls it too, before the bell."""
+        gate = apple_models.gate_of(self.config.model_key)
+        if gate is not None:
+            self._warm_next2h(bundle[gate], state)
 
     def _roll_session(self, today) -> None:
         """Forget yesterday's forecast at the start of a new session."""
@@ -3417,6 +3562,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                     buy_k=float(form.buy_k), sell_k=float(form.sell_k),
                     sell_gain_k=float(getattr(form, "sell_gain_k", 0.0)),
                     sell_gain_unit=str(getattr(form, "sell_gain_unit", "") or ""),
+                    **self._entry_rule_from(form),
                 )
             except ValueError as exc:
                 refusal = str(exc)
@@ -3466,6 +3612,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         text = (
             f"{self.ticker} model switched from the sidebar at {pd.Timestamp(ts):%H:%M}: "
             f"{was} → {now}, {_distance_change(config, new)}."
+            + _entry_rule_change(config, new)
         )
         if self.plan is None:
             # Before 9:35 there is nothing to re-make: the forecast will simply
@@ -3483,6 +3630,19 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             text += " The open position keeps its fill and its stop."
         _log(state, {"type": "analysis", "text": text})
         return True
+
+    def _entry_rule_from(self, form) -> dict:
+        """What a switch between a model whose buys Next2h allows and one that
+        reads momentum takes from the form besides the levels: the entry test
+        itself, since the one the run has means nothing under the other. None
+        of it between two models with the same test."""
+        gate = apple_models.gate_of(form.model_key)
+        if gate == apple_models.gate_of(self.config.model_key):
+            return {}
+        return {
+            "momentum_confirmation_bars": int(form.momentum_confirmation_bars),
+            "next2h_rr": float(getattr(form, "next2h_rr", self.config.next2h_rr)),
+        }
 
     def _adopt_form_levels(self, state: AppState, ts) -> None:
         """Take the buy and sell distances the sidebar now holds, if they changed.
@@ -3590,6 +3750,12 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                 row["stop"] = float(self.entry["price"])
             else:
                 row["stop"] = self._stop_price()
+        if apple_models.gate_of(self.config.model_key) is not None:
+            fc = self.gate or {}
+            row.update({
+                "U": fc.get("U"), "D": fc.get("D"), "ratio": fc.get("ratio"),
+                "rr": float(self.config.next2h_rr),
+            })
         history = plan.setdefault("history", [])
         if history and history[-1]["t"] == row["t"]:
             history[-1] = row
@@ -3870,13 +4036,18 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
 
         With the momentum confirmation on, the behaviour table decides: a buy
         needs positive momentum, or neutral momentum whose change is not
-        negative -- flat, or about to rise.
-        Without it, the legacy fall gate a stored record replays under
+        negative -- flat, or about to rise. On a model whose buys Next2h allows,
+        its forecast decides instead (`_gate_on_next2h`).
+        Without either, the legacy fall gate a stored record replays under
         (`_refuse_falling`). Then, with it on, no buy on a falling,
         negative-gamma day (`_down_negative_gamma`). Either way this bar only:
         the next is judged again. (SPY falling is a circuit breaker, not a
         refusal: `_watch_spy` stands the session down.)
         """
+        if apple_models.gate_of(self.config.model_key) is not None:
+            if self._gate_on_next2h(state, ts):
+                return True
+            return self._refuse_on_market(state, frame, ts)
         if not self.config.momentum_confirmation_bars:
             if self._refuse_falling(state, frame, ts):
                 return True
@@ -3896,6 +4067,50 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                 ),
             },
         )
+        return True
+
+    def _read_gate(self, bundle: dict, state: AppState, today, bar) -> None:
+        """Next2h's forecast at this bar's close (`self.gate`), on a model whose
+        buys need it. Read every bar, not only at the buy level, so the log and
+        the chart show the ratio a dip would be judged on."""
+        gate = apple_models.gate_of(self.config.model_key)
+        if gate is None:
+            self.gate = self.gate_minute = None
+            return
+        self.gate_minute = int(round(float(bar["minutes_from_open"])))
+        self.gate = self._forecast_for(bundle[gate], state, today, self.gate_minute)
+
+    def _gate_on_next2h(self, state: AppState, ts) -> bool:
+        """Log and refuse a buy at the buy level Next2h sees too little room for.
+
+        Next2h's own entry (`next2h_wants_long`), at the close of the bar that
+        reached the level: the room up over the next two hours at least
+        `next2h_rr` times the room down. This bar only, like the confirmation it
+        stands in for -- and like it, a bar it cannot read is not bought. It
+        makes no forecast after 13:59, so from then on nothing is, which is
+        said once.
+        """
+        if next2h_wants_long(self.config, self.gate):
+            return False
+        reached = (
+            f"The {ts:%H:%M} bar traded down to the ${self.plan['buy_level']:,.2f} buy level, but "
+        )
+        if self.gate is None and (self.gate_minute or 0) > _next2h().LAST_DECISION:
+            day = self.plan["date"]
+            if self._gate_over_noted != day:
+                self._gate_over_noted = day
+                _log(state, {"type": "status", "text": (
+                    f"{reached}Next2h makes no forecast after 13:59, and a buy needs one: "
+                    "no more buys today."
+                )})
+            return True
+        why = (
+            f"{_room_words(self.gate)}, under the {self.config.next2h_rr:g} × entry"
+            if self.gate is not None else "there is no Next2h forecast for it"
+        )
+        _log(state, {"type": "status", "text": (
+            f"{reached}{why}. Not buying yet; the next bar is judged again."
+        )})
         return True
 
     def _refuse_on_market(self, state: AppState, frame, ts) -> bool:
@@ -4111,8 +4326,8 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
         reasoning = (
             f"The bar traded down to ${float(bar['low']):,.2f}, at or through the "
             f"${self.plan['buy_level']:,.2f} next buy level — {rung_k:g} × the "
-            f"{self.config.unit_phrase} below the predicted high, {where}. Adding to the "
-            f"{position:g} sh bought at an average ${float(before['price']):,.2f}."
+            f"{self.config.unit_phrase} below the predicted high, {where}.{self._gate_sentence()} "
+            f"Adding to the {position:g} sh bought at an average ${float(before['price']):,.2f}."
         )
         if not self.buy(
             state, tracker, float(bar["close"]), reasoning,
@@ -5145,6 +5360,15 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             },
         )
 
+    def _gate_sentence(self) -> str:
+        """What Next2h said to let a buy in, for its reasoning; nothing on a
+        model that does not ask it."""
+        if apple_models.gate_of(self.config.model_key) is None or self.gate is None:
+            return ""
+        return (
+            f" {_room_words(self.gate)}, at or above the {self.config.next2h_rr:g} × entry."
+        )
+
     def _entry_reasoning(self, bar) -> str:
         plan, config = self.plan, self.config
         exits = [
@@ -5176,7 +5400,7 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
             f"The bar traded down to ${float(bar['low']):,.2f}, at or through the "
             f"${plan['buy_level']:,.2f} buy level — {config.buy_k:g} × the "
             f"{config.unit_phrase} (${plan['level_unit']:,.2f}) below the predicted high at "
-            f"${plan['reference']:,.2f}. Buying the dip below where "
+            f"${plan['reference']:,.2f}.{self._gate_sentence()} Buying the dip below where "
             f"the day is expected to top out; the exit is {', '.join(exits)}, or the "
             "closing bell."
         )
@@ -5487,13 +5711,20 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                 f"({float(median['down']):.2f} ×), each widened where needed to the opening "
                 "minutes' high and low."
             )
+        gate = ""
+        if apple_models.gate_of(config.model_key) is not None:
+            gate = (
+                f" A buy there also needs Next2h's forecast at that bar's close, made from 09:34 "
+                f"to 13:59: the room up over the next two hours at least {config.next2h_rr:g} × "
+                "the room down."
+            )
         return (
             f"{self.ticker} forecast for {span}, from the bars through "
             f"{plan['opening_end']:%H:%M} ET — high ${plan['pred_high']:,.2f}, low "
             f"${plan['pred_low']:,.2f}{day} (yesterday's average ${plan['prev_avg']:,.2f}, "
             f"14-day average range ${plan['adr14_abs']:,.2f}). {rests} Buy at "
             f"${plan['buy_level']:,.2f} (ref − {config.buy_k:g} × {config.unit_phrase}), "
-            f"{sell}. {held}{source}"
+            f"{sell}. {held}{gate}{source}"
         )
 
     def _read_summary(self, bar, ts, position: float, frame=None) -> str:
@@ -5518,6 +5749,17 @@ class DayRangeTrader(_ByHand, _DownGammaRule, _SpyFallRule, _SitsOut, BaseTrader
                     f"mom {read['mom']:+.3f} ({read['mom_class']}), "
                     f"Δ {read['change']:+.3f} ({read['change_class']})"
                 )
+        if apple_models.gate_of(self.config.model_key) is not None:
+            if self.gate is not None:
+                parts.append(
+                    f"next 2 h room up {self.gate['U'] * 1e4:.0f} bps, down "
+                    f"{self.gate['D'] * 1e4:.0f} bps, ratio {self.gate['ratio']:.2f} "
+                    f"(entry {self.config.next2h_rr:g})"
+                )
+            elif (self.gate_minute or 0) > _next2h().LAST_DECISION:
+                parts.append("no new buys after 13:59")
+            else:
+                parts.append("no Next2h forecast")
         if position > 0 and self.entry:
             entry_price = self.entry["price"]
             pnl = (price / entry_price - 1) * 100 if entry_price else 0.0
@@ -6616,6 +6858,18 @@ def next2h_wants_long(config: AppleTraderConfig, fc: "dict | None") -> bool:
     return up > 0 and down > 0 and up >= config.next2h_rr * down
 
 
+def _room_words(fc: dict) -> str:
+    """A Next2h forecast as a clause: how much room it sees either way."""
+    up, down = float(fc["U"]), float(fc["D"])
+    seen = (
+        f"Next2h sees the next two hours reaching ${fc['pred_high']:,.2f} "
+        f"({math.exp(up) - 1:+.2%}) and ${fc['pred_low']:,.2f} ({math.exp(-down) - 1:+.2%})"
+    )
+    if not (up > 0 and down > 0):
+        return seen
+    return f"{seen}, {up / down:.2f} × as much room up as down"
+
+
 def next2h_exits(config: AppleTraderConfig, ref: float, up: float, down: float) -> dict:
     """The take and the stop of a position decided at a bar that closed at `ref`, in
     prices: `next2h_take_k` of the room up over it and `next2h_stop_k` rooms down under it, as
@@ -6945,7 +7199,7 @@ class GoodMoments5Trader(_MinutePositionTrader):
         return rule_agent.BOUGHT if bought else rule_agent.HOLD
 
 
-class Next2hTrader(_MinutePositionTrader):
+class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
     """Next2h's rules: room up against room down, two hours at a time.
 
     At the close of every bar from 09:34 to 13:59 the model forecasts the next two hours'
@@ -6987,6 +7241,9 @@ class Next2hTrader(_MinutePositionTrader):
 
     def __init__(self, config: "AppleTraderConfig | None" = None) -> None:
         super().__init__(config or AppleTraderConfig(model_key=apple_models.NEXT2H_KEY))
+
+    def _prewarm(self, bundle: dict, state: AppState) -> None:
+        self._warm_next2h(bundle, state)
 
     # --- one cycle --------------------------------------------------------
 
@@ -7113,27 +7370,6 @@ class Next2hTrader(_MinutePositionTrader):
             return done
         return rule_agent.BOUGHT if self._buy(state, tracker, last, ts, minute) else done
 
-    def _prewarm(self, bundle: dict, state: AppState) -> None:
-        """Fill the first forecast's caches in the background, once a session: ~130 days
-        of SIP and IEX minute bars, last night's option table and the analyst table. Live
-        only; a failure is not reported, the first forecast makes the same reads."""
-        if getattr(state, "bar_tape_override", ""):
-            return
-        today = pd.Timestamp(clock.now().astimezone(market_hours.MARKET_TZ).date())
-        if self._prewarmed == today or not _next2h().is_session(today):
-            return
-        self._prewarmed = today
-        module, ticker = _next2h(), self.ticker
-        key, secret = self._credentials(state)
-
-        def work() -> None:
-            try:
-                module.warm(bundle, ticker, today, key, secret)
-            except Exception:  # noqa: BLE001 -- the first forecast retries and reports
-                pass
-
-        threading.Thread(target=clock.inherit(work), name=f"next2h-warm-{ticker}", daemon=True).start()
-
     def _plan_session(self, bundle: dict, state: AppState, today) -> bool:
         """The session's ADR, once. False -- and the session blocked, reported once --
         when there is none to be had."""
@@ -7182,26 +7418,6 @@ class Next2hTrader(_MinutePositionTrader):
                if fomc else "")
         )})
         return True
-
-    def _forecast_for(self, bundle: dict, state: AppState, today, minute: int) -> "dict | None":
-        """This bar's forecast, or None (outside 09:34-13:59, or when it cannot be made
-        -- said once per distinct reason)."""
-        module = _next2h()
-        if not module.FIRST_DECISION <= minute <= module.LAST_DECISION:
-            return None
-        key, secret = self._credentials(state)
-        try:
-            found = module.forecast_at(bundle, self.ticker, today, minute, key, secret)
-        except Exception as exc:  # noqa: BLE001 -- one bar without a forecast is not the day
-            note = str(exc)
-            if note != self._forecast_note:
-                self._forecast_note = note
-                _log(state, {"type": "error", "text": (
-                    f"No Next2h forecast for {self.ticker} at bar {minute}: {note}"
-                )})
-            return None
-        self._forecast_note = None
-        return found
 
     # --- orders -----------------------------------------------------------
 
@@ -7767,7 +7983,13 @@ def _armed_summary(
             "its fill"
         )
     managed = f" The exit adds {'; and '.join(exits)}." if exits else ""
-    if config.momentum_confirmation_bars:
+    if apple_models.gate_of(config.model_key) is not None:
+        no_fall = (
+            " A bar that reaches the buy level is bought only if Next2h's forecast at its close "
+            f"has the room up over the next two hours at least {config.next2h_rr:g} × the room "
+            "down; it forecasts from 09:34 to 13:59, so nothing is bought after that."
+        )
+    elif config.momentum_confirmation_bars:
         no_fall = (
             f" Both levels wait for momentum over the last "
             f"{config.momentum_confirmation_bars} bars: it buys at the buy level only "

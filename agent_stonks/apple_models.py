@@ -71,6 +71,15 @@ named X" and never branch on which one they got.
                      buy level (`AppleModel.levels_of`). Its bundle is
                      GoodMoments' with HighLow's under `HIGHLOW_KEY`;
                      `apple_trader.HighLowGoodMomentsTrader` trades it.
+`hilo_next`          HiLo Next (2026-12-25; AAPL, AMD and MU): the other kind
+                     of hybrid -- HighLow's day-range setup with its momentum
+                     confirmation replaced by Next2h's entry. The levels, the
+                     stop, the takes and every breaker are HighLow's; a buy at
+                     the buy level also needs Next2h's room up to be at least
+                     `next2h_rr` times the room down at that bar's close
+                     (`AppleModel.gate_of`). Its bundle is HighLow's with
+                     Next2h's under `NEXT2H_KEY`, and `DayRangeTrader` trades
+                     it, reading the gate where the momentum table was.
 
 Every model that used to sit beside them has been removed -- most recently
 Fast&Furious (`fastfurious`, 2026-12-20, the only model with momentum rules;
@@ -202,6 +211,10 @@ NEXT2H_TICKERS = ("AMD", "MU", "AAPL")
 # analysis tab).
 HIGHLOW_GOODMOMENTS_TICKERS = (DEFAULT_TICKER, "NVDA")
 
+# HiLo Next: HighLow for the levels and Next2h for the entry, so both have to be
+# fitted on the symbol.
+HILO_NEXT_TICKERS = (DEFAULT_TICKER, "AMD", "MU")
+
 # Which symbols MedianMove is offered on: every one HighLow trades (HighLow2's
 # and HighLow3's are among them), so each has its no-model baseline. It is
 # fitted on nothing and would run on any symbol with ~150 sessions of SIP
@@ -251,6 +264,13 @@ class AppleModel:
     # two differ only in the forecast. None for every model with rules of its
     # own.
     rules_of: "Callable[[str], str] | None" = None
+    # For a day-range model whose buys another model has to allow: that model.
+    # Its reading at the bar's close stands where the momentum confirmation
+    # stood (`apple_trader.DayRangeTrader._refuse_entry`), and its bundle rides
+    # along under its key. Not `levels_of`, which hangs a buy level on another
+    # rule set: here the rules are this model's own and only the permission to
+    # buy is the other's. None for every model that asks nobody.
+    gate_of: "str | None" = None
 
     def covers(self, ticker: "str | None") -> bool:
         return (ticker or DEFAULT_TICKER).upper() in self.tickers
@@ -436,6 +456,33 @@ def _highlow_goodmoments_unavailable(ticker: str = DEFAULT_TICKER) -> str:
     return " ".join(missing) or "Both halves loaded; try again."
 
 
+def _load_hilo_next(ticker: str = DEFAULT_TICKER) -> "dict | None":
+    """HighLow's bundle with Next2h's beside it under `NEXT2H_KEY`, or None
+    when either cannot be assembled. HighLow's own keys are left as they are,
+    `kind` among them, so the day-range forecast reads it as HighLow's."""
+    highlow = _load_highlow(ticker)
+    next2h = _load_next2h(ticker)
+    if highlow is None or next2h is None:
+        return None
+    return {**highlow, NEXT2H_KEY: next2h}
+
+
+def _hilo_next_unavailable(ticker: str = DEFAULT_TICKER) -> str:
+    """Which half is missing, in that model's own words."""
+    missing = [
+        unavailable_reason(key, ticker)
+        for key, load_part in ((HIGHLOW_KEY, _load_highlow), (NEXT2H_KEY, _load_next2h))
+        if load_part(ticker) is None
+    ]
+    return " ".join(missing) or "Both halves loaded; try again."
+
+
+def _hilo_next_rules_of(ticker: str = DEFAULT_TICKER) -> str:
+    """The model whose rules HiLo Next trades on this symbol: HighLow, whose
+    setup it is."""
+    return HIGHLOW_KEY
+
+
 HIGHLOW_KEY = "highlow"
 HIGHLOW2_KEY = "highlow2"
 HIGHLOW3_KEY = "highlow3"
@@ -444,6 +491,7 @@ NEXT2H_KEY = "next2h"
 GOODMOMENTS5_KEY = "goodmoments5"
 MEDIANMOVE_KEY = "medianmove"
 HIGHLOW_GOODMOMENTS_KEY = "highlow_goodmoments"
+HILO_NEXT_KEY = "hilo_next"
 
 # Each module exposes opening_minutes, opening_feed, warm_history and
 # forecast_session. Listing models must not import LightGBM or PyTorch.
@@ -452,6 +500,7 @@ RANGE_MODULES = {
     HIGHLOW2_KEY: "highlow2_model",
     HIGHLOW3_KEY: "highlow3_model",
     MEDIANMOVE_KEY: "medianmove_model",
+    HILO_NEXT_KEY: "highlow_model",
 }
 
 
@@ -722,6 +771,36 @@ MODELS: "dict[str, AppleModel]" = {
         path=_goodmoments5_path,
         unavailable=_goodmoments5_unavailable,
     ),
+    HILO_NEXT_KEY: AppleModel(
+        key=HILO_NEXT_KEY,
+        label="HiLo Next",
+        summary=(
+            "HighLow's day-range setup with its momentum confirmation replaced by Next2h's "
+            "entry. HighLow forecasts the session's high and low once, at 9:35, and the buy and "
+            "sell levels, the stop, the takes, the circuit breakers and the breach rules are the "
+            "day-range strategy's, hung off that forecast. When a bar reaches the buy level, the "
+            "buy goes in only if Next2h's forecast at that bar's close -- how far the price "
+            "reaches up and down over the next two hours -- has the room up at least a set "
+            "multiple of the room down; an add lower down asks the same again. Next2h forecasts "
+            "from 09:34 to 13:59, so nothing is bought after that; a position already held keeps "
+            "HighLow's exits to the close. Until an ML Lab Tuning pick is set for HiLo Next "
+            "itself, it trades HighLow's setup on the instrument with Next2h's entry on it."
+        ),
+        requires=(
+            "everything HighLow needs (PyTorch, its bundle, ~220 days of SIP minute history for "
+            "the ticker and, where its HighLow reads them, SPY, its peers and the pre-market) and "
+            "everything Next2h needs (its exported pack, ~130 days of Alpaca SIP and IEX minute "
+            "bars, the option cache; for AMD Yahoo's analyst actions, for MU LRCX's and SMH's "
+            "bars)"
+        ),
+        strategy=STRATEGY_DAYRANGE,
+        tickers=HILO_NEXT_TICKERS,
+        load=_load_hilo_next,
+        path=_highlow_path,
+        unavailable=_hilo_next_unavailable,
+        rules_of=_hilo_next_rules_of,
+        gate_of=NEXT2H_KEY,
+    ),
 }
 
 DEFAULT_MODEL = APPLE_TRADER_MODEL if APPLE_TRADER_MODEL in MODELS else HIGHLOW_KEY
@@ -813,13 +892,15 @@ def strategy(key: "str | None") -> str:
 
 def bundle_files(key: "str | None", ticker: "str | None" = None) -> "list[Path]":
     """Every saved file the named model's forecast reads for one symbol -- its
-    bundle with the sidecars sharing its stem, and for a hybrid its levels
-    model's too -- for a caller that fingerprints them (ML Lab's tuning)."""
+    bundle with the sidecars sharing its stem, and for a hybrid its levels or
+    its gate model's too -- for a caller that fingerprints them (ML Lab's
+    tuning)."""
     symbol = (ticker or DEFAULT_TICKER).upper()
     model = get(key)
     stems = [model.path(symbol)]
-    if model.levels_of is not None:
-        stems.append(get(model.levels_of).path(symbol))
+    stems.extend(
+        get(other).path(symbol) for other in (model.levels_of, model.gate_of) if other is not None
+    )
     out: "list[Path]" = []
     for stem in stems:
         out.extend(sorted(stem.parent.glob(f"{stem.stem}*")))
@@ -845,6 +926,12 @@ def rules_of(key: "str | None", ticker: "str | None" = None) -> "str | None":
     of its own."""
     model = get(key)
     return model.rules_of((ticker or DEFAULT_TICKER).upper()) if model.rules_of else None
+
+
+def gate_of(key: "str | None") -> "str | None":
+    """The model whose forecast has to allow the named one's buys
+    (`AppleModel.gate_of`), or None for a model that asks nobody."""
+    return get(key).gate_of
 
 
 def keys_for_strategy(ticker: "str | None", rule_set: str) -> "list[str]":

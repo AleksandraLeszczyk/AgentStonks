@@ -284,7 +284,7 @@ def test_specs_cover_every_registered_model_and_ticker():
     expected = {
         (key, ticker)
         for key, model in apple_models.MODELS.items()
-        if model.levels_of is None
+        if model.levels_of is None and model.gate_of is None
         for ticker in model.tickers
     } | {
         # Not a registry model -- it drives only the chart overlays -- but it is

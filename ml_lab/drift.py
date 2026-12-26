@@ -240,16 +240,21 @@ def model_signature(model_key: str, ticker: str) -> tuple:
 
     Stat calls only, and read through `model_catalogue` because that module is
     deliberately a reader: asking the model modules where their files are would
-    import PyTorch to answer a question about an mtime.
+    import PyTorch to answer a question about an mtime. A hybrid has no entry
+    there: its two models' files are the ones that move its answer.
     """
     spec = model_catalogue.spec(model_key, ticker)
+    if spec:
+        paths = [entry.path for entry in spec.files]
+    else:
+        paths = apple_models.bundle_files(model_key, ticker) if model_key in apple_models.MODELS else []
     out = []
-    for entry in spec.files if spec else ():
+    for path in paths:
         try:
-            stat = entry.path.stat()
+            stat = path.stat()
         except OSError:
             continue
-        out.append((str(entry.path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        out.append((str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
     return tuple(out)
 
 

@@ -203,8 +203,11 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
         ),
         requires="PyTorch, LightGBM, the HighLow bundle and Alpaca SIP minute history",
         tickers=apple_models.HIGHLOW_TICKERS,
-        # The hybrid's buy level hangs off this forecast too.
-        models=(apple_models.HIGHLOW_KEY, apple_models.HIGHLOW_GOODMOMENTS_KEY),
+        # The hybrids' buy levels hang off this forecast too.
+        models=(
+            apple_models.HIGHLOW_KEY, apple_models.HIGHLOW_GOODMOMENTS_KEY,
+            apple_models.HILO_NEXT_KEY,
+        ),
     ),
     HIGHLOW2_RANGE_KEY: ModelOverlay(
         key=HIGHLOW2_RANGE_KEY,
@@ -296,7 +299,8 @@ OVERLAYS: "dict[str, ModelOverlay]" = {
             "shared option cache and, for AMD, Yahoo's analyst actions"
         ),
         tickers=apple_models.NEXT2H_TICKERS,
-        models=(apple_models.NEXT2H_KEY,),
+        # HiLo Next's buys need this entry too.
+        models=(apple_models.NEXT2H_KEY, apple_models.HILO_NEXT_KEY),
     ),
     TRADER_LEVELS_KEY: ModelOverlay(
         key=TRADER_LEVELS_KEY,
@@ -855,6 +859,7 @@ _RANGE_OVERLAYS = {
     apple_models.HIGHLOW2_KEY: HIGHLOW2_RANGE_KEY,
     apple_models.HIGHLOW3_KEY: HIGHLOW3_RANGE_KEY,
     apple_models.MEDIANMOVE_KEY: MEDIANMOVE_RANGE_KEY,
+    apple_models.HILO_NEXT_KEY: HIGHLOW_RANGE_KEY,
 }
 
 
@@ -1806,7 +1811,8 @@ def _next2h_forecast(
     (SIP to 15 minutes back, IEX since), so a past session is drawn with what
     the model said at each minute and a live one with what it has said so far.
     The entry is the configured run's when the chart's configuration is a
-    Next2h one on this symbol, the symbol's notebook rule otherwise
+    Next2h one on this symbol, or one whose buys Next2h allows
+    (`apple_models.gate_of`), the symbol's notebook rule otherwise
     (AMD's 1.1, MU's 0.933, AAPL's 1.047: `apple_trader.gm_rules_for`).
 
     Returns `{"fc", "stamps", "rr", "problem"}`.
@@ -1816,7 +1822,8 @@ def _next2h_forecast(
 
     model_key = apple_models.NEXT2H_KEY
     rr = float(gm_rules_for(symbol, model_key).get("next2h_rr", APPLE_TRADER_NEXT2H_RR))
-    if (config is not None and getattr(config, "model_key", None) == model_key
+    ran = getattr(config, "model_key", None)
+    if (config is not None and model_key in (ran, apple_models.gate_of(ran))
             and str(getattr(config, "ticker", symbol)).upper() == str(symbol).upper()):
         rr = float(config.next2h_rr)
     out = {"fc": None, "stamps": [], "rr": rr, "problem": ""}
@@ -1848,7 +1855,8 @@ def _next2h_forecast(
 def _next2h_range_items(result: dict) -> "tuple[list[dict], str]":
     """The next two hours' forecast high and low from each bar's price, and a ▲ at
     the first bar of each run where the room up is at least the entry's multiple
-    of the room down -- where a flat run buys (a held one waits for its exit)."""
+    of the room down -- where a flat run on Next2h buys (a held one waits for its
+    exit), and one on HiLo Next may, if the price is at its buy level."""
     overlay = OVERLAYS[NEXT2H_RANGE_KEY]
     if result["problem"]:
         return [], f"{overlay.label}: {result['problem']}"

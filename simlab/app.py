@@ -22,7 +22,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from agent_stonks import apple_models, apple_trader_ui, candle_patterns, clock, model_overlays
+from agent_stonks import apple_models, apple_trader_ui, candle_patterns, clock, model_catalogue, model_overlays
 from agent_stonks import observability as obs
 from agent_stonks.agent import (
     AGENT_PERSONALITIES,
@@ -358,8 +358,19 @@ def _render_apple_rules() -> None:
                     if model.levels_of and bundle.get(model.levels_of):
                         st.markdown(f"*{apple_models.get(model.levels_of).label}*")
                         _render_range_bundle(bundle[model.levels_of])
+                elif bundle.get("kind") == apple_models.NEXT2H_KEY:
+                    _render_next2h_bundle(symbol)
                 else:
+                    # HiLo Next is two models: HighLow's levels, and the one
+                    # that allows the buys at them, riding along under its key.
+                    gate = model.gate_of if bundle.get(model.gate_of) else None
+                    if gate:
+                        levels = apple_models.get(model.rules_of(symbol)).label
+                        st.markdown(f"*{levels} — the levels*")
                     _render_range_bundle(bundle)
+                    if gate:
+                        st.markdown(f"*{apple_models.get(gate).label} — the entry*")
+                        _render_next2h_bundle(symbol)
 
 
 def _render_goodmoments_bundle(bundle: dict) -> None:
@@ -380,6 +391,23 @@ def _render_goodmoments_bundle(bundle: dict) -> None:
     )
     st.json({"test_scores": scores, "features": bundle.get("features"),
              "params": metadata.get("params")}, expanded=False)
+
+
+def _render_next2h_bundle(symbol: str) -> None:
+    """Next2h's provenance: how far its two-hour high and low missed on its
+    test window, as the ML Models tab's card has it (`model_catalogue`) -- its
+    file carries its scores its own way, not as a day-range bundle does."""
+    spec = model_catalogue.spec(apple_models.NEXT2H_KEY, symbol)
+    scores = spec.metrics if spec else {}
+    cols = st.columns(3)
+    cols[0].metric("Fitted through", (spec.trained_at if spec else "") or "?")
+    for col, side in zip(cols[1:], ("high", "low")):
+        miss = scores.get(f"{side} · test · MAE (bps)")
+        col.metric(f"Test error, {side}", "—" if miss is None else f"{miss:.1f} bps")
+    agent_note(
+        "The error is the mean absolute miss on the high and the low of the two hours after "
+        "each decision minute, over the notebook's test window, in basis points of the price."
+    )
 
 
 def _render_range_bundle(bundle: dict) -> None:
@@ -1867,7 +1895,8 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
             "Orchestra watches (ticker, model) pairs. Day-range pairs "
             "rest levels under their 9:35 forecast, GoodMoments pairs "
             "(GoodMoments and the hybrid on it) buy on their edge, Next2h pairs on "
-            "their two-hour room up against room down. Every pair's symbol "
+            "their two-hour room up against room down. A HiLo Next pair is a day-range pair "
+            "whose buys also need Next2h's entry. Every pair's symbol "
             "must be in the datasets. The order is the tie-break when two buys fill on one "
             "bar. Each Orchestra setup is one row in Results; compare it with Apple Trader "
             "setups on the same pairs."
@@ -1888,6 +1917,12 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
             "Per pair: the momentum confirmation period in bars (0 = off, and the momentum "
             "take with it), starting from the pair's base configuration. Pairs that differ "
             "sign it on each pair (`/conf3b`) rather than once with the shared rules."
+        ),
+        "pair_gate_next2h_rr": (
+            "Per HiLo Next pair, in place of the momentum confirmation: the room up Next2h has to "
+            "forecast before a buy at the level, as a multiple of the room down. Starts from the "
+            "pair's current configuration, else Next2h's on the symbol. Signed on each pair "
+            "(`/rr0.9`)."
         ),
         "pair_gm_confirm_bars": (
             "Per pair: GoodMoments' momentum confirmation in bars (0 = off) — the buy waits "
