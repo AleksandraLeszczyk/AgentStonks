@@ -24,9 +24,9 @@ import uuid
 
 import requests
 
+from . import cash_orders, ibkr_trading, trading_rest
+from .cash_orders import WorkingBuy, number
 from .config import ORDER_FILL_TIMEOUT_SEC
-from . import trading_rest
-from . import ibkr_trading
 from .ibkr_trading import IbkrError
 from .rest import fetch_latest_trade
 from .trading_rest import TradingCredentials, TradingError
@@ -76,8 +76,9 @@ class Broker(abc.ABC):
         return "local simulation"
 
     def account_snapshot(self) -> "dict | None":
-        """Authoritative {"cash": float, "positions": {symbol: qty}} from the
-        venue, or None when the local ledger is the only record there is."""
+        """Account cash, equity, signed positions and position_details keyed by
+        ticker (avg_cost, last, market_value, open_pnl, open_pct as available).
+        None for a simulation or a failed read."""
         return None
 
     def account_value(self) -> "float | None":
@@ -85,9 +86,7 @@ class Broker(abc.ABC):
         every position it holds -- or None when the local ledger is the only
         record there is.
 
-        Deliberately a separate call from `account_snapshot`: this is the number
-        shown as "Portfolio value", it is wanted far more often than cash and
-        positions are, and on a real venue it costs one request instead of two.
+        For equity-only callers. The dashboard needs the full account_snapshot.
         """
         return None
 
@@ -112,16 +111,32 @@ class PaperBroker(Broker):
         return {"status": "filled", "filled_qty": quantity, "filled_price": price}
 
 
-class AlpacaBroker(Broker):
+class CashBroker(Broker):
+    """All external buys, including direct broker calls, pass the cash guard."""
+    guards_buys = True
+
+    def max_quantity(self, symbol: str, side: str, price: float) -> float | None:
+        if side.lower() == "buy":
+            return cash_orders.buy(self, symbol, None, price, preview=True).get("maximum", 0)
+        snap = self.account_snapshot()
+        if snap is None:
+            return None
+        return max(0.0, snap["positions"].get(symbol.upper(), 0.0))
+
+    def submit_order(self, symbol, side, quantity, price, limit_price=None) -> dict:
+        if side.lower() == "buy":
+            return cash_orders.buy(self, symbol, quantity, price, limit_price)
+        if side.lower() != "sell":
+            raise ValueError(f"invalid side: {side}")
+        return self._submit_order(symbol, "sell", quantity, price, limit_price,
+                                  f"agentstonks-{uuid.uuid4().hex[:20]}")
+
+
+class AlpacaBroker(CashBroker):
     """Routes orders to a real Alpaca account -- paper or live.
 
-    Unlike the simulated brokers, everything here can refuse. Buying power is
-    the account's, not a number this app chose; a symbol may not be tradable or
-    may not accept the fractional quantity the sizing math produced; an order
-    submitted while the market is closed queues instead of filling; a market
-    order fills asynchronously and can come back partial. Each of those is
-    reported rather than smoothed over, because a strategy that believes it
-    bought 100 shares when it holds 40 is worse off than one told it got 40.
+    Buys are cash-backed DAY limits for whole shares. A market sell can still
+    queue or fill partially. Each report carries the actual quantity filled.
 
     The account is the source of truth for cash and positions. After every
     order this broker re-reads both, so the app's ledger converges on the
@@ -168,18 +183,32 @@ class AlpacaBroker(Broker):
     def account_snapshot(self) -> "dict | None":
         try:
             account = trading_rest.get_account(self.creds)
-            positions = trading_rest.positions_by_symbol(self.creds)
-        except _ACCOUNT_READ_FAILURES as exc:
+            cash, equity = float(account["cash"]), float(account["equity"])
+            if not math.isfinite(cash) or not math.isfinite(equity):
+                raise TradingError("Invalid account balances")
+            buying_power = float(account.get("buying_power") or 0.0)
+            # /positions can already be on a later tick than /account.
+            # Keep the three account totals on the very same valuation.
+            invested = None
+            if account.get("long_market_value") is not None and account.get("short_market_value") is not None:
+                invested = float(account["long_market_value"]) - abs(float(account["short_market_value"]))
+                if not math.isfinite(invested):
+                    raise TradingError("Invalid account market value")
+            positions, details = trading_rest.position_snapshot(self.creds)
+        except (*_ACCOUNT_READ_FAILURES, KeyError, TypeError, ValueError) as exc:
             # A failed read must not be mistaken for "the account is empty":
             # returning None leaves the ledger on its last known values rather
             # than zeroing cash and every position.
             logger.warning("%s: account snapshot failed: %s", self.venue, exc)
             return None
         return {
-            "cash": float(account.get("cash") or 0.0),
+            "account_id": account.get("id"),
+            "cash": cash,
             "positions": positions,
-            "buying_power": float(account.get("buying_power") or 0.0),
-            "equity": float(account.get("equity") or 0.0),
+            "position_details": details,
+            "invested": invested,
+            "buying_power": buying_power,
+            "equity": equity,
             "blocked": bool(
                 account.get("trading_blocked")
                 or account.get("account_blocked")
@@ -239,43 +268,36 @@ class AlpacaBroker(Broker):
             return float(int(quantity))
         return round(quantity, 9)
 
-    def max_quantity(self, symbol: str, side: str, price: float) -> "float | None":
-        """What the account can actually do, which is not what the local ledger
-        thinks: buying power reflects settled cash and margin, and a sell is
-        capped by the position the broker says is held."""
-        snap = self.account_snapshot()
-        if snap is None:
+    def open_buys(self) -> list[WorkingBuy]:
+        result = []
+        for order in trading_rest.open_orders(self.creds):
+            if order["side"] == "sell":
+                continue
+            if (order["side"] != "buy" or order.get("asset_class", "us_equity") != "us_equity"
+                    or order.get("type") not in ("limit", "stop_limit")):
+                raise TradingError("Cannot bound the cost of an open order")
+            qty = number(order["qty"])
+            filled = number(order.get("filled_qty") or 0)
+            if (filled < 0 or filled >= qty or not isinstance(order.get("symbol"), str)
+                    or not order["symbol"].strip()):
+                raise TradingError("Invalid open order quantity or symbol")
+            result.append(WorkingBuy(order["symbol"].strip().upper(), qty - filled, number(order["limit_price"])))
+        return result
+
+    def resolve_buy(self, ref: str):
+        order = trading_rest.get_order_by_reference(ref, self.creds)
+        if (order["status"] not in trading_rest.TERMINAL_ORDER_STATUSES
+                or order.get("client_order_id", ref) != ref or order.get("side", "buy") != "buy"):
             return None
-        if side == "buy":
-            return snap["buying_power"] / price if price > 0 else 0.0
-        return max(0.0, snap["positions"].get(symbol.upper(), 0.0))
+        qty = number(order["filled_qty"])
+        if qty < 0 or (order["status"] == "filled" and not qty):
+            return None
+        return qty, order.get("filled_avg_price")
 
-    # --- orders ---------------------------------------------------------
-    def submit_order(
-        self,
-        symbol: str,
-        side: str,
-        quantity: float,
-        price: float,
-        limit_price: "float | None" = None,
-    ) -> dict:
-        """Place a market order -- or a limit order at `limit_price` -- and
-        report what the venue actually did.
-
-        Never raises for an ordinary refusal -- a rejected order is a result,
-        not an error, and the tracker records it as a rejected decision with the
-        broker's own reason attached.
-
-        A limit order that has not filled when the wait runs out is cancelled,
-        unlike a market order, which is left working. A market order still
-        working is one the venue will fill within moments at about the price
-        asked; a limit still working is waiting for a price that has not come,
-        and filling later -- after the stop, after the levels have moved, after
-        the agent has stopped -- would be a buy nobody decided on. What filled
-        before the cancel is kept and reported (`limit_missed` when nothing did).
-        """
+    def _submit_order(self, symbol, side, quantity, price, limit_price, order_ref) -> dict:
+        """All buys are capped. Cancel an unfilled limit and confirm its final state."""
         symbol = symbol.upper()
-        qty = self.normalize_quantity(symbol, quantity)
+        qty = quantity if side == "buy" else self.normalize_quantity(symbol, quantity)
         if qty <= 0:
             return {
                 "status": "rejected",
@@ -290,37 +312,33 @@ class AlpacaBroker(Broker):
         try:
             order = trading_rest.submit_order(
                 symbol, side, qty, self.creds,
-                client_order_id=f"agentstonks-{uuid.uuid4().hex[:20]}",
+                client_order_id=order_ref,
                 **(
                     {"order_type": "limit", "limit_price": limit}
                     if limit is not None else {}
                 ),
             )
-        except (TradingError, ValueError) as exc:
+        except TradingError as exc:
+            if side == "buy" and exc.status not in (400, 401, 403, 422):
+                raise  # ambiguous POST: keep the original reference
             return {
                 "status": "rejected", "filled_qty": 0.0, "filled_price": price,
                 "reason": str(exc),
             }
 
-        order_id = str(order.get("id") or "")
+        if not order or not order.get("id"):
+            raise TradingError("No order ID in submission response")
+        order_id = str(order["id"])
         try:
             final = trading_rest.wait_for_fill(
                 order_id, self.creds, self.fill_timeout_sec, sleep=self._sleep
             )
-            if (
-                limit is not None
-                and final.get("status") not in trading_rest.TERMINAL_ORDER_STATUSES
-            ):
-                final = self._cancel_limit(order_id, final)
-        except TradingError as exc:
-            # The order is out there; we just could not read it back. Report
-            # nothing filled rather than inventing a fill -- the next account
-            # snapshot will reconcile whatever it turns into.
+        except _ACCOUNT_READ_FAILURES as exc:
             logger.warning("%s: could not poll order %s: %s", self.venue, order_id, exc)
-            return {
-                "status": "unknown", "filled_qty": 0.0, "filled_price": price,
-                "order_id": order_id, "reason": str(exc),
-            }
+            final = order
+        timed_out = final.get("status") not in trading_rest.TERMINAL_ORDER_STATUSES
+        if limit is not None and timed_out:
+            final = self._cancel_limit(order_id, final)
 
         filled_qty = float(final.get("filled_qty") or 0.0)
         filled_price = final.get("filled_avg_price")
@@ -330,14 +348,23 @@ class AlpacaBroker(Broker):
             "filled_qty": filled_qty,
             # Alpaca's average fill, not the pre-trade quote -- slippage between
             # the two is exactly what routing a real order is meant to reveal.
-            "filled_price": float(filled_price) if filled_price else price,
+            "filled_price": float(filled_price) if filled_price else (limit if side == "buy" else price),
             "order_id": order_id,
             "broker_status": status,
         }
         if limit is not None:
             report["limit_price"] = limit
+        if side == "buy" and timed_out:
+            report["timed_out"] = True
+        if side == "buy" and (status not in trading_rest.TERMINAL_ORDER_STATUSES
+                              or final.get("filled_qty") is None
+                              or (status == "filled" and not filled_qty)):
+            report["pending"] = True
+            report["status"] = "filled" if filled_qty else "pending"
+            report["reason"] = f"Buy {order_ref} still unconfirmed ({status}). New buys blocked"
+            return report
         if filled_qty <= 0:
-            if limit is not None and not final.get("reject_reason"):
+            if limit is not None and status in ("canceled", "expired") and not final.get("reject_reason"):
                 report["limit_missed"] = True
                 report["reason"] = (
                     f"the ${limit:,.2f} limit was not reached within "
@@ -367,27 +394,29 @@ class AlpacaBroker(Broker):
         """
         try:
             trading_rest.cancel_order(order_id, self.creds)
-        except TradingError as exc:
+        except _ACCOUNT_READ_FAILURES as exc:
             logger.info("%s: cancel of limit order %s refused: %s", self.venue, order_id, exc)
         try:
-            return trading_rest.wait_for_fill(
+            final = trading_rest.wait_for_fill(
                 order_id, self.creds, LIMIT_CANCEL_WAIT_SEC, sleep=self._sleep
             )
-        except TradingError as exc:
+            if number(final.get("filled_qty") or 0) < number(last.get("filled_qty") or 0):
+                # A contradictory cancellation must not erase a known partial
+                # fill or authorize a replacement for the whole order.
+                return last
+            return final
+        except _ACCOUNT_READ_FAILURES as exc:
             logger.warning("%s: could not re-read order %s: %s", self.venue, order_id, exc)
             return last
 
 
-class IbkrBroker(Broker):
+class IbkrBroker(CashBroker):
     """Routes orders to an Interactive Brokers account through TWS or IB
     Gateway (`ibkr_trading.IbkrClient`) -- paper or live, whichever account
     the gateway is logged in to (`trading_mode` has checked which).
 
-    The same contract as `AlpacaBroker`, and the same refusals reported rather
-    than smoothed over: buying power is the account's, an order can be
-    rejected, fill partially, or queue while the market is closed. A market
-    order still working when the wait runs out is left with the broker; a
-    limit order is cancelled, for the reason `AlpacaBroker.submit_order` gives.
+    As on Alpaca, a working market sell is left with the broker. For a limit
+    we request cancellation and check what actually filled.
 
     Two differences. IBKR charges a commission, and reports it per fill: it is
     passed on as the report's `commission`, which the tracker records as the
@@ -431,7 +460,10 @@ class IbkrBroker(Broker):
     # --- account --------------------------------------------------------
     def _state(self) -> "dict | None":
         try:
-            return self.client.account_state()
+            state = self.client.account_state()
+            if ibkr_trading.is_paper_account(state["account"]) == self.is_live:
+                raise IbkrError("Gateway account does not match the selected venue")
+            return state
         except IbkrError as exc:
             # Not "the account is empty": None leaves the ledger on its last
             # known values (see AlpacaBroker.account_snapshot).
@@ -443,8 +475,12 @@ class IbkrBroker(Broker):
         if state is None:
             return None
         return {
+            "account_id": state["account"],
+            "usd_cash": state.get("usd_cash", state["cash"]),
             "cash": float(state["cash"]),
+            "reported_cash": float(state.get("reported_cash", state["cash"])),
             "positions": dict(state["positions"]),
+            "position_details": state.get("position_details", {}),
             "buying_power": float(state["buying_power"]),
             "equity": float(state["equity"]),
             # TWS has no "trading blocked" flag to read; a restricted account
@@ -458,25 +494,14 @@ class IbkrBroker(Broker):
         state = self._state()
         return None if state is None else float(state["equity"])
 
-    def max_quantity(self, symbol: str, side: str, price: float) -> "float | None":
-        snap = self.account_snapshot()
-        if snap is None:
-            return None
-        if side == "buy":
-            return snap["buying_power"] / price if price > 0 else 0.0
-        return max(0.0, snap["positions"].get(symbol.upper(), 0.0))
+    def open_buys(self) -> list[WorkingBuy]:
+        return self.client.open_buys()
 
-    # --- orders ---------------------------------------------------------
-    def submit_order(
-        self,
-        symbol: str,
-        side: str,
-        quantity: float,
-        price: float,
-        limit_price: "float | None" = None,
-    ) -> dict:
-        """Place a DAY market order -- or a limit order at `limit_price` -- and
-        report what IBKR actually did. A refusal is a result, not an error."""
+    def resolve_buy(self, ref: str):
+        return self.client.resolve_buy(ref)
+
+    def _submit_order(self, symbol, side, quantity, price, limit_price, order_ref) -> dict:
+        """Place a DAY order at IBKR and report actual fills and commission."""
         symbol = symbol.upper()
         qty = float(math.floor(quantity + 1e-9)) if quantity > 0 else 0.0
         if qty <= 0:
@@ -488,9 +513,11 @@ class IbkrBroker(Broker):
         try:
             order_id = self.client.place_order(
                 symbol, side, qty, limit_price=limit,
-                order_ref=f"{ibkr_trading.ORDER_REF_PREFIX}{uuid.uuid4().hex[:20]}",
+                order_ref=order_ref,
             )
         except (IbkrError, ValueError) as exc:
+            if side == "buy" and not isinstance(exc, (ibkr_trading.OrderNotSent, ValueError)):
+                raise  # could have been sent before the socket stopped responding
             return {
                 "status": "rejected", "filled_qty": 0.0, "filled_price": price,
                 "reason": str(exc),
@@ -503,16 +530,19 @@ class IbkrBroker(Broker):
             # cancelled, like a limit nobody reached, rather than left to fill
             # some time after nobody is watching it.
             stuck = final["status"] == "ValidationError"
+            timed_out = not final["done"]
             if not final["done"] and (limit is not None or stuck):
                 final = self._cancel(order_id, final)
         except IbkrError as exc:
-            # Out there, but not readable back: nothing invented. The next
-            # account sync reconciles whatever it turns into.
             logger.warning("%s: could not follow order %s: %s", self.venue, order_id, exc)
-            return {
-                "status": "unknown", "filled_qty": 0.0, "filled_price": price,
-                "order_id": str(order_id), "reason": str(exc),
-            }
+            if side == "buy":
+                timed_out = True
+                final = self.client.cancel_order(order_id, LIMIT_CANCEL_WAIT_SEC)
+            else:
+                return {
+                    "status": "unknown", "filled_qty": 0.0, "filled_price": price,
+                    "order_id": str(order_id), "reason": str(exc),
+                }
 
         filled_qty = float(final["filled"])
         avg = final["avg_fill_price"]
@@ -521,13 +551,23 @@ class IbkrBroker(Broker):
             "status": "filled" if filled_qty > 0 else "rejected",
             "filled_qty": filled_qty,
             # IBKR's average fill, not the pre-trade quote.
-            "filled_price": float(avg) if avg else price,
+            "filled_price": float(avg) if avg else (limit if side == "buy" else price),
             "order_id": str(order_id),
             "broker_status": status,
             "commission": float(final["commission"]),
         }
         if limit is not None:
             report["limit_price"] = limit
+        if side == "buy" and timed_out:
+            report["timed_out"] = True
+        if side == "buy" and (not final["done"] or status == "Inactive"
+                              or (status == "Filled" and not filled_qty)):
+            report["pending"] = True
+            report["status"] = "filled" if filled_qty else "pending"
+            failure = final.get("cancel_failed")
+            note = f"cancel could not be sent ({failure})" if failure else "cancel not confirmed"
+            report["reason"] = f"{note}. Buy {order_ref} may still be working. New buys blocked"
+            return report
         if filled_qty <= 0:
             if final.get("cancel_failed"):
                 # Not `limit_missed`: the order may still be resting at IBKR,
@@ -555,6 +595,7 @@ class IbkrBroker(Broker):
                 f"(order {status}); the rest was cancelled"
             )
         if filled_qty > 0 and not final["commission_complete"]:
+            report["commission_pending"] = True
             logger.info(
                 "%s: order %s reported before all its commission reports arrived",
                 self.venue, order_id,
@@ -567,7 +608,8 @@ class IbkrBroker(Broker):
         back marked `cancel_failed`; the client cancels the order on its next
         connection (`IbkrClient._cancel_orphans`)."""
         try:
-            return self.client.cancel_order(order_id, LIMIT_CANCEL_WAIT_SEC)
+            final = self.client.cancel_order(order_id, LIMIT_CANCEL_WAIT_SEC)
+            return last if final["filled"] < last["filled"] else final
         except IbkrError as exc:
             logger.warning("%s: cancel of order %s failed: %s", self.venue, order_id, exc)
             return {**last, "cancel_failed": str(exc)}

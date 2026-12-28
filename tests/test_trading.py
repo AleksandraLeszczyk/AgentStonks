@@ -108,13 +108,54 @@ class TestTradingRest:
 def _account(requests_mock, cash="10000", buying_power="10000", positions=None, **extra):
     requests_mock.get(
         f"{PAPER_URL}/v2/account",
-        json={"cash": cash, "buying_power": buying_power, "equity": cash,
+        json={"id": "paper-1", "cash": cash, "buying_power": buying_power, "equity": cash,
               "status": "ACTIVE", **extra},
     )
     requests_mock.get(f"{PAPER_URL}/v2/positions", json=positions or [])
 
 
 class TestAlpacaBroker:
+    @pytest.fixture(autouse=True)
+    def _buy_account(self, requests_mock):
+        _account(requests_mock)
+        requests_mock.get(f"{PAPER_URL}/v2/orders", json=[])
+
+    def test_refresh_replaces_the_whole_account_without_a_local_trade(self, requests_mock):
+        tracker = DecisionTracker(broker=AlpacaBroker(PAPER))
+        _account(requests_mock, cash="1000")
+        assert tracker.sync_from_broker()
+        _account(requests_mock, cash="-200", equity="1010", positions=[{
+            "symbol": "MU", "qty": "10", "avg_entry_price": "120",
+            "current_price": "121", "market_value": "1210",
+            "unrealized_pl": "10.01", "unrealized_plpc": "0.00834",
+        }])
+        assert tracker.refresh_venue_value() == 1010
+        snap = tracker.snapshot()
+        assert (snap["cash"], snap["positions"]) == (-200, {"MU": 10})
+        assert snap["venue_account"]["position_details"]["MU"] == {
+            "avg_cost": 120, "last": 121, "market_value": 1210,
+            "open_pnl": 10.01, "open_pct": pytest.approx(0.834),
+        }
+        assert len(requests_mock.request_history) == 4
+        _account(requests_mock, cash="1011")
+        tracker.refresh_venue_value()
+        assert tracker.snapshot()["positions"] == {}
+        assert tracker.snapshot()["venue_account"]["position_details"] == {}
+
+    @pytest.mark.parametrize("bad_positions", [None, {}, [{"symbol": "MU"}]])
+    def test_bad_positions_do_not_publish_new_cash_or_equity(self, requests_mock, bad_positions):
+        tracker = DecisionTracker(broker=AlpacaBroker(PAPER))
+        _account(requests_mock, cash="100", equity="500", positions=[{"symbol": "MU", "qty": "2"}])
+        assert tracker.sync_from_broker()
+        before = tracker.snapshot()
+        _account(requests_mock, cash="800")
+        requests_mock.get(f"{PAPER_URL}/v2/positions", json=bad_positions)
+        assert tracker.refresh_venue_value() is None
+        after = tracker.snapshot()
+        assert after["venue_stale"]
+        assert after["venue_account"] == before["venue_account"]
+        assert (after["cash"], after["venue_value"], after["positions"]) == (100, 500, {"MU": 2})
+
     def _broker(self) -> AlpacaBroker:
         return AlpacaBroker(PAPER, fill_timeout_sec=5, sleep=lambda _: None)
 
@@ -172,8 +213,7 @@ class TestAlpacaBroker:
         assert self._broker().account_snapshot() is None
 
     def test_a_timed_out_refresh_keeps_the_last_value_on_screen(self, requests_mock):
-        # The portfolio panel's own path: a blocking refresh once a minute.
-        requests_mock.get(f"{PAPER_URL}/v2/account", json={"equity": "53210.75"})
+        _account(requests_mock, equity="53210.75")
         tracker = DecisionTracker(starting_cash=1000.0, broker=self._broker())
         tracker.refresh_venue_value()
 
@@ -214,7 +254,7 @@ class TestAlpacaBroker:
         posted = requests_mock.post(f"{PAPER_URL}/v2/orders", json={"id": "o1"})
         report = self._broker().submit_order("BRK.A", "buy", 0.4, 100.0)
         assert report["status"] == "rejected"
-        assert "rounds down to zero" in report["reason"]
+        assert "whole shares" in report["reason"]
         assert posted.call_count == 0
 
     def test_reports_the_brokers_average_fill_not_the_quoted_price(self, requests_mock):
@@ -226,7 +266,7 @@ class TestAlpacaBroker:
             json={"id": "o1", "status": "filled", "filled_qty": "10",
                   "filled_avg_price": "101.73"},
         )
-        report = self._broker().submit_order("AAPL", "buy", 10, price=100.0)
+        report = self._broker().submit_order("AAPL", "buy", 10, price=102.0)
         assert report["status"] == "filled"
         assert report["filled_qty"] == 10.0
         assert report["filled_price"] == 101.73
@@ -236,7 +276,7 @@ class TestAlpacaBroker:
         requests_mock.post(f"{PAPER_URL}/v2/orders", json={"id": "o1"})
         requests_mock.get(
             f"{PAPER_URL}/v2/orders/o1",
-            json={"id": "o1", "status": "done_for_day", "filled_qty": "4",
+            json={"id": "o1", "status": "canceled", "filled_qty": "4",
                   "filled_avg_price": "100"},
         )
         report = self._broker().submit_order("AAPL", "buy", 10, price=100.0)
@@ -261,7 +301,7 @@ class TestAlpacaBroker:
             f"{PAPER_URL}/v2/orders/o1", json={"id": "o1", "status": "new", "filled_qty": "0"}
         )
         broker = AlpacaBroker(PAPER, fill_timeout_sec=0, sleep=lambda _: None)
-        report = broker.submit_order("AAPL", "buy", 10, price=100.0)
+        report = broker.submit_order("AAPL", "sell", 10, price=100.0)
         assert report["status"] == "rejected"
         assert "still working" in report["reason"]
         assert "NOT cancelled" in report["reason"]
@@ -294,7 +334,7 @@ class TestAlpacaBroker:
         self._broker().submit_order("AAPL", "buy", 1, price=316.0, limit_price=315.82)
         assert posted.last_request.json()["limit_price"] == "315.82"
 
-    def test_a_market_order_stays_a_market_order(self, requests_mock):
+    def test_a_market_sell_stays_a_market_order(self, requests_mock):
         requests_mock.get(f"{PAPER_URL}/v2/assets/AAPL", json={"fractionable": True})
         posted = requests_mock.post(f"{PAPER_URL}/v2/orders", json={"id": "o1"})
         requests_mock.get(
@@ -302,7 +342,7 @@ class TestAlpacaBroker:
             json={"id": "o1", "status": "filled", "filled_qty": "1",
                   "filled_avg_price": "100"},
         )
-        self._broker().submit_order("AAPL", "buy", 1, price=100.0)
+        self._broker().submit_order("AAPL", "sell", 1, price=100.0)
         body = posted.last_request.json()
         assert body["type"] == "market" and "limit_price" not in body
 
@@ -379,7 +419,7 @@ class TestAlpacaBroker:
         assert decision.status == "rejected"
         assert decision.limit_missed and decision.limit_price == 100.0
 
-    def test_max_quantity_uses_buying_power_not_the_local_ledger(self, requests_mock):
+    def test_buying_power_can_further_restrict_cash(self, requests_mock):
         _account(requests_mock, cash="10000", buying_power="500")
         assert self._broker().max_quantity("AAPL", "buy", 100.0) == 5.0
 
@@ -549,6 +589,21 @@ class _StubBroker(PaperBroker):
 
 
 class TestLedgerOnALiveBroker:
+    def test_failed_post_fill_read_keeps_the_last_confirmed_display_separate(self):
+        broker = _StubBroker(
+            report={"status": "filled", "filled_qty": 1.0, "filled_price": 100.0},
+            snapshot={"cash": 500, "equity": 500, "positions": {}},
+        )
+        tracker = DecisionTracker(broker=broker)
+        assert tracker.sync_from_broker()
+        broker.snapshot = None
+        tracker.record_trade("MU", "buy", 1, "entry", "k", "s")
+        snap = tracker.snapshot()
+        assert snap["venue_stale"]
+        assert snap["positions"] == {"MU": 1}
+        assert snap["venue_account"]["positions"] == {}
+        assert snap["venue_account"]["cash"] == snap["venue_value"] == 500
+
     def test_cash_and_positions_come_from_the_account_not_arithmetic(self):
         # The venue is the truth: a fill at a different price, or a position
         # moved outside this app, must not leave the ledger disagreeing.
@@ -698,6 +753,14 @@ class _ValuedStub(_StubBroker):
         self.value_reads += 1
         return self._value
 
+    def account_snapshot(self):
+        if self.snapshot is not None:
+            return self.snapshot
+        value = self.account_value()
+        if value is None:
+            return None
+        return {"equity": value, "positions": {}, "cash": value}
+
 
 class TestPortfolioValueComesFromTheAccount:
     """The bug this guards: "Portfolio value" showed a locally reconstructed
@@ -832,6 +895,10 @@ class TestMarkToMarketOnARealAccount:
 
         assert state.mark_to_market() == 4014.42
         assert state.portfolio_value == 4014.42
+
+    def test_no_initial_broker_read_never_shows_the_configured_budget_as_equity(self):
+        tracker = DecisionTracker(starting_cash=1000.0, broker=_ValuedStub(None))
+        assert self._state(tracker).mark_to_market() is None
 
     def test_this_process_s_last_value_comes_before_the_restored_curve(self):
         tracker = DecisionTracker(starting_cash=1000.0, broker=_ValuedStub(None))

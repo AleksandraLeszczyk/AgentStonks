@@ -18,6 +18,7 @@ data subscription has no bearing on what this module is allowed to trade.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 
 import requests
@@ -26,11 +27,10 @@ from .config import ORDER_POLL_SEC, TRADING_REST_LIVE, TRADING_REST_PAPER
 
 logger = logging.getLogger(__name__)
 
-# Order states Alpaca will not move away from on its own. Anything else is still
-# working and worth polling; `filled` is the only one of these that means the
-# trade happened.
+# Treat other states as unresolved. A canceled or expired order can still
+# have a nonzero filled quantity.
 TERMINAL_ORDER_STATUSES = frozenset(
-    {"filled", "canceled", "expired", "rejected", "done_for_day", "suspended", "stopped"}
+    {"filled", "canceled", "expired", "rejected"}
 )
 
 
@@ -119,7 +119,10 @@ def get_account(creds: TradingCredentials) -> dict:
 
 def get_positions(creds: TradingCredentials) -> list[dict]:
     """Every open position on the account."""
-    return _request("GET", "/v2/positions", creds) or []
+    positions = _request("GET", "/v2/positions", creds)
+    if not isinstance(positions, list):
+        raise TradingError("Incomplete Alpaca positions response")
+    return positions
 
 
 def get_clock(creds: TradingCredentials) -> dict:
@@ -176,7 +179,24 @@ def submit_order(
 
 
 def get_order(order_id: str, creds: TradingCredentials) -> dict:
-    return _request("GET", f"/v2/orders/{order_id}", creds)
+    order = _request("GET", f"/v2/orders/{order_id}", creds)
+    if not isinstance(order, dict) or order.get("id", order_id) != order_id:
+        raise TradingError("Invalid order status response")
+    return order
+
+
+def get_order_by_reference(ref: str, creds: TradingCredentials) -> dict:
+    return _request("GET", "/v2/orders:by_client_order_id", creds, params={"client_order_id": ref})
+
+
+def open_orders(creds: TradingCredentials) -> list[dict]:
+    """Ask for individual orders, including legs. A full page may omit buys."""
+    orders = _request("GET", "/v2/orders", creds, params={
+        "status": "open", "limit": 500, "nested": "false",
+    })
+    if not isinstance(orders, list) or len(orders) >= 500:
+        raise TradingError("Cannot verify all open orders")
+    return orders
 
 
 def cancel_order(order_id: str, creds: TradingCredentials) -> None:
@@ -213,7 +233,31 @@ def wait_for_fill(
 def positions_by_symbol(creds: TradingCredentials) -> dict[str, float]:
     """Open positions as {symbol: signed quantity}, the shape the app's ledger
     keeps. A short position comes back negative, as Alpaca reports it."""
-    return {
-        str(p["symbol"]).upper(): float(p.get("qty") or 0.0)
-        for p in get_positions(creds)
-    }
+    return position_snapshot(creds)[0]
+
+
+def position_snapshot(creds: TradingCredentials) -> tuple[dict, dict]:
+    """Quantities and valuation fields from the same /positions response."""
+    quantities, details = {}, {}
+    for p in get_positions(creds):
+        if not isinstance(p, dict) or not isinstance(p.get("symbol"), str) or not p["symbol"].strip():
+            raise TradingError("Missing Alpaca position symbol")
+        symbol = p["symbol"].strip().upper()
+        qty = float(p["qty"])
+        if not math.isfinite(qty):
+            raise TradingError("Invalid Alpaca position quantity")
+        if not qty:
+            continue
+        quantities[symbol] = qty
+        fields = {}
+        for source, target in (
+            ("avg_entry_price", "avg_cost"), ("current_price", "last"),
+            ("market_value", "market_value"), ("unrealized_pl", "open_pnl"),
+            ("unrealized_plpc", "open_pct"),
+        ):
+            if p.get(source) not in (None, ""):
+                value = float(p[source])
+                if math.isfinite(value):
+                    fields[target] = value * 100 if target == "open_pct" else value
+        details[symbol] = fields
+    return quantities, details

@@ -22,6 +22,7 @@ from ib_async import (
     Fill,
     Option,
     OrderStatus,
+    PortfolioItem,
     Position,
     Stock,
     Trade,
@@ -110,6 +111,13 @@ class TestReaders:
         with pytest.raises(IbkrError, match="USD exchange rate"):
             account_figures(_values(base="EUR"), PAPER_ACCT)
 
+    def test_cash_translated_into_dollars_cannot_fund_a_us_stock_buy(self):
+        balances = _values() + [AccountValue(PAPER_ACCT, "CashBalance", "9000", "EUR", "")]
+        assert account_figures(balances, PAPER_ACCT)["usd_cash"] == 0
+        balances.append(AccountValue(PAPER_ACCT, "CashBalance", "700", "USD", ""))
+        balances.append(AccountValue(PAPER_ACCT, "SettledCash", "600", "USD", ""))
+        assert account_figures(balances, PAPER_ACCT)["usd_cash"] == 600
+
     def test_no_values_yet_is_an_error(self):
         with pytest.raises(IbkrError, match="no TotalCashValue"):
             account_figures([], PAPER_ACCT)
@@ -164,6 +172,7 @@ class TestTradeReport:
         trade.orderStatus.avgFillPrice = 99.5
         report = trade_report(trade)
         assert report["filled"] == 10 and report["avg_fill_price"] == 99.5
+        assert not report["commission_complete"]
 
     def test_a_rejection_carries_ibkrs_reason(self):
         trade = _trade(status="Cancelled")
@@ -262,7 +271,8 @@ class FakeIB:
         self.disconnectedEvent = FakeEvent()
         gw.ibs.append(self)
 
-    async def connectAsync(self, host, port, clientId, timeout, account):
+    async def connectAsync(self, host, port, clientId, timeout, account, readonly=False):
+        self.readonly = readonly
         self.gw.attempts.append((port, clientId))
         if port not in self.gw.ports:
             raise ConnectionRefusedError(61, "refused")
@@ -285,8 +295,17 @@ class FakeIB:
     def positions(self, account=""):
         return [p for p in self.gw.positions if not account or p.account == account]
 
+    def portfolio(self, account=""):
+        return getattr(self.gw, "portfolio", [])
+
     def openTrades(self):
         return list(self.gw.open_trades)
+
+    async def reqAllOpenOrdersAsync(self):
+        return self.gw.open_trades
+
+    async def reqCompletedOrdersAsync(self, apiOnly):
+        return getattr(self.gw, "completed_trades", [])
 
     async def qualifyContractsAsync(self, *contracts):
         out = []
@@ -351,6 +370,57 @@ def _client(gw, **conn_kwargs) -> IbkrClient:
 
 
 class TestIbkrClient:
+    def test_cash_after_other_clients_working_buys_and_fees(self):
+        gw = FakeGateway()
+        gw.values = _values(cash=1_000)
+        order = _trade(qty=10)
+        order.order.account = PAPER_ACCT
+        order.order.orderType = "LMT"
+        order.order.lmtPrice = 80.0
+        _add_fill(order, 3, 79)
+        other = _trade()
+        other.order.account = LIVE_ACCT
+        gw.open_trades = [order, other, _trade("SELL")]
+        broker = IbkrBroker(_client(gw))
+        assert broker.max_quantity("AAPL", "buy", 100) == 0
+        assert broker.max_quantity("AMD", "buy", 100) == 4
+        order.order.orderType = "MKT"
+        assert broker.max_quantity("AMD", "buy", 100) == 0
+        gw.open_trades.clear()
+        gw.values.append(AccountValue(PAPER_ACCT, "CashBalance", "300", "USD", ""))
+        assert broker.max_quantity("AMD", "buy", 100) == 2
+
+    def test_ambiguous_submission_reconciles_by_account_and_reference_after_reconnect(self):
+        gw = FakeGateway()
+        def lost_response(ib, trade):
+            raise TimeoutError()
+        gw.on_place = lost_response
+        client = _client(gw)
+        broker = IbkrBroker(client)
+        first = broker.submit_order("AAPL", "buy", 2, 100)
+        assert first["status"] == "pending"
+        order = gw.placed[0]
+        assert first["order_ref"] == order.order.orderRef
+        gw.ibs[-1].connected = False
+        assert broker.submit_order("AAPL", "buy", 2, 100)["status"] != "filled"
+        _set_status(order, "Cancelled")
+        order.order.filledQuantity = 1
+        gw.completed_trades = [order]
+        order.order.account = LIVE_ACCT
+        broker.submit_order("AMD", "buy", 1, 100)
+        order.order.account = PAPER_ACCT
+        broker.submit_order("AAPL", "buy", 2, 100)
+        assert len(gw.placed) == 1
+        assert broker.max_quantity("AMD", "buy", 100) == 98
+
+    def test_unqualified_stock_does_not_lock_out_other_orders(self):
+        gw = FakeGateway()
+        gw.unknown = {"ZZZZ"}
+        broker = IbkrBroker(_client(gw))
+        assert broker.submit_order("ZZZZ", "buy", 1, 100)["status"] == "rejected"
+        assert broker.max_quantity("AMD", "buy", 100) == 99
+        assert gw.placed == []
+
     def test_connects_on_the_first_port_that_answers(self):
         gw = FakeGateway(ports=(7497,))
         client = _client(gw)
@@ -395,6 +465,40 @@ class TestIbkrClient:
         state = _client(gw).account_state()
         assert state["positions"] == {"AAPL": 10.0}
         assert (state["cash"], state["equity"], state["buying_power"]) == (10_000.0, 12_000.0, 40_000.0)
+
+    def test_portfolio_connection_cannot_place_or_cancel_orders(self, monkeypatch):
+        gw = FakeGateway()
+        client = _client(gw, readonly=True)
+        monkeypatch.setattr(client, "_cancel_orphans", lambda ib: pytest.fail("cancelled orders"))
+        assert IbkrBroker(client).account_snapshot()["equity"] == 12_000
+        assert gw.ibs[-1].readonly
+        with pytest.raises(IbkrError, match="read-only"):
+            client.place_order("MU", "buy", 1)
+        with pytest.raises(IbkrError, match="read-only"):
+            client.cancel_order(1, 5)
+
+    def test_portfolio_never_displays_a_live_account_as_paper(self):
+        client = _client(FakeGateway(accounts=(LIVE_ACCT,)), readonly=True)
+        assert IbkrBroker(client).account_snapshot() is None
+
+    def test_portfolio_matches_only_this_accounts_current_us_stock_quantity(self):
+        gw = FakeGateway()
+        stock = Stock("BRK B", "SMART", "USD")
+        gw.positions = [Position(PAPER_ACCT, stock, 3, 150.0)]
+        gw.portfolio = [
+            PortfolioItem(stock, 3, 160, 480, 150, 30.01, 0, PAPER_ACCT),
+            PortfolioItem(stock, 3, 160, 480, 140, 60, 0, LIVE_ACCT),
+            PortfolioItem(Option("BRK B"), 3, 2, 600, 1, 300, 0, PAPER_ACCT),
+        ]
+        broker = IbkrBroker(_client(gw))
+        snap = broker.account_snapshot()
+        assert snap["position_details"] == {
+            "BRK.B": {"avg_cost": 150, "last": 160, "market_value": 480, "open_pnl": 30.01}
+        }
+        gw.positions = [Position(PAPER_ACCT, stock, 2, 151.0)]
+        snap = broker.account_snapshot()
+        assert snap["positions"] == {"BRK.B": 2}
+        assert snap["position_details"]["BRK.B"] == {"avg_cost": 151}
 
     def test_reconnects_after_the_gateway_dropped(self):
         gw = FakeGateway()
@@ -448,6 +552,10 @@ class TestIbkrClient:
         state = client.account_state()
         assert state["cash"] == pytest.approx(10_000.0 - 1_000.0 - 1.0)
         assert state["buying_power"] == pytest.approx(40_000.0 - 1_001.0)
+        tracker = DecisionTracker(broker=IbkrBroker(client))
+        assert tracker.sync_from_broker()
+        assert tracker.snapshot()["venue_account"]["cash"] == 10_000.0
+        assert tracker.cash == 8_999.0
         # Now it has: the reported number is the truth again.
         _run_on_loop(client, gw.ibs[-1].push_cash, 8_999.0)
         assert client.account_state()["cash"] == pytest.approx(8_999.0)
@@ -552,6 +660,12 @@ class StubClient:
             raise self.state
         return dict(self.state)
 
+    def open_buys(self):
+        return []
+
+    def resolve_buy(self, ref):
+        return None
+
     def place_order(self, symbol, side, quantity, *, limit_price=None, order_ref=""):
         if self.place_error:
             raise self.place_error
@@ -579,20 +693,37 @@ def _final(status="Filled", filled=0.0, avg=None, commission=0.0, message="", do
 
 
 class TestIbkrBroker:
+    def test_partial_commission_keeps_the_unreported_fee_reserve(self):
+        final = _final(filled=1, avg=100, commission=0.20)
+        final["commission_complete"] = False
+        client = StubClient(finals=[final])
+        broker = IbkrBroker(client)
+        client.state["cash"] = 202
+        assert broker.submit_order("AMD", "buy", 1, 100)["status"] == "filled"
+        client.state["cash"] = 101.80
+        assert broker.max_quantity("MU", "buy", 100) == 0
+
+    def test_negative_cash_blocks_ibkr_order_despite_margin(self):
+        client = StubClient()
+        client.state["cash"] = -100
+        assert IbkrBroker(client).submit_order("MU", "buy", 1, 100)["status"] == "rejected"
+        assert not client.placed
+
     def test_identity(self):
         paper, live = IbkrBroker(StubClient()), IbkrBroker(StubClient(live=True))
         assert not paper.is_simulated and not paper.is_live and paper.venue == "IBKR paper"
         assert live.is_live and live.venue == "IBKR LIVE"
 
-    def test_market_fill_reports_ibkrs_price_and_commission(self):
+    def test_quote_capped_buy_reports_ibkrs_price_and_commission(self):
         client = StubClient(finals=[_final(filled=10, avg=101.3, commission=1.0)])
-        report = IbkrBroker(client).submit_order("aapl", "buy", 10, 101.0)
+        report = IbkrBroker(client).submit_order("aapl", "buy", 10, 101.5)
         assert report == {
             "status": "filled", "filled_qty": 10, "filled_price": 101.3,
             "order_id": "42", "broker_status": "Filled", "commission": 1.0,
+            "order_ref": client.placed[0][-1], "limit_price": 101.5,
         }
         symbol, side, qty, limit, ref = client.placed[0]
-        assert (symbol, side, qty, limit) == ("AAPL", "buy", 10.0, None)
+        assert (symbol, side, qty, limit) == ("AAPL", "buy", 10.0, 101.5)
         assert ref.startswith("agentstonks-")
 
     def test_whole_shares_only(self):
@@ -638,13 +769,13 @@ class TestIbkrBroker:
 
         client = CancelFails(finals=[_final(status="Submitted")])
         report = IbkrBroker(client).submit_order("AAPL", "buy", 10, 101.0, limit_price=100.0)
-        assert report["status"] == "rejected" and not report.get("limit_missed")
+        assert report["status"] == "pending" and not report.get("limit_missed")
         assert "cancel could not be sent (not connected)" in report["reason"]
         assert "may still be working" in report["reason"]
 
-    def test_a_working_market_order_is_left_with_the_broker(self):
+    def test_a_working_market_sell_is_left_with_the_broker(self):
         client = StubClient(finals=[_final(status="PreSubmitted", why="market closed")])
-        report = IbkrBroker(client, fill_timeout_sec=20).submit_order("AAPL", "buy", 10, 101.0)
+        report = IbkrBroker(client, fill_timeout_sec=20).submit_order("AAPL", "sell", 10, 101.0)
         assert client.cancels == []
         assert "NOT cancelled" in report["reason"] and "market closed" in report["reason"]
 
@@ -667,18 +798,19 @@ class TestIbkrBroker:
 
     def test_a_partial_market_fill_says_the_rest_is_working(self):
         client = StubClient(finals=[_final(status="Submitted", filled=4, avg=101.0)])
-        report = IbkrBroker(client).submit_order("AAPL", "buy", 10, 101.0)
+        report = IbkrBroker(client).submit_order("AAPL", "sell", 10, 101.0)
         assert report["filled_qty"] == 4 and "still with the broker" in report["reason"]
 
     def test_a_refused_placement_is_a_rejection(self):
-        client = StubClient(place_error=IbkrError("not connected"))
+        client = StubClient(place_error=ibkr_trading.OrderNotSent("not connected"))
         report = IbkrBroker(client).submit_order("AAPL", "buy", 10, 101.0)
         assert report["status"] == "rejected" and report["reason"] == "not connected"
 
-    def test_an_order_that_cannot_be_followed_is_unknown_not_invented(self):
+    def test_an_order_that_cannot_be_followed_stays_pending(self):
         client = StubClient(wait_error=IbkrError("no answer"))
         report = IbkrBroker(client).submit_order("AAPL", "buy", 10, 101.0)
-        assert report["status"] == "unknown" and report["filled_qty"] == 0.0
+        assert report["status"] == "pending" and report["filled_qty"] == 0.0
+        assert client.cancels == [42]
 
     def test_account_reads(self):
         state = {"account": PAPER_ACCT, "cash": 5_000.0, "equity": 9_000.0,
@@ -687,14 +819,14 @@ class TestIbkrBroker:
         snap = broker.account_snapshot()
         assert snap["cash"] == 5_000.0 and snap["positions"] == {"AAPL": 10.0}
         assert broker.account_value() == 9_000.0
-        assert broker.max_quantity("AAPL", "buy", 100.0) == 200.0
+        assert broker.max_quantity("AAPL", "buy", 100.0) == 49
         assert broker.max_quantity("aapl", "sell", 100.0) == 10.0
 
     def test_a_failed_account_read_is_none_not_an_empty_account(self):
         broker = IbkrBroker(StubClient(state=IbkrError("down")))
         assert broker.account_snapshot() is None
         assert broker.account_value() is None
-        assert broker.max_quantity("AAPL", "buy", 100.0) is None
+        assert broker.max_quantity("AAPL", "buy", 100.0) == 0
 
 
 class TestLedgerOnIbkr:
@@ -717,9 +849,11 @@ class TestLedgerOnIbkr:
         client = StubClient(finals=[_final(filled=10, avg=100.0, commission=1.0)])
         broker = IbkrBroker(client)
         monkeypatch.setattr(broker, "get_current_price", lambda *a, **k: 100.0)
-        monkeypatch.setattr(broker, "max_quantity", lambda *a: None)
         tracker = DecisionTracker(starting_cash=10_000.0, broker=broker, trade_cost=0.0)
-        client.state = IbkrError("down")
+        def fill_then_drop(*args):
+            client.state = IbkrError("down")
+            return client.finals.pop()
+        monkeypatch.setattr(client, "wait_for_order", fill_then_drop)
         decision = tracker.record_trade("AAPL", "buy", 10, "test", "k", "s")
         assert decision.cash_after == pytest.approx(10_000.0 - 1_000.0 - 1.0)
 

@@ -89,7 +89,9 @@ def _no_live_bar_tiers(monkeypatch):
 def _session_files_in_tmp(monkeypatch, tmp_path):
     """Keep `session_store`'s day files out of the real data/sessions/, and
     start every test with no state owning a day and no run resumed."""
-    from agent_stonks import session_store
+    from agent_stonks import cash_orders, session_store
+
+    monkeypatch.setattr(cash_orders, "ORDER_DIR", tmp_path / "order_state")
 
     monkeypatch.setattr(session_store, "SESSION_DIR", tmp_path / "sessions")
     monkeypatch.setattr(session_store, "_owners", {})

@@ -105,6 +105,7 @@ from .config import (
     DEFAULT_LIVE_SOURCE,
     DEFAULT_TRADING_MODE,
     HISTORY_FEEDS,
+    IBKR_CLIENT_ID_TRIES,
     LIVE_SOURCE_LABELS,
     LIVE_SOURCES,
     LIVE_TRADING_ENV_FLAG,
@@ -124,6 +125,7 @@ from .config import (
     TIMEFRAMES,
 )
 from .datalog import log_fetch, log_fetch_failure
+from .broker import AlpacaBroker, IbkrBroker
 from .decisions import DecisionTracker
 from .historical import fetch_intraday_history_bars, market_indicators_nowait
 from .llm import DEFAULT_AGENT_MODELS, DEFAULT_NEWS_MODELS, ENV_KEYS, PROVIDERS, models_for
@@ -183,6 +185,7 @@ from .agent_log_view import agent_log_view
 from . import ibkr_trading
 from .trading_mode import (
     ENV_KEYS as TRADING_ENV_KEYS,
+    ALPACA_MODES,
     IBKR_ACCOUNT_ENV,
     IBKR_MODES,
     IBKR_PORT_ENV,
@@ -3016,18 +3019,67 @@ def _pear_board(state: AppState) -> None:
     )
 
 
-def _record_live_equity_point(state: AppState) -> None:
-    """Append a snapshot of the agent's current total value (all positions marked
-    to their live prices), so the chart keeps advancing every poll instead of
-    waiting on a full bar to close (bars can lag a minute or more behind).
-    Outside the session an unchanged value is not a new point
-    (`append_live_point`)."""
-    value = state.mark_to_market()
-    if value is None:
-        return
+def _portfolio_snapshot(state: AppState) -> dict:
+    """The last complete broker read plus the run's separate decision history.
+
+    Restored sessions have a simulated order broker until Start. A running
+    session may also retain a pre-reload tracker with equity-only refreshes.
+    In both cases keep a display-only reader separate from the order route.
+    """
     tracker = state.decision_tracker
-    snap = tracker.snapshot() if tracker else {"cash": 0.0, "positions": {}}
-    now = clock.now()
+    snap = tracker.snapshot()
+    mode = state.trading_mode
+    if mode == "local":
+        return snap
+    if tracker.broker.is_simulated or "venue_account" not in snap:
+        cached = getattr(state, "_portfolio_reader", None)
+        if not cached or cached[:2] != (tracker, mode):
+            if mode in ALPACA_MODES:
+                creds = getattr(tracker.broker, "creds", None) or credentials_for(mode)
+                broker = AlpacaBroker(creds)
+            elif mode in IBKR_MODES:
+                conn = ibkr_connection_for(mode)
+                # Leave trading client IDs free for Start and its order recovery.
+                conn = dc_replace(conn, readonly=True, client_id=conn.client_id + IBKR_CLIENT_ID_TRIES)
+                broker = IbkrBroker(ibkr_trading.client_for(conn))
+            else:
+                raise ValueError(f"Unknown portfolio venue {mode}")
+            cached = state._portfolio_reader = (tracker, mode, DecisionTracker(broker=broker))
+        reader = cached[2].snapshot()
+        snap["venue_account"] = reader["venue_account"]
+        snap["venue_stale"] = reader["venue_stale"]
+    account = snap["venue_account"]
+    # A failed post-fill read can leave an estimate in the trading ledger.
+    # Never combine it with an earlier broker valuation on screen.
+    return {
+        "decisions": snap["decisions"],
+        "cash": account["cash"] if account else None,
+        "positions": account["positions"] if account else {},
+        "position_details": account.get("position_details", {}) if account else {},
+        "invested": account.get("invested") if account else None,
+        "venue_value": account["equity"] if account else None,
+        "as_of": account["as_of"] if account else None,
+        "venue_stale": snap["venue_stale"],
+    }
+
+
+def _record_live_equity_point(state: AppState, snap: dict | None = None) -> None:
+    """Sample all three fields together. Never date a stale value as new."""
+    if not state.decision_tracker:
+        return
+    if snap is None:
+        snap = _portfolio_snapshot(state)
+    if state.trading_mode != "local":
+        value = snap["venue_value"]
+        if value is None or snap["venue_stale"]:
+            return
+        now = snap["as_of"]
+        state.portfolio_value = value
+    else:
+        value = state.mark_to_market()
+        if value is None:
+            return
+        now = clock.now()
     point = {
         "ts": pd.Timestamp(now).isoformat(),
         "price": None,
@@ -3036,6 +3088,8 @@ def _record_live_equity_point(state: AppState) -> None:
         "value": value,
     }
     with state.lock:
+        if state.agent_equity_history and state.agent_equity_history[-1]["ts"] == point["ts"]:
+            return
         append_live_point(
             state.agent_equity_history, point, market_hours.is_market_open
         )
@@ -3063,32 +3117,16 @@ def _bars_by_symbol(state: AppState) -> dict[str, list[dict]]:
     return result
 
 
-@st.fragment(run_every=AGENT_PERFORMANCE_POLL_SEC)
-def _agent_performance_panel(symbols: list[str]) -> None:
-    state = _get_state()
-    tracker = state.decision_tracker
-    if not tracker:
-        st.plotly_chart(empty_chart("Start the agent to track performance"), width='stretch')
-        return
+def _portfolio_curve(state: AppState, decisions: list[dict], agent_start: datetime) -> list[dict]:
+    # Replaying local fills between broker samples would invent swings on
+    # every outside holding or late execution the ledger never priced.
+    points = []
+    if state.trading_mode == "local":
+        points = compute_equity_curve(_bars_by_symbol(state), decisions, state.starting_budget, agent_start)
+    return _merge_live_history(state, points, agent_start)
 
-    # This panel *is* the portfolio-value display, it runs once a minute, and it
-    # runs on Streamlit's own thread -- so read the account's value fresh here
-    # rather than taking whatever the background refresh last left cached.
-    tracker.refresh_venue_value()
-    snap = tracker.snapshot()
-    decisions = [asdict(d) for d in snap["decisions"]]
-    bars_by_symbol = _bars_by_symbol(state)
 
-    agent_start = state.agent_start_time or SESSION_START
-    _record_live_equity_point(state)
-    points = compute_equity_curve(bars_by_symbol, decisions, state.starting_budget, agent_start)
-    points = _merge_live_history(state, points, agent_start)
-    # On a real broker account the account itself is what the portfolio is
-    # worth; the curve above is a replay of this session's decisions and cannot
-    # see holdings it did not open, unstreamed symbols or outside cash moves.
-    # The whole run's, whatever window the chart shows.
-    stats = summarize(points, decisions, state.starting_budget, snap.get("venue_value"))
-
+def _performance_metrics(state: AppState, stats: dict) -> None:
     c1, c2, c3 = st.columns(3)
     c1.metric(
         _portfolio_value_label(state),
@@ -3106,6 +3144,23 @@ def _agent_performance_panel(symbols: list[str]) -> None:
         "venue.",
     )
     c3.metric(_starting_value_label(state), f"${stats['starting_cash']:,.2f}")
+
+
+@st.fragment(run_every=AGENT_PERFORMANCE_POLL_SEC)
+def _agent_performance_panel(symbols: list[str]) -> None:
+    state = _get_state()
+    tracker = state.decision_tracker
+    if not tracker:
+        st.plotly_chart(empty_chart("Start the agent to track performance"), width='stretch')
+        return
+
+    snap = _portfolio_snapshot(state)
+    decisions = [asdict(d) for d in snap["decisions"]]
+    agent_start = state.agent_start_time or SESSION_START
+    _record_live_equity_point(state, snap)
+    points = _portfolio_curve(state, decisions, agent_start)
+    if state.trading_mode == "local":
+        _performance_metrics(state, summarize(points, decisions, state.starting_budget))
 
     with st.container(horizontal=True, horizontal_alignment="distribute"):
         view = st.segmented_control(
@@ -3137,6 +3192,10 @@ def _agent_performance_panel(symbols: list[str]) -> None:
         )
         fig = build_performance_chart(shown, decision_markers(decisions, marked_from, shown), label)
     else:
+        if state.trading_mode != "local":
+            st.caption("Historical estimate from recorded decisions and streamed prices. "
+                       "Current broker positions are shown in the holdings table.")
+        bars_by_symbol = _bars_by_symbol(state)
         curves = compute_symbol_curves(
             bars_by_symbol,
             decisions,
@@ -3200,6 +3259,13 @@ def _pnl_color(value) -> str:
     return f"color: {PALETTE['up'] if value > 0 else PALETTE['down']}"
 
 
+def _holding_total(held: list[dict], field: str) -> float | None:
+    """An empty account totals zero. An unpriced position makes the total unknown."""
+    if any(row[field] is None for row in held):
+        return None
+    return sum(row[field] for row in held)
+
+
 @st.fragment(run_every=AGENT_LOG_POLL_SEC)
 def _holdings_panel() -> None:
     """The basket by instrument: cash and what is invested, then per symbol
@@ -3210,50 +3276,87 @@ def _holdings_panel() -> None:
     tracker = state.decision_tracker
     if not tracker:
         return
-    snap = tracker.snapshot()
+    snap = _portfolio_snapshot(state)
+    external = state.trading_mode != "local"
+    if external:
+        venue = _venue_badge(state.trading_mode)
+        if snap["venue_value"] is None:
+            if snap["venue_stale"]:
+                st.warning(f"Cannot read {venue}. Account figures are unavailable. Retrying automatically.")
+            else:
+                st.caption(f"Reading {venue} balances and positions…")
+            _breaker_controls(state)
+            return
+        stamp = snap["as_of"].astimezone(market_hours.MARKET_TZ).strftime("%b %d, %H:%M:%S ET")
+        if snap["venue_stale"]:
+            st.warning(f"Refresh failed. Showing the last confirmed {venue} balances and positions from {stamp}.")
+        else:
+            st.caption(f"{venue} · Account read at {stamp}")
     fills = [
         asdict(d) for d in snap["decisions"]
         if d.status == "filled" and d.action in ("buy", "sell")
     ]
     positions = {s: q for s, q in snap["positions"].items() if q}
-    prices = {
-        sym: state.mark_price(sym)
-        for sym in set(positions) | {f["symbol"] for f in fills}
-    }
-    invested = sum(q * prices[s] for s, q in positions.items() if prices[s] is not None)
-    # On a real venue the account says what the portfolio is worth (see
-    # `summarize`); the weights are shares of that.
-    value = snap["venue_value"] if snap["venue_value"] is not None else snap["cash"] + invested
-    rows = holdings(fills, positions, prices, value)
+    if external:
+        value = snap["venue_value"]
+        _performance_metrics(state, summarize([], fills, state.starting_budget, value))
+        rows = holdings(fills, positions, {}, value, position_details=snap["position_details"])
+    else:
+        prices = {
+            sym: state.mark_price(sym)
+            for sym in set(positions) | {f["symbol"] for f in fills}
+        }
+        value = state.mark_to_market()
+        rows = holdings(fills, positions, prices, value)
+    held = [row for row in rows if row["shares"]]
+    row_total = _holding_total(held, "market_value")
+    invested = snap["invested"] if snap.get("invested") is not None else row_total
+    open_pnl = _holding_total(held, "open_pnl")
+    closed_pnl = _holding_total(rows, "closed_pnl")
 
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric(
         _cash_label(state),
-        f"${snap['cash']:,.2f}",
+        _signed_dollars(snap["cash"]) if snap["cash"] < 0 else f"${snap['cash']:,.2f}",
         f"{snap['cash'] / value:.0%} of value" if value else None,
         delta_color="off",
         delta_arrow="off",
     )
     c2.metric(
         "Invested",
-        f"${invested:,.2f}",
+        f"${invested:,.2f}" if invested is not None else "—",
         f"{len(positions)} position{'' if len(positions) == 1 else 's'}",
         delta_color="off",
         delta_arrow="off",
     )
     c3.metric(
         "Open P&L",
-        _signed_dollars(sum(r["open_pnl"] or 0.0 for r in rows)),
-        help="What the shares held now have gained or lost since they were bought, "
-        "on their average cost, before fees.",
+        _signed_dollars(open_pnl) if open_pnl is not None else "—",
+        help="Unrealized P&L across current holdings, including positions opened before this run.",
     )
     c4.metric(
-        "Closed P&L",
-        _signed_dollars(sum(r["closed_pnl"] for r in rows)),
+        "Closed P&L (recorded fills)" if external else "Closed P&L",
+        _signed_dollars(closed_pnl) if closed_pnl is not None else "—",
         help="What the shares already sold gained or lost against their average "
         "cost, before fees.",
     )
     c5.metric("Decisions", len(snap["decisions"]))
+    if external:
+        if snap["cash"] < 0:
+            st.caption("The broker reports a negative cash balance. Portfolio value includes the holdings.")
+        if row_total is not None and abs(row_total - invested) >= 0.005:
+            st.caption(
+                f"Position rows differ from the account total by ${abs(row_total - invested):,.2f}. "
+                "Alpaca updates positions and account balances separately."
+            )
+        if state.trading_mode in IBKR_MODES:
+            st.caption("Holdings and open P&L cover USD stocks. Net liquidation includes the whole IBKR account.")
+        if open_pnl is None or row_total is None:
+            st.caption("A dash means the broker has not supplied enough data for all positions.")
+        if closed_pnl is None:
+            st.caption("Closed P&L is unavailable because the app has no purchase cost for some shares sold.")
+        else:
+            st.caption("Closed P&L, fees and trade counts cover only fills recorded by the app.")
 
     if not rows:
         st.caption("Nothing held or traded yet.")
@@ -3288,7 +3391,7 @@ def _holdings_panel() -> None:
             "Shares": st.column_config.NumberColumn(format="%g"),
             "Avg cost": st.column_config.NumberColumn(
                 format="$%.2f",
-                help="What the shares held cost each, on average, from this ledger's buys.",
+                help="The broker’s average entry cost." if external else "Average cost of recorded buys.",
             ),
             "Last": st.column_config.NumberColumn(format="$%.2f"),
             "Market value": st.column_config.NumberColumn(format="dollar"),
@@ -3671,7 +3774,7 @@ def _trading_costs_panel(state: AppState, rows: list[dict], costs) -> None:
     if not costs.fills:
         return
     kinds = charged_kinds(costs.schedule)
-    gross = sum((r["closed_pnl"] or 0.0) + (r["open_pnl"] or 0.0) for r in rows)
+    net_pnl = _holding_total(rows, "net_pnl")
     ledger_fees = sum(r["fees"] or 0.0 for r in rows)
 
     st.markdown("**Trading costs** · Alpaca fee estimate")
@@ -3698,7 +3801,7 @@ def _trading_costs_panel(state: AppState, rows: list[dict], costs) -> None:
     )
     net.metric(
         "P&L after fees",
-        _signed_dollars(gross - costs.total),
+        _signed_dollars(net_pnl + ledger_fees - costs.total) if net_pnl is not None else "—",
         help="Closed + open P&L less the Alpaca fee estimate -- what the run "
         "would have made on a live Alpaca account.",
     )
@@ -3718,10 +3821,8 @@ def _trading_costs_panel(state: AppState, rows: list[dict], costs) -> None:
                     "Alpaca fees": costs.by_symbol[sym],
                     "bps": costs.by_symbol[sym] / traded_value * 1e4 if traded_value else None,
                     "P&L after fees": (
-                        (by_symbol[sym]["closed_pnl"] or 0.0)
-                        + (by_symbol[sym]["open_pnl"] or 0.0)
-                        - costs.by_symbol[sym]
-                    ) if sym in by_symbol else None,
+                        by_symbol[sym]["net_pnl"] + by_symbol[sym]["fees"] - costs.by_symbol[sym]
+                    ) if sym in by_symbol and by_symbol[sym]["net_pnl"] is not None else None,
                 }
                 for sym, traded_value in sorted(
                     costs.traded_by_symbol.items(), key=lambda kv: -kv[1]
@@ -3846,7 +3947,7 @@ def _build_agent_report_html(state: AppState, symbols: list[str]) -> str:
         agent_log = list(state.agent_log)
 
     tracker = state.decision_tracker
-    tracker_snap = tracker.snapshot() if tracker else None
+    tracker_snap = _portfolio_snapshot(state) if tracker else None
     decisions = [asdict(d) for d in tracker_snap["decisions"]] if tracker_snap else []
 
     live_figs: list[tuple[str, object]] = []
@@ -3906,9 +4007,10 @@ def _build_agent_report_html(state: AppState, symbols: list[str]) -> str:
     performance_fig = None
     performance_stats = None
     agent_start = state.agent_start_time or SESSION_START
-    if tracker:
-        points = compute_equity_curve(_bars_by_symbol(state), decisions, state.starting_budget, agent_start)
-        points = _merge_live_history(state, points, agent_start)
+    if tracker and (state.trading_mode == "local" or (
+        tracker_snap["venue_value"] is not None and not tracker_snap["venue_stale"]
+    )):
+        points = _portfolio_curve(state, decisions, agent_start)
         markers = decision_markers(decisions, agent_start, points)
         performance_stats = summarize(
             points, decisions, state.starting_budget, tracker_snap.get("venue_value")
@@ -5950,7 +6052,8 @@ def _agent_panel(
         st.info(
             f"Restored today's session ({restored['date']}, saved {saved}): "
             f"{restored['decisions']} decisions, {restored['fills']} fills, "
-            + ("holding " + ", ".join(f"{s} {q:g}" for s, q in held.items()) if held else "flat")
+            + ("held at save time " + ", ".join(f"{s} {q:g}" for s, q in held.items())
+               if held else "flat at save time")
             + ". ▶ Start Agent continues it."
         )
 
@@ -5964,6 +6067,13 @@ def _agent_panel(
             f"**Not {_venue_badge(state.trading_mode_requested)}.** This run is on "
             f"{_venue_badge(state.trading_mode)} instead — {state.trading_status}"
         )
+    if state.agent_running and state.decision_tracker is not None:
+        broker = state.decision_tracker.broker
+        if not broker.is_simulated and not getattr(broker, "guards_buys", False):
+            st.warning(
+                "This agent is still using the previous order code. Check the selected "
+                "account and settings, then use Refresh Agent to enable cash-only buys."
+            )
     if visible:
         _agent_identity_panel()
         _agent_report_section(symbols)
@@ -6009,8 +6119,12 @@ def _portfolio_panel(symbols: list[str]) -> None:
     """The Portfolio tab: the run's value and its chart (whole, or by symbol),
     then the holdings per instrument and their fills, the armed tactics and
     the agent's log."""
-    _agent_performance_panel(symbols)
-    _holdings_panel()
+    if _get_state().trading_mode == "local":
+        _agent_performance_panel(symbols)
+        _holdings_panel()
+    else:
+        _holdings_panel()
+        _agent_performance_panel(symbols)
     _agent_log_panel()
 
 
@@ -7463,8 +7577,8 @@ def _panel_guard(label: str):
 @st.fragment(run_every=AGENT_PERFORMANCE_POLL_SEC)
 def _sample_hidden_portfolio() -> None:
     state = _get_state()
-    if state.decision_tracker:
-        state.decision_tracker.refresh_venue_value()
+    tracker = state.decision_tracker
+    if tracker and (state.trading_mode == "local" or not tracker.broker.is_simulated):
         _record_live_equity_point(state)
 
 

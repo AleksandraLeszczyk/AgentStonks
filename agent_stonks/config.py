@@ -141,14 +141,13 @@ IBKR_COMMISSION_WAIT_SEC = 3.0
 # to be in it whatever the cash did.
 IBKR_PENDING_FILL_MAX_AGE_SEC = 240.0
 
-# A market order is accepted immediately and fills asynchronously. The tracker
-# waits this long for a terminal state before recording whatever filled so far;
-# anything still working is left with the broker rather than cancelled, since
-# cancelling a partially-filled order is a trading decision, not a timeout.
+# Wait for fills, then request cancellation of any remaining limit quantity.
+# Every external buy has a price limit. An unconfirmed buy blocks new buys
+# until its final status is known. Working market sells stay with the broker.
 ORDER_FILL_TIMEOUT_SEC = 20.0
 ORDER_POLL_SEC = 0.5
 
-# How long a reading of the venue's own account value (Alpaca's `equity`) is
+# How long a reading of the venue's equity, cash and full positions is
 # reused before it is refreshed. Portfolio value is marked to market on every
 # streamed trade -- thousands of times a session -- and the account endpoint is
 # neither free nor unmetered, so one read is shared across a short window and

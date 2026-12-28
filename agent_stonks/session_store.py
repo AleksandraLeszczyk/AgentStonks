@@ -20,9 +20,9 @@ on a fresh `AppState`.
   that still has one was written by a process that went down mid-run, and the
   first session after the restart starts it again (`take_resume`, once per
   day per process; 2026-10-01). What was stopped stays stopped.
-- **The ledger is restored onto a simulated broker.** Only ▶ Start resolves a
-  venue; until then an Alpaca run's numbers are the ledger as last saved, and
-  the Start that continues it re-reads the account (`sync_from_broker`).
+- **The ledger is restored onto a simulated broker.** The Portfolio tab
+  reads the saved venue separately. Only ▶ Start connects the trading
+  ledger to the account and reconciles it (`sync_from_broker`).
 - **One writer per day, per process.** Every browser tab has its own
   `AppState`, and each restores the same file. Only the state that owns the day
   writes it: the first to restore it after a restart, or whichever last pressed

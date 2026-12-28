@@ -1,5 +1,10 @@
-from agent_stonks import config
+import time
+
+from agent_stonks import config, ui
+from agent_stonks.broker import AlpacaBroker
+from agent_stonks.decisions import DecisionTracker
 from agent_stonks.state import AppState
+from agent_stonks.trading_rest import TradingCredentials
 from agent_stonks.ui import (
     _agent_momentum,
     _basket_label,
@@ -114,6 +119,87 @@ class TestMoneyLabelsNameTheAccount:
         # Nothing was budgeted: the run opened on whatever the account held.
         for mode in ("alpaca_paper", "alpaca_live"):
             assert _starting_value_label(self._state(mode)) == "Value at start"
+
+
+def test_account_metrics_and_table_use_one_broker_snapshot(monkeypatch, requests_mock):
+    from streamlit.testing.v1 import AppTest
+
+    creds = TradingCredentials("test", "test")
+    state = AppState()
+    state.trading_mode = "alpaca_paper"
+    state.starting_budget = 900
+    state.decision_tracker = DecisionTracker(broker=AlpacaBroker(creds))
+    requests_mock.get(creds.base_url + "/v2/account", json={
+        "cash": "-100", "equity": "900", "long_market_value": "1000", "short_market_value": "0",
+    })
+    # A quote changed between /account and /positions.
+    requests_mock.get(creds.base_url + "/v2/positions", json=[{
+        "symbol": "MU", "qty": "10", "market_value": "1001", "avg_entry_price": "95",
+        "current_price": "100.1", "unrealized_pl": "51",
+    }])
+    assert state.decision_tracker.sync_from_broker()
+    monkeypatch.setattr(ui, "_get_state", lambda: state)
+    app = AppTest.from_string("from agent_stonks.ui import _holdings_panel\n_holdings_panel()").run()
+    assert not app.exception
+    metrics = {m.label: m.value for m in app.metric}
+    assert metrics["Portfolio value (Alpaca paper)"] == "$900.00"
+    assert metrics["Alpaca paper cash"] == "−$100.00"
+    assert metrics["Invested"] == "$1,000.00"
+    assert metrics["Open P&L"] == "+$51.00"
+    assert app.dataframe[0].value.loc[0, "Avg cost"] == 95
+    assert app.dataframe[0].value.loc[0, "Market value"] == 1001
+    assert any("$1.00" in note.value for note in app.caption)
+    assert len(requests_mock.request_history) == 2
+    requests_mock.get(creds.base_url + "/v2/positions", status_code=503)
+    assert not state.decision_tracker.sync_from_broker()
+    app.run()
+    assert app.warning and "last" in app.warning[0].value.lower()
+    assert {m.label: m.value for m in app.metric} == metrics
+
+
+def test_unavailable_account_does_not_display_local_figures_or_sample_them(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    state = AppState()
+    state.trading_mode = "alpaca_live"
+    state.decision_tracker = DecisionTracker(broker=AlpacaBroker(TradingCredentials("", "", True)))
+    assert not state.decision_tracker.sync_from_broker()
+    monkeypatch.setattr(ui, "_get_state", lambda: state)
+    app = AppTest.from_string("from agent_stonks.ui import _holdings_panel\n_holdings_panel()").run()
+    assert not app.exception and app.warning
+    assert not app.metric
+    ui._record_live_equity_point(state)
+    assert state.agent_equity_history == []
+
+
+def test_restored_paper_ledger_reads_broker_without_enabling_order_routing(monkeypatch, requests_mock):
+    monkeypatch.setenv("ALPACA_PAPER_API_KEY", "test")
+    monkeypatch.setenv("ALPACA_PAPER_SECRET", "test")
+    state = AppState()
+    state.trading_mode = "alpaca_paper"
+    tracker = state.decision_tracker = DecisionTracker(starting_cash=700)
+    tracker.positions = {"OLD": 3}
+    url = "https://paper-api.alpaca.markets/v2"
+    requests_mock.get(url + "/account", json={"cash": "500", "equity": "500"})
+    requests_mock.get(url + "/positions", json=[])
+    snap = ui._portfolio_snapshot(state)
+    deadline = time.monotonic() + 2
+    while snap["venue_value"] is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+        snap = ui._portfolio_snapshot(state)
+    assert (snap["cash"], snap["positions"], snap["venue_value"]) == (500, {}, 500)
+    assert tracker.broker.is_simulated and tracker.positions == {"OLD": 3}
+    assert [r.method for r in requests_mock.request_history] == ["GET", "GET"]
+    ui._record_live_equity_point(state, snap)
+    ui._record_live_equity_point(state, snap)
+    assert len(state.agent_equity_history) == 1
+    assert state.agent_equity_history[0]["position"] == 0
+    assert state.agent_equity_history[0]["cash"] == state.agent_equity_history[0]["value"] == 500
+
+
+def test_incomplete_totals_are_distinct_from_a_flat_account():
+    assert ui._holding_total([], "open_pnl") == 0
+    assert ui._holding_total([{"open_pnl": 1}, {"open_pnl": None}], "open_pnl") is None
 
 
 class TestVenueBadge:

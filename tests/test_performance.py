@@ -209,6 +209,34 @@ class TestSymbolBooks:
 
 
 class TestHoldings:
+    def test_partial_fill_history_cannot_explain_a_larger_broker_sale(self):
+        decisions = [
+            _fill("2024-01-15T14:00:10Z", "AMD", "buy", 1, 100.0),
+            _fill("2024-01-15T14:00:20Z", "AMD", "sell", 175, 110.0),
+        ]
+        row, = holdings(decisions, {}, {}, position_details={})
+        assert row["closed_pnl"] is None and row["net_pnl"] is None
+
+    def test_broker_cost_and_marks_replace_local_books_even_after_an_external_close(self):
+        fills = [_fill("2024-01-15T14:00:10Z", "AAPL", "buy", 10, 100.0, fee=0.0)]
+        rows = holdings(fills, {"MU": 2}, {"AAPL": 110, "MU": 300}, 400, position_details={
+            "MU": {"avg_cost": 150, "last": 155, "market_value": 310,
+                   "open_pnl": 10.01, "open_pct": 3.34},
+        })
+        mu, flat = rows
+        assert (mu["avg_cost"], mu["last"], mu["market_value"]) == (150, 155, 310)
+        assert (mu["open_pnl"], mu["open_pct"], mu["weight_pct"]) == (10.01, 3.34, 77.5)
+        assert mu["net_pnl"] == 10.01 and mu["untracked"] == 0
+        assert flat["open_pnl"] is None and flat["avg_cost"] is None
+        assert flat["net_pnl"] == 0
+
+    def test_broker_short_and_missing_cost(self):
+        short, unknown = holdings([], {"ABC": -2, "XYZ": 1}, {}, 100, position_details={
+            "ABC": {"avg_cost": 20, "last": 18}, "XYZ": {"market_value": 17},
+        })
+        assert (short["open_pnl"], short["open_pct"], short["market_value"]) == (4, 10, -36)
+        assert unknown["open_pnl"] is None and unknown["net_pnl"] is None
+
     def test_held_first_by_market_value_then_the_symbols_traded_flat(self):
         decisions = [
             _fill("2024-01-15T14:00:10Z", "AAPL", "buy", 10, 100.0),

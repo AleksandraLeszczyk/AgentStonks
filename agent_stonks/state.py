@@ -695,7 +695,7 @@ class AppState:
         # alone -- $213.67 of $4,014 -- until the connection came back.
         previous = self._last_known_value()
         broker = getattr(tracker, "broker", None)
-        if previous is not None and broker is not None and not broker.is_simulated:
+        if self.trading_mode != "local" or (broker is not None and not broker.is_simulated):
             # The account has not answered (yet): the local sum is a
             # different quantity (`DecisionTracker.venue_value`), not a newer one.
             self.portfolio_value = previous

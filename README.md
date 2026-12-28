@@ -244,16 +244,34 @@ docker run -p 8501:8501 --env-file .env agentstonks
 
 Credentials can also be entered directly in the sidebar (Alpaca) or the Agent tab (LLM provider); env vars are used as fallback. At least one LLM provider key is required to use the Agent tab or LLM news impact scoring.
 
+### Reading the Portfolio tab
+
+On an Alpaca or IBKR account, the app refreshes equity, cash, positions and open P&L together. A negative cash balance appears as reported by the broker. The account read time shows when the app last received the figures. If a refresh fails, the tab marks the last successful reading as stale. The value chart uses account readings only.
+
+Alpaca provides account totals and individual positions separately. If prices move between those reads, the tab shows the difference. For IBKR, the table covers USD stocks while net liquidation covers the full account.
+
+Closed P&L, fees and trade counts use fills recorded by the app. Orders can fill after the app stops waiting. If the app lacks a purchase cost for some shares sold, it leaves closed P&L and dependent totals blank.
+
+### Cash-only buys on Alpaca and IBKR
+
+Before each paper or live buy, the app reads the broker's cash, positions and working orders. It reserves the remaining quantity of each working buy at its limit, allows for fees and rounds the affordable quantity down to whole shares. Buying power can further reduce the order. A pending sale adds no cash. An open buy for the same ticker blocks another entry. Missing account data, an incomplete order list or a buy with no verifiable maximum cost blocks new buys.
+
+Every buy uses a DAY limit at the strategy's limit or, if none was specified, the latest quote rounded down to a cent. A rising price can leave it unfilled. Alpaca paper reserves no fees. Alpaca live uses the configured CAT rate rounded up to cents. IBKR reserves the larger of $1 and $0.005 per share, plus $0.01 per share for other charges. This allowance is an estimate. The app cannot lock out activity in another trading platform between the account check and submission.
+
+After `ORDER_FILL_TIMEOUT_SEC` the app asks the venue to cancel the unfilled quantity. If submission or cancellation is uncertain, the decision includes the original order reference. Before any further buy the app checks that reference. A missing response or an empty open-order list leaves buys blocked. A confirmed zero-fill cancellation allows a new attempt. After a late fill, the app blocks repeat buys of that ticker until it observes the position increase and return to its previous size or lower. Sells remain available.
+
+Keep `data/order_state/` persistent and shared by all instances trading the account. It stores the order reference before submission and tracks fills while cash updates lag. If the broker can no longer return an order's final status, review the reference and fills with the broker before clearing any reservation. When upgrading a running agent, check its account and settings and use **Refresh Agent** to load the new order code.
+
 ### Trading at Interactive Brokers
 
 The sidebar's **Order execution** offers **IBKR paper** and **IBKR LIVE** beside Alpaca's. Orders go through the TWS API, so TWS or IB Gateway has to be running on `IBKR_HOST`, logged in, with *Configure → API → Settings → Enable ActiveX and Socket Clients* on and *Read-Only API* off. There are no keys: whatever account the gateway is logged in to is the account traded. Market data still comes from Alpaca / Finnhub.
 
 - **Paper or live is checked, not assumed.** ▶ Start connects, reads the account id the gateway reports, and refuses — falling back to local simulation, like every other misconfiguration — when it is not the kind picked: paper ids start with `D` (`DU…`), live ones do not. Live also needs `IBKR_ENABLE_LIVE_TRADING`.
-- **Dollars.** Cash, buying power and net liquidation come in the account's base currency and are converted with the account's own USD exchange rate, so a euro account is sized in dollars like the rest of the app. Only US-dollar stock positions reach the ledger; options, futures and other-currency listings are left out.
+- **Dollars.** The dashboard converts account totals using the account's own USD exchange rate. The buy budget also checks USD cash and settled cash when reported. A non-USD account needs a USD cash figure to buy US shares. Only US-dollar stock positions reach the ledger.
 - **Cash between pushes.** TWS sends account values at most every three minutes, positions at once. The app's own fills (and their commissions) are applied to the reported cash until TWS's cash changes, so a buy is not sized on money the last buy spent.
-- **Orders** are DAY market or limit orders for whole shares, tagged `agentstonks-…` in `orderRef`. As on Alpaca, an unfilled limit is cancelled after `ORDER_FILL_TIMEOUT_SEC` and a market order still working is left with the broker; an order TWS holds on a validation warning (a read-only API, a precautionary limit) is cancelled and IBKR's message recorded.
+- **Orders** are DAY orders for whole shares, tagged `agentstonks-…` in `orderRef`. Buys always have a limit. Sells may be market or limit orders. The app leaves working market sells with the broker and requests cancellation for orders held on validation warnings.
 - **Commission.** IBKR's commission report for each fill is recorded as the fill's Fee. It is already out of the account's cash, so it is not charged again. The Portfolio tab's Trading costs still shows Alpaca's estimate, for comparison.
-- **One connection per gateway**, on its own event-loop thread; it reconnects on the next request after IB Gateway's daily restart, and a connection left open by a Streamlit reload is reused rather than doubled.
+- **Connections.** The app reuses its trading connection across Streamlit reloads. A restored session can also read the portfolio over a separate read-only connection without starting the agent or recovering orders.
 
 > **Note:** Free Alpaca accounts stream the IEX feed only, and only during US market hours (9:30–16:00 ET). They *do* get the consolidated SIP tape over REST outside a trailing 15-minute window, which is what the history/backfill source uses by default — IEX's ~4% share of consolidated volume makes it a poor match for a consolidated live stream.
 

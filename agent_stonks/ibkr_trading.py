@@ -35,11 +35,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from .cash_orders import WorkingBuy, number
 from .config import (
     IBKR_CLIENT_ID_TRIES,
     IBKR_COMMISSION_WAIT_SEC,
@@ -78,6 +80,10 @@ class IbkrError(RuntimeError):
     refused, a request went unanswered."""
 
 
+class OrderNotSent(IbkrError):
+    """A failure known to have happened before calling placeOrder."""
+
+
 @dataclass(frozen=True)
 class IbkrConnection:
     """Where one IBKR account's gateway is, and which account is meant.
@@ -94,6 +100,7 @@ class IbkrConnection:
     # "" when the login has exactly one account, which is then the one.
     account: str = ""
     live: bool = False
+    readonly: bool = False
 
     @property
     def venue(self) -> str:
@@ -103,7 +110,7 @@ class IbkrConnection:
     def key(self) -> tuple:
         """Identity as a plain tuple. Dataclass equality compares classes, and
         a Streamlit reload makes a new class (see `client_for`)."""
-        return (self.host, tuple(self.ports), int(self.client_id), self.account, bool(self.live))
+        return (self.host, tuple(self.ports), int(self.client_id), self.account, self.live, self.readonly)
 
     def where(self) -> str:
         return f"{self.host}:" + " or :".join(str(p) for p in self.ports)
@@ -138,7 +145,9 @@ def app_symbol(symbol: str) -> str:
 
 def _float(text) -> Optional[float]:
     try:
-        return float(text)
+        value = float(text)
+        # TWS uses the maximum double as its unset value.
+        return value if math.isfinite(value) and abs(value) < 1e308 else None
     except (TypeError, ValueError):
         return None
 
@@ -156,6 +165,9 @@ def account_figures(values, account: str) -> dict:
     """
     figures: dict[str, tuple[float, str]] = {}
     rates: dict[str, float] = {}
+    dollars = []
+    foreign_balance = False
+    usd_balance = False
     account_type = None
     for v in values:
         if v.account != account or getattr(v, "modelCode", ""):
@@ -163,6 +175,12 @@ def account_figures(values, account: str) -> dict:
         if v.tag == "AccountType":
             account_type = v.value
             continue
+        if v.tag in ("CashBalance", "SettledCash") and v.currency == "USD":
+            dollars.append(_float(v.value) or 0.0)
+            if v.tag == "CashBalance":
+                usd_balance = True
+        if v.tag == "CashBalance" and v.currency not in ("", "USD", "BASE") and _float(v.value) != 0:
+            foreign_balance = True
         number = _float(v.value)
         if number is None:
             continue
@@ -197,9 +215,24 @@ def account_figures(values, account: str) -> dict:
     }
     # A login without margin data still has its cash to spend.
     out.setdefault("buying_power", out["cash"])
+    # TotalCashValue can include other currencies translated to the base.
+    # Those funds cannot back a USD order without a conversion or a loan.
+    if not usd_balance and (foreign_balance or base != "USD"):
+        out["usd_cash"] = 0.0
+    else:
+        out["usd_cash"] = min(dollars) if dollars else out["cash"]
     out["currency"] = base
     out["account_type"] = account_type
     return out
+
+
+def _stock_symbol(item, account: str) -> Optional[str]:
+    contract = item.contract
+    if item.account != account or getattr(contract, "secType", "") != "STK":
+        return None
+    if (getattr(contract, "currency", "") or "USD") != "USD":
+        return None
+    return app_symbol(contract.symbol)
 
 
 def stock_positions(positions, account: str) -> dict[str, float]:
@@ -212,18 +245,39 @@ def stock_positions(positions, account: str) -> dict[str, float]:
     """
     out: dict[str, float] = {}
     for p in positions:
-        if p.account != account:
+        symbol = _stock_symbol(p, account)
+        if not symbol:
             continue
-        contract = p.contract
-        if getattr(contract, "secType", "") != "STK":
-            continue
-        if (getattr(contract, "currency", "") or "USD") != "USD":
-            continue
-        quantity = float(p.position or 0.0)
+        quantity = _float(p.position)
+        if quantity is None:
+            raise IbkrError(f"Missing quantity for {symbol}")
         if quantity:
-            symbol = app_symbol(contract.symbol)
             out[symbol] = out.get(symbol, 0.0) + quantity
     return out
+
+
+def _stock_details(positions, portfolio, quantities, account: str) -> dict:
+    """TWS pushes positions and portfolio marks separately. A fill can leave
+    the portfolio reporting P&L for the old size until its next update."""
+    details = {}
+    for p in positions:
+        symbol = _stock_symbol(p, account)
+        if symbol in quantities and _float(p.position) == quantities[symbol]:
+            cost = _float(p.avgCost)
+            if cost is not None:
+                details[symbol] = {"avg_cost": cost}
+    for item in portfolio:
+        symbol = _stock_symbol(item, account)
+        if symbol not in quantities or _float(item.position) != quantities[symbol]:
+            continue
+        for field, raw in (
+            ("avg_cost", item.averageCost), ("last", item.marketPrice),
+            ("market_value", item.marketValue), ("open_pnl", item.unrealizedPNL),
+        ):
+            value = _float(raw)
+            if value is not None:
+                details.setdefault(symbol, {})[field] = value
+    return details
 
 
 def _log_message(entry) -> str:
@@ -265,7 +319,7 @@ def trade_report(trade) -> dict:
         "remaining": float(status.remaining or 0.0),
         "avg_fill_price": avg,
         "commission": sum(float(f.commissionReport.commission or 0.0) for f in reported),
-        "commission_complete": len(reported) == len(execs),
+        "commission_complete": exec_shares >= filled and len(reported) == len(execs),
         "message": _log_message(errors[-1]) if errors else "",
         "why_held": str(getattr(status, "whyHeld", "") or ""),
     }
@@ -352,7 +406,7 @@ class IbkrClient:
     #: Bumped whenever the public interface changes, so a client still running
     #: under the code from before a Streamlit reload is adopted only by code
     #: that calls it the same way (`client_for`).
-    PROTOCOL = 1
+    PROTOCOL = 3
 
     def __init__(
         self,
@@ -450,6 +504,7 @@ class IbkrClient:
                     await ib.connectAsync(
                         self.conn.host, port, clientId=client_id,
                         timeout=self._connect_timeout, account=self.conn.account,
+                        readonly=self.conn.readonly,
                     )
                 except ConnectionRefusedError:
                     # Nothing listening: the next port, not the next client id.
@@ -473,7 +528,8 @@ class IbkrClient:
 
     def _adopt(self, ib, port: int, client_id: int) -> None:
         accounts = [str(a) for a in ib.managedAccounts()]
-        wanted = self.conn.account
+        # A reconnect during an order must keep the preflight's account.
+        wanted = self.conn.account or self.account
         if wanted and wanted not in accounts:
             _quiet_disconnect(ib)
             raise IbkrError(
@@ -501,7 +557,8 @@ class IbkrClient:
             "%s: connected to %s:%s as client %s, account %s",
             self.conn.venue, self.conn.host, port, client_id, account,
         )
-        self._cancel_orphans(ib)
+        if not self.conn.readonly:
+            self._cancel_orphans(ib)
 
     def _cancel_orphans(self, ib) -> None:
         """Cancel this app's limit orders still resting from a connection that
@@ -524,6 +581,7 @@ class IbkrClient:
             order = trade.order
             if (
                 str(getattr(order, "orderRef", "") or "").startswith(ORDER_REF_PREFIX)
+                and getattr(order, "account", "") in ("", self.account)
                 and getattr(order, "orderType", "") == "LMT"
                 and trade.orderStatus.status not in DONE_ORDER_STATUSES
             ):
@@ -610,18 +668,76 @@ class IbkrClient:
         ib = self._require_ib()
         figures = account_figures(ib.accountValues(self.account), self.account)
         pending = self.cash.adjustment()
+        positions = ib.positions(self.account)
+        quantities = stock_positions(positions, self.account)
         return {
             "account": self.account,
+            # Sizing accounts for fills TWS has not included in its cash
+            # update yet. The account display shows TWS's actual field.
+            "reported_cash": figures["cash"],
+            "usd_cash": figures["usd_cash"],
             "cash": figures["cash"] + pending,
             "equity": figures["equity"],
             "buying_power": max(0.0, figures["buying_power"] + pending),
-            "positions": stock_positions(ib.positions(self.account), self.account),
+            "positions": quantities,
+            "position_details": _stock_details(
+                positions, ib.portfolio(self.account), quantities, self.account
+            ),
             "currency": figures["currency"],
             "account_type": figures["account_type"],
             "pending_cash": pending,
         }
 
     # --- orders -------------------------------------------------------------
+    def open_buys(self) -> list[WorkingBuy]:
+        """Include manual orders and orders entered through other client IDs."""
+        self.connect()
+        return self._call(self._open_buys(), self._request_timeout)
+
+    async def _open_buys(self) -> list[WorkingBuy]:
+        trades = await self._require_ib().reqAllOpenOrdersAsync()
+        buys = []
+        for trade in trades:
+            order, contract = trade.order, trade.contract
+            if order.action == "SELL" or (order.account and order.account != self.account):
+                continue
+            limit = _float(order.lmtPrice)
+            if (order.account != self.account or order.action != "BUY"
+                    or contract.secType != "STK" or contract.currency != "USD"
+                    or not contract.symbol or order.orderType not in ("LMT", "STP LMT")
+                    or not limit or limit <= 0):
+                raise IbkrError("Cannot bound the cost of an open order")
+            remaining = number(order.totalQuantity) - number(trade_report(trade)["filled"])
+            buys.append(WorkingBuy(app_symbol(contract.symbol), remaining, number(limit)))
+        return buys
+
+    def resolve_buy(self, ref: str):
+        """Return a final quantity and price only for this account's exact buy."""
+        self.connect()
+        return self._call(self._resolve_buy(ref), self._request_timeout)
+
+    async def _resolve_buy(self, ref: str):
+        def matches(trade):
+            order = trade.order
+            return order.account == self.account and order.orderRef == ref and order.action == "BUY"
+
+        for trade in self._trades.values():
+            if matches(trade):
+                report = trade_report(trade)
+                if report["status"] in ("Cancelled", "ApiCancelled", "Filled"):
+                    qty = report["filled"]
+                    if qty >= 0 and (qty or report["status"] != "Filled"):
+                        return qty, report["avg_fill_price"]
+        # After a reconnect the old order id can be reused. Completed-order
+        # callbacks carry filledQuantity on Order, not on OrderStatus.
+        completed = await self._require_ib().reqCompletedOrdersAsync(False)
+        for trade in completed:
+            if matches(trade) and trade.orderStatus.status in ("Cancelled", "ApiCancelled", "Filled"):
+                qty = _float(trade.order.filledQuantity)
+                if qty is not None and qty >= 0 and (qty or trade.orderStatus.status != "Filled"):
+                    return qty, None  # reserve at the submitted limit
+        return None
+
     def place_order(
         self,
         symbol: str,
@@ -633,20 +749,28 @@ class IbkrClient:
     ) -> int:
         """Send a DAY market order -- or a limit order at `limit_price` -- and
         return its order id. Placed is not filled: see `wait_for_order`."""
+        if self.conn.readonly:
+            raise OrderNotSent("Portfolio connection is read-only")
         side = side.lower()
         if side not in ("buy", "sell"):
             raise ValueError(f"side must be 'buy' or 'sell', got {side!r}")
         if quantity <= 0:
             raise ValueError(f"quantity must be positive, got {quantity!r}")
-        self.connect()
+        try:
+            self.connect()
+        except IbkrError as exc:
+            raise OrderNotSent(str(exc)) from exc
         return self._call(
             self._place(symbol.upper(), side, quantity, limit_price, order_ref),
             self._request_timeout * 2,
         )
 
     async def _place(self, symbol, side, quantity, limit_price, order_ref) -> int:
-        ib = self._require_ib()
-        contract = await self._contract(ib, symbol)
+        try:
+            ib = self._require_ib()
+            contract = await self._contract(ib, symbol)
+        except (IbkrError, TimeoutError) as exc:
+            raise OrderNotSent(f"Could not qualify {symbol}: {exc}") from exc
         LimitOrder, MarketOrder, _ = _order_classes()
         action = "BUY" if side == "buy" else "SELL"
         if limit_price is None:
@@ -710,6 +834,8 @@ class IbkrClient:
         """Cancel the order if it is still working, wait up to `wait_sec` for
         it to end, and return how it ended -- which can be filled: an order
         can fill between the last look and the cancel."""
+        if self.conn.readonly:
+            raise IbkrError("Portfolio connection is read-only")
         return self._call(
             self._cancel(order_id, wait_sec),
             wait_sec + self._commission_wait + self._request_timeout,

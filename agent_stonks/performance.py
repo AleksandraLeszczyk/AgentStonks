@@ -314,8 +314,7 @@ def summarize(
 
 # --- per instrument -------------------------------------------------------
 # The Portfolio tab splits the basket by symbol: what each one holds, what it
-# cost, and what it has made. Every figure here is replayed from the ledger's
-# own fills, on average cost.
+# cost, and what it has made. The ledger supplies the history of known fills.
 
 
 def _is_fill(decision: dict) -> bool:
@@ -339,6 +338,7 @@ class SymbolBook:
     fees: float = 0.0
     buys: int = 0
     sells: int = 0
+    unmatched_sale: bool = False
 
     def apply(self, decision: dict) -> None:
         qty = float(decision["filled_quantity"])
@@ -354,6 +354,8 @@ class SymbolBook:
         # than that -- shares a real account held before the run -- realizes
         # nothing measurable on the excess, so the excess is left out.
         matched = min(qty, self.shares)
+        if qty > matched + 1e-9:
+            self.unmatched_sale = True
         if matched <= 0:
             return
         avg = self.cost / self.shares
@@ -395,13 +397,15 @@ def holdings(
     positions: dict[str, float],
     prices: dict[str, "float | None"],
     portfolio_value: "float | None" = None,
+    *,
+    position_details: dict[str, dict] | None = None,
 ) -> list[dict]:
     """One row per symbol the ledger holds or has traded: held positions first,
     largest market value first, then the symbols traded flat, by name.
 
-    `shares` is the ledger's position -- on a real venue, the account's -- and
-    `untracked` the part of it no fill here bought (held before the run, or
-    bought outside the app), which has no cost here and so no open P&L.
+    With a broker snapshot (even an empty one), only the broker can describe
+    the open position. Its quantity can differ from the local fills in either
+    direction. Closed P&L, fees and counts describe the recorded fills only.
     `weight_pct` is the market value's share of `portfolio_value`.
     """
     books = symbol_books(decisions)
@@ -410,10 +414,31 @@ def holdings(
     for sym in symbols:
         book = books.get(sym) or SymbolBook()
         shares = float(positions.get(sym) or 0.0)
-        last = prices.get(sym)
-        market_value = shares * last if last is not None else None
-        open_pnl = book.open_pnl(last)
-        avg = book.avg_cost
+        if position_details is None:
+            last = prices.get(sym)
+            market_value = shares * last if last is not None else None
+            open_pnl = book.open_pnl(last)
+            avg = book.avg_cost
+            open_pct = (last / avg - 1) * 100 if avg and last is not None else None
+            untracked = max(0.0, shares - book.shares)
+        else:
+            detail = position_details.get(sym, {}) if shares else {}
+            avg = detail.get("avg_cost")
+            last = detail.get("last")
+            market_value = detail.get("market_value")
+            if market_value is None and last is not None:
+                market_value = shares * last
+            open_pnl = detail.get("open_pnl")
+            if open_pnl is None and avg is not None and market_value is not None:
+                open_pnl = market_value - shares * avg
+            open_pct = detail.get("open_pct")
+            if open_pct is None and avg and open_pnl is not None:
+                open_pct = open_pnl / abs(shares * avg) * 100
+            untracked = 0.0
+        # A late buy can be missing entirely from the run. Its later sale
+        # cannot be valued from the fraction of shares the run did record.
+        closed = None if position_details is not None and book.unmatched_sale else book.realized
+        missing = closed is None or (shares and open_pnl is None)
         rows.append(
             {
                 "symbol": sym,
@@ -426,13 +451,13 @@ def holdings(
                     if market_value is not None and portfolio_value else None
                 ),
                 "open_pnl": open_pnl,
-                "open_pct": (last / avg - 1) * 100 if avg and last is not None else None,
-                "closed_pnl": book.realized,
+                "open_pct": open_pct,
+                "closed_pnl": closed,
                 "fees": book.fees,
-                "net_pnl": book.pnl(last),
+                "net_pnl": None if missing else book.realized + (open_pnl or 0.0) - book.fees,
                 "buys": book.buys,
                 "sells": book.sells,
-                "untracked": max(0.0, shares - book.shares),
+                "untracked": untracked,
             }
         )
     held = sorted(

@@ -15,10 +15,12 @@ from __future__ import annotations
 import logging
 import math
 import threading
+import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
-from . import clock, trading_costs
+from . import cash_orders, clock, trading_costs
 from .broker import Broker, PaperBroker
 from .config import VENUE_VALUE_REFRESH_SEC
 from .trading_costs import ALPACA_EQUITY_FEES, FeeSchedule
@@ -53,7 +55,7 @@ class Decision:
     filled_quantity: float
     price: Optional[float]
     reasoning: str
-    status: str  # "filled" | "rejected" | "noop" | "armed"
+    status: str  # "filled" | "pending" | "rejected" | "noop" | "armed"
     cash_after: float
     position_after: float  # position in THIS decision's symbol after the trade
     fee: float = 0.0
@@ -74,6 +76,7 @@ class Decision:
     # of agent.STAND_ASIDE_REASONS, "evidence": {name: number, ...}}). The
     # audit trail that tells disciplined abstention from freezing.
     stand_aside: Optional[dict] = None
+    order_ref: str | None = None
 
 
 class DecisionTracker:
@@ -106,13 +109,13 @@ class DecisionTracker:
         # check must not be able to buy straight back in. A new run builds a new
         # tracker, which is what lifts it.
         self.buys_halted: "str | None" = None
-        # Last value the venue itself reported for the account, and when (a
-        # monotonic reading). Only a real broker ever fills these; see
-        # `venue_value`.
-        self._venue_value: "float | None" = None
-        self._venue_value_at: float = 0.0
-        self._venue_value_lock = threading.Lock()
-        self._venue_value_refreshing = False
+        # Published as a unit under self.lock. Network reads are serialized
+        # separately so a slow pre-fill read cannot overwrite a later fill.
+        self._account_read_lock = threading.Lock()
+        self._venue_account: dict | None = None
+        self._venue_checked_at: float | None = None
+        self._venue_stale = False
+        self._venue_refreshing = False
 
     @property
     def fee_model(self) -> str:
@@ -155,71 +158,66 @@ class DecisionTracker:
                 shares -= 1.0
         return shares
 
-    # --- the venue's own account value ------------------------------------
+    # --- the venue's account ----------------------------------------------
+    def _refresh_if_due(self) -> None:
+        """Called with the ledger locked, including on every websocket tick.
+        Never wait on the broker here. Failed attempts get the same cooldown."""
+        if self.broker.is_simulated or self._venue_refreshing:
+            return
+        if (self._venue_checked_at is not None
+                and clock.monotonic() - self._venue_checked_at < VENUE_VALUE_REFRESH_SEC):
+            return
+        self._venue_refreshing = True
+        threading.Thread(
+            target=self._refresh_account_bg, daemon=True, name="venue-account-refresh",
+        ).start()
+
+    def _refresh_account_bg(self) -> None:
+        try:
+            self.sync_from_broker()
+        except Exception:
+            logger.exception("venue account refresh failed")
+            with self.lock:
+                self._venue_checked_at = clock.monotonic()
+                self._venue_stale = True
+        finally:
+            with self.lock:
+                self._venue_refreshing = False
+
+    @contextmanager
+    def _account_update(self):
+        """Read off the ledger lock, then publish the whole result and any
+        associated decision together. Retain the last confirmed account even
+        if a post-fill estimate has to be applied to the trading ledger."""
+        with self._account_read_lock:
+            started = time.time_ns()
+            snapshot = self.broker.account_snapshot()
+            if snapshot and snapshot.get("account_id") and getattr(self.broker, "guards_buys", False):
+                cash_orders.observe(self.broker, snapshot, started)
+            with self.lock:
+                self._venue_checked_at = clock.monotonic()
+                self._venue_stale = snapshot is None
+                if snapshot is not None:
+                    self.cash = snapshot["cash"]
+                    self.positions = dict(snapshot["positions"])
+                    self._venue_account = {
+                        **snapshot, "cash": snapshot.get("reported_cash", self.cash),
+                        "as_of": clock.now(),
+                    }
+                yield snapshot
+
     def venue_value(self) -> "float | None":
-        """What the venue says this account is worth right now, or None when
-        there is no venue (a simulated broker) or it has never answered.
-
-        Never blocks. Portfolio value is marked to market from the websocket
-        thread on every streamed trade, and an HTTP call there would stall the
-        tape; so this returns the last value the venue gave and kicks off a
-        background refresh once it is older than VENUE_VALUE_REFRESH_SEC.
-
-        A stale reading is returned in preference to None because the
-        alternative is worse: callers fall back to summing the local ledger,
-        and that number is a different quantity, not an older one -- it misses
-        positions in symbols the app does not stream and any cash movement made
-        outside the app. Swapping between the two would make the displayed
-        portfolio value jump every time a request failed.
-        """
-        if self.broker.is_simulated:
-            return None
-        with self._venue_value_lock:
-            # Staleness is about the clock, never about whether the last read
-            # succeeded: a venue that keeps failing would otherwise be retried
-            # on every single streamed trade, which is thousands of requests a
-            # session against an account that is already not answering.
-            never_read = self._venue_value_at == 0.0
-            age = clock.monotonic() - self._venue_value_at
-            stale = never_read or age >= VENUE_VALUE_REFRESH_SEC
-            if stale and not self._venue_value_refreshing:
-                self._venue_value_refreshing = True
-                threading.Thread(
-                    target=self._refresh_venue_value_bg, daemon=True,
-                    name="venue-value-refresh",
-                ).start()
-            return self._venue_value
+        """Last broker equity. Refresh the entire account off the stream thread."""
+        with self.lock:
+            self._refresh_if_due()
+            return (self._venue_account or {}).get("equity")
 
     def refresh_venue_value(self) -> "float | None":
-        """Read the venue's account value now, blocking. For callers already
-        off the hot path (session start, the agent's own cycle)."""
+        """Refresh all balances and positions now. None if the read failed."""
         if self.broker.is_simulated:
             return None
-        value = self.broker.account_value()
-        self._store_venue_value(value)
-        return value
-
-    def _refresh_venue_value_bg(self) -> None:
-        try:
-            self._store_venue_value(self.broker.account_value())
-        except Exception:  # never let a background read die unremarked
-            logger.exception("venue account value refresh failed")
-            self._store_venue_value(None)
-        finally:
-            # Only the thread that claimed the slot releases it. A blocking
-            # `refresh_venue_value` running alongside must not clear a flag it
-            # never set, or two background reads end up in flight at once.
-            with self._venue_value_lock:
-                self._venue_value_refreshing = False
-
-    def _store_venue_value(self, value: "float | None") -> None:
-        """Record a reading. A failed read (None) still resets the clock, so a
-        broker that is down is retried on the same interval rather than on every
-        single streamed trade."""
-        with self._venue_value_lock:
-            if value is not None:
-                self._venue_value = float(value)
-            self._venue_value_at = clock.monotonic()
+        with self._account_update() as snapshot:
+            return (snapshot or {}).get("equity")
 
     def position_for(self, symbol: str) -> float:
         with self.lock:
@@ -318,7 +316,8 @@ class DecisionTracker:
         quote is on the wrong side of fills nothing, recorded as a rejected
         decision with `limit_missed` set. It is not left resting: the ledger
         has no working orders, and the caller asks again if it still wants to.
-        A real venue is sent the limit itself (`_record_live_trade`)."""
+        A real venue is sent the limit itself. For a buy with no explicit
+        limit, the current quote is the most the broker may pay."""
         if action not in ("buy", "sell"):
             raise ValueError(f"action must be 'buy' or 'sell', got {action!r}")
 
@@ -405,24 +404,18 @@ class DecisionTracker:
     ) -> Decision:
         """Route one order to a real venue and record what it did.
 
-        The shape is deliberately the inverse of the simulated path. There, the
-        ledger decides what is affordable, fills it at the quoted price, and the
-        broker is told afterwards. Here the venue decides everything: how much
-        buying power there really is, whether the symbol takes a fractional
-        quantity, what price the order actually got, and whether it filled at
-        all. The ledger is written *from* the answer.
-
-        So cash and positions come from an account read after the order rather
-        than from arithmetic on the request. That is the only way the two stay
-        in step across the things a real broker does and a simulation never
-        does -- partial fills, slippage, queued orders, and a position that
-        moved because something outside this app touched the same account.
+        The external broker adapter limits buys to unreserved cash and reports
+        the actual fill. Afterward the tracker refreshes cash and positions
+        from the account, including partial fills and other trading activity.
         """
         requested = quantity
         quantity = whole_shares(quantity)
         # Ask the venue what it would allow before asking for it, so an
         # oversized request is trimmed rather than rejected outright.
-        ceiling = self.broker.max_quantity(symbol, action, price)
+        # Cash-only brokers check the executable limit and reserve the funds
+        # inside submit_order, under the same lock as the submission itself.
+        guarded = action == "buy" and getattr(self.broker, "guards_buys", False)
+        ceiling = None if guarded else self.broker.max_quantity(symbol, action, price)
         if ceiling is not None and quantity > 0:
             quantity = whole_shares(min(quantity, ceiling))
 
@@ -445,6 +438,8 @@ class DecisionTracker:
         filled_qty = float(report.get("filled_qty") or 0.0)
         fill_price = float(report.get("filled_price") or price)
         status = "filled" if filled_qty > 0 else "rejected"
+        if not filled_qty and report.get("status") in ("unknown", "pending"):
+            status = "pending"
         note = report.get("reason")
         if note:
             reasoning = f"{reasoning} [{self.broker.venue}: {note}]"
@@ -455,6 +450,7 @@ class DecisionTracker:
             limit_missed=bool(report.get("limit_missed")),
             # IBKR reports each fill's commission; Alpaca has none to report.
             fee=float(report.get("commission") or 0.0),
+            order_ref=report.get("order_ref"),
         )
 
     def _record_broker_decision(
@@ -469,6 +465,7 @@ class DecisionTracker:
         limit_price: Optional[float] = None,
         limit_missed: bool = False,
         fee: float = 0.0,
+        order_ref: str | None = None,
     ) -> Decision:
         """Append a decision whose cash and positions come from the venue.
 
@@ -479,17 +476,8 @@ class DecisionTracker:
         `fee` is what the venue says the fill cost (IBKR's commission). It is
         recorded, not charged: the venue's cash already has it taken out.
         """
-        snapshot = self.broker.account_snapshot()
-        if snapshot is not None:
-            # The snapshot already carries the account's equity -- adopt it, so
-            # the portfolio value moves the instant a fill lands instead of
-            # waiting out the refresh interval.
-            self._store_venue_value(snapshot.get("equity"))
-        with self.lock:
-            if snapshot is not None:
-                self.cash = snapshot["cash"]
-                self.positions = dict(snapshot["positions"])
-            elif filled_qty > 0:
+        with self._account_update() as snapshot:
+            if snapshot is None and filled_qty > 0:
                 signed = filled_qty if action == "buy" else -filled_qty
                 self.cash -= signed * price + fee
                 self.positions[symbol] = self.positions.get(symbol, 0.0) + signed
@@ -516,6 +504,7 @@ class DecisionTracker:
                 positions_after=dict(self.positions),
                 limit_price=limit_price,
                 limit_missed=limit_missed,
+                order_ref=order_ref,
             )
             self.decisions.append(decision)
         return decision
@@ -529,14 +518,8 @@ class DecisionTracker:
         from an order left working, a manual trade in Alpaca's own UI, a
         corporate action). Returns False when the account could not be read.
         """
-        snapshot = self.broker.account_snapshot()
-        if snapshot is None:
-            return False
-        self._store_venue_value(snapshot.get("equity"))
-        with self.lock:
-            self.cash = snapshot["cash"]
-            self.positions = dict(snapshot["positions"])
-        return True
+        with self._account_update() as snapshot:
+            return snapshot is not None
 
     def carry_over(self, prior: "DecisionTracker") -> None:
         """Continue `prior`'s ledger on this tracker: its cash, positions and
@@ -554,17 +537,15 @@ class DecisionTracker:
             self.decisions = decisions
 
     def snapshot(self) -> dict:
-        # Read outside the ledger lock: venue_value takes its own, and it must
-        # not be possible to order the two differently anywhere.
-        venue_value = self.venue_value()
         with self.lock:
+            self._refresh_if_due()
             return {
                 "cash": self.cash,
                 "positions": dict(self.positions),
                 "decisions": list(self.decisions),
-                # The venue's own account value, or None in local simulation
-                # where the ledger above is the whole truth.
-                "venue_value": venue_value,
+                "venue_value": (self._venue_account or {}).get("equity"),
+                "venue_account": self._venue_account,
+                "venue_stale": self._venue_stale,
             }
 
     def trade_markers(self, symbol: "str | None" = None) -> list[dict]:
