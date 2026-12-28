@@ -290,17 +290,6 @@ class TestExits:
         tape.append(100.0, low=90.0, high=110.0)
         assert cycle(trader, state, tracker) == "hold"
 
-    def test_it_decides_again_on_the_exit_bar(self, monkeypatch, state):
-        """`trading._run`: `m = j` -- the exit bar's own forecast can buy."""
-        trader, tracker, tape = _setup(monkeypatch, state)
-        tape.append(100.0, up=UP, down=DOWN)
-        cycle(trader, state, tracker)
-        tape.append(TAKE, high=TAKE, up=UP, down=DOWN)
-        assert cycle(trader, state, tracker) == "bought"
-        assert _exits(state) == ["take"]
-        assert trader.entry["decided"] == 61
-        assert trader.entry["take"] == pytest.approx(TAKE * math.exp(KAPPA * UP))
-
     def test_the_flatten(self, monkeypatch, state):
         trader, tracker, tape = _setup(monkeypatch, state)
         tape.append(100.0, up=UP, down=DOWN)
@@ -320,6 +309,177 @@ class TestExits:
         assert trader.entry["due"] == 60 + HOLD
         assert trader.entry["take"] is None            # no room up to hang a take off
         assert trader.entry["stop"] == pytest.approx(STOP)
+
+
+class TestRenewal:
+    """No sale on a bar that would buy again: the position is kept, on that bar's take,
+    stop and clock. Until 2026-12-27 it sold and bought back in the same minute, as the
+    notebook does."""
+
+    #: The bar after the buy, by the exit it calls for: (close, low, high).
+    EXIT_BARS = {
+        "take": (TAKE, None, TAKE), "stop": (STOP, STOP, None), "time": (100.5, None, None),
+    }
+
+    def _held(self, monkeypatch, state, **config):
+        trader, tracker, tape = _setup(monkeypatch, state, next2h_hold_minutes=1, **config)
+        tape.append(100.0, up=UP, down=DOWN)
+        assert cycle(trader, state, tracker) == "bought"
+        return trader, tracker, tape
+
+    def _exit_bar(self, tape, kind, up=UP, down=DOWN):
+        close, low, high = self.EXIT_BARS[kind]
+        return close, tape.append(close, low=low, high=high, up=up, down=down)
+
+    @pytest.mark.parametrize("kind", list(EXIT_BARS))
+    def test_no_exit_sells_while_the_bar_would_buy(self, monkeypatch, state, kind):
+        trader, tracker, tape = self._held(monkeypatch, state)
+        shares, fill = tracker.position_for(TICKER), trader.entry["price"]
+        close, minute = self._exit_bar(tape, kind)
+        assert cycle(trader, state, tracker) == "hold"
+        assert _exits(state) == [] and len(tracker.snapshot()["decisions"]) == 1
+        assert tracker.position_for(TICKER) == shares and trader.entry["price"] == fill
+        assert (trader.entry["decided"], trader.entry["due"]) == (minute, minute + 1)
+        assert trader.entry["take"] == pytest.approx(close * math.exp(KAPPA * UP))
+        assert trader.entry["stop"] == pytest.approx(close * math.exp(-LAM * DOWN))
+        said = [e["text"] for e in state.agent_log if "The buy condition still holds" in e.get("text", "")]
+        assert len(said) == 1
+
+    @pytest.mark.parametrize("kind", list(EXIT_BARS))
+    def test_the_same_bar_sells_once_the_condition_is_off(self, monkeypatch, state, kind):
+        trader, tracker, tape = self._held(monkeypatch, state)
+        self._exit_bar(tape, kind, up=0.0109)       # 1.09 x, under the 1.1 entry
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == [kind] and tracker.position_for(TICKER) == 0
+
+    def test_the_new_levels_are_the_ones_that_sell(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        tape.append(TAKE, high=TAKE, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        tape.append(TAKE, high=TAKE)                # the first take: no longer one
+        assert cycle(trader, state, tracker) == "hold"
+        higher = TAKE * math.exp(KAPPA * UP)
+        tape.append(higher, high=higher)
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == ["take"]
+
+    @pytest.mark.parametrize("refuse", ["hand", "spy", "gamma", "gate"])
+    def test_what_refuses_a_buy_lets_the_exit_sell(self, monkeypatch, state, refuse):
+        """A pair that may not buy is not kept in its position by a forecast."""
+        trader, tracker, tape = self._held(monkeypatch, state)
+        if refuse == "hand":
+            monkeypatch.setattr(trader, "_stopped_by_hand", lambda *a, **k: True)
+        elif refuse == "spy":
+            trader.session["spy_breaker"] = "SPY fell"
+        elif refuse == "gamma":
+            monkeypatch.setattr(trader, "_down_negative_gamma", lambda *a, **k: "it is down")
+        else:
+            trader.entry_gate = lambda: "Orchestra stopped for the day"
+        self._exit_bar(tape, "take")
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == ["take"] and tracker.position_for(TICKER) == 0
+
+    def test_a_restart_takes_back_the_renewed_levels(self, monkeypatch, state):
+        trader, tracker, tape = _setup(monkeypatch, state)
+        tape.append(100.0, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        tape.append(TAKE, high=TAKE, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        kept = dict(trader.entry)
+        again = at.build_trader(next2h_config(), BUNDLE)
+        tape.append(TAKE)
+        cycle(again, state, tracker)
+        for name in ("price", "take", "stop", "due", "decided"):
+            assert again.entry[name] == kept[name]
+
+
+class TestAdrStop:
+    """The stop loss: ADRs under the fill, whatever the forecast says, then a pause."""
+
+    K = 0.5
+    LOSS = 100.0 * math.exp(-0.5 * ADR)
+    PAUSE = 15
+
+    def _held(self, monkeypatch, state, **config):
+        config = {"next2h_adr_stop_k": self.K, "next2h_stop_k": 0.0, **config}
+        trader, tracker, tape = _setup(monkeypatch, state, **config)
+        tape.append(100.0, up=UP, down=DOWN)
+        assert cycle(trader, state, tracker) == "bought"
+        return trader, tracker, tape
+
+    def test_it_sells_while_the_bar_would_still_buy(self, monkeypatch, state):
+        trader, tracker, tape = self._held(monkeypatch, state)
+        tape.append(self.LOSS, low=self.LOSS - 0.01, up=UP, down=DOWN)
+        assert cycle(trader, state, tracker) == "sold"
+        assert _exits(state) == ["adr_stop"] and tracker.position_for(TICKER) == 0
+
+    def test_above_it_nothing_sells(self, monkeypatch, state):
+        trader, tracker, tape = self._held(monkeypatch, state)
+        tape.append(self.LOSS + 0.05, low=self.LOSS + 0.01)
+        assert cycle(trader, state, tracker) == "hold"
+
+    def test_off_by_default(self, monkeypatch, state):
+        trader, tracker, tape = self._held(monkeypatch, state, next2h_adr_stop_k=0.0)
+        assert AppleTraderConfig(model_key=apple_models.NEXT2H_KEY).next2h_adr_stop_k == 0
+        tape.append(80.0, up=UP, down=DOWN)
+        assert cycle(trader, state, tracker) == "hold"
+
+    def test_it_comes_before_the_stop_on_the_same_bar(self, monkeypatch, state):
+        trader, tracker, tape = self._held(monkeypatch, state, next2h_stop_k=LAM)
+        tape.append(90.0, low=90.0)
+        cycle(trader, state, tracker)
+        assert _exits(state) == ["adr_stop"]
+
+    def test_no_buy_until_the_pause_is_over(self, monkeypatch, state):
+        trader, tracker, tape = self._held(monkeypatch, state)
+        stopped = tape.append(self.LOSS, low=self.LOSS - 0.01, up=UP, down=DOWN)
+        cycle(trader, state, tracker)
+        for _ in range(self.PAUSE - 1):
+            tape.append(self.LOSS, up=UP, down=DOWN)
+            assert cycle(trader, state, tracker) == "hold"
+        assert tape.append(self.LOSS, up=UP, down=DOWN) == stopped + self.PAUSE
+        assert cycle(trader, state, tracker) == "bought"
+
+    def test_a_renewal_does_not_move_it(self, monkeypatch, state):
+        """It hangs off the fill, not off the bar the position was kept on."""
+        trader, tracker, tape = self._held(monkeypatch, state)
+        before = trader._adr_stop()
+        assert before == pytest.approx(self.LOSS)
+        tape.append(TAKE, high=TAKE, up=UP, down=DOWN)
+        assert cycle(trader, state, tracker) == "hold"
+        assert trader.entry["decided"] == 61 and trader._adr_stop() == before
+
+    def test_a_restart_keeps_the_stop_and_the_pause(self, monkeypatch, state):
+        trader, tracker, tape = self._held(monkeypatch, state)
+        config = next2h_config(next2h_adr_stop_k=self.K, next2h_stop_k=0.0)
+        again = at.build_trader(config, BUNDLE)
+        tape.append(self.LOSS, low=self.LOSS - 0.01, up=UP, down=DOWN)
+        assert cycle(again, state, tracker) == "sold"
+        third = at.build_trader(config, BUNDLE)
+        tape.append(self.LOSS, up=UP, down=DOWN)
+        assert cycle(third, state, tracker) == "hold"
+        assert third.session["cool_until"] == again.session["cool_until"] == 61 + self.PAUSE
+
+    def test_the_record_carries_it_for_the_chart(self, monkeypatch, state):
+        trader, tracker, tape = self._held(monkeypatch, state)
+        assert trader.session["history"][-1]["adr_stop"] == pytest.approx(self.LOSS)
+
+    def test_it_is_signed_and_listed_only_when_on(self):
+        on, off = next2h_config(next2h_adr_stop_k=0.5), next2h_config()
+        assert "stop=3D,sl=0.5A,hold=120m" in config_signature(on) and "sl=" not in config_signature(off)
+        rows = {name: value for _, name, value in at.config_settings(on)}
+        assert rows["Stop loss"] == "0.5 ADR under the fill"
+
+    def test_a_record_from_before_it_has_none(self):
+        from dataclasses import asdict
+
+        from simlab.rule_agents import rule_agent
+
+        raw = asdict(next2h_config(next2h_adr_stop_k=0.5))
+        raw.pop("next2h_adr_stop_k")
+        assert rule_agent(at.APPLE_TRADER_KEY).from_record(raw).next2h_adr_stop_k == 0
 
 
 class TestRestart:
@@ -368,6 +528,7 @@ class TestStrategy:
 
     @pytest.mark.parametrize("field, value", [
         ("next2h_rr", 0.0), ("next2h_take_k", -0.1), ("next2h_stop_k", -1.0),
+        ("next2h_adr_stop_k", -0.1), ("next2h_adr_stop_k", float("nan")),
         ("next2h_hold_minutes", 0), ("next2h_hold_minutes", 2.5),
     ])
     def test_bad_numbers_are_refused(self, field, value):
@@ -470,9 +631,11 @@ class TestForm:
     def test_its_numbers_reach_the_configuration(self, app):
         app.number_input(key="t_next2h_rr_next2h_AMD").set_value(1.2).run()
         app.number_input(key="t_next2h_stop_k_next2h_AMD").set_value(0.0).run()
+        app.number_input(key="t_next2h_adr_stop_k_next2h_AMD").set_value(0.5).run()
         app.number_input(key="t_next2h_hold_minutes_next2h_AMD").set_value(90).run()
         out = app.session_state["out"]
         assert (out.next2h_rr, out.next2h_stop_k, out.next2h_hold_minutes) == (1.2, 0.0, 90)
+        assert out.next2h_adr_stop_k == 0.5
         assert "stop=off" in config_signature(out)
 
 
@@ -500,6 +663,9 @@ class TestNotebookParity:
         (`pred_high`/`pred_low` × ADR, `trading.room`) and SIP bars: the same
         sessions, decision minutes, exit minutes and exit reasons. Fills differ
         by design (market orders after the bar), so prices are not compared.
+
+        Renewals are off here: the notebook sells on a bar that buys again and
+        counts the next stretch as a trade of its own (`Next2hTrader.RENEWS`).
 
         One difference by design: the app flattens 5 minutes before the bell,
         while the notebook runs a trade decided after about 13:55 to the 15:59
@@ -538,6 +704,7 @@ class TestNotebookParity:
             next2h_rr=rules["rr"], next2h_take_k=rules["kappa"], next2h_stop_k=rules["lam"],
         ), BUNDLE)
         trader.quiet_read = True
+        trader.RENEWS = False
         fills: "list[tuple[pd.Timestamp, str, str | None]]" = []
         log_decision = trader.log_decision
 

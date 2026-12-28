@@ -40,8 +40,9 @@ import streamlit as st
 
 from . import apple_models, base_configs, event_days, intraday_vol_model, market_fall
 from .apple_trader import (
-    DOWN_GAMMA_LABEL, SPY_DROP_LABEL, SPY_FALL_LABEL, AppleTraderConfig, base_record, confirmation_for, dayrange_levels,
-    default_config, gate_entry_for, min_win_for, shipped_config, stop_for,
+    DOWN_GAMMA_LABEL, NEXT2H_ONLY_LABEL, SPY_DROP_LABEL, SPY_FALL_LABEL, AppleTraderConfig,
+    base_record, confirmation_for, dayrange_levels, default_config, gate_entry_for,
+    gate_only_for, min_win_for, shipped_config, stop_for,
 )
 
 if TYPE_CHECKING:
@@ -209,6 +210,20 @@ def gate_param(
         min_value=0.5, max_value=3.0, value=float(defaults.next2h_rr), step=0.01, format="%.3f",
         key=copy.key(f"next2h_rr_{model_key}_{ticker}{gate_suffix(model_key, ticker)}"),
         help=copy.help.get("gate_next2h_rr"),
+    ))
+
+
+def gate_only_param(
+    defaults: AppleTraderConfig, model_key: str, ticker: str, copy: FormCopy,
+) -> bool:
+    """Whether HiLo Next buys on that entry alone, skipping the buy level
+    (`AppleTraderConfig.next2h_only`, 2026-12-25). The buy distance above stays:
+    the stop is still a share of the gain it makes with the sell."""
+    return bool(st.checkbox(
+        NEXT2H_ONLY_LABEL,
+        value=bool(defaults.next2h_only),
+        key=copy.key(f"next2h_only_{model_key}_{ticker}"),
+        help=copy.help.get("gate_next2h_only"),
     ))
 
 
@@ -425,6 +440,12 @@ def room_params(
         key=copy.key(f"next2h_hold_minutes_{model_key}_{ticker}"),
         help=copy.help.get("next2h_hold_minutes"),
     )
+    adr_stop_k = col_b.number_input(
+        "Stop loss (ADR under the fill, 0 = off)",
+        min_value=0.0, max_value=3.0, value=float(defaults.next2h_adr_stop_k), step=0.05, format="%.2f",
+        key=copy.key(f"next2h_adr_stop_k_{model_key}_{ticker}"),
+        help=copy.help.get("next2h_adr_stop_k"),
+    )
     spy_drop = spy_drop_param(defaults, copy)
     section("Circuit breaker", copy.sections.get("spy_breaker"))
     spy_fall = spy_fall_param(defaults, copy)
@@ -438,6 +459,7 @@ def room_params(
         next2h_rr=float(rr),
         next2h_take_k=float(take_k),
         next2h_stop_k=float(stop_k),
+        next2h_adr_stop_k=float(adr_stop_k),
         next2h_hold_minutes=int(hold),
         sell_on_spy_drop_k=spy_drop,
         skip_events=skip_events,
@@ -705,6 +727,7 @@ def dayrange_params(
     if gated:
         sizing["momentum_confirmation_bars"] = 0
         sizing["next2h_rr"] = gate_param(defaults, model_key, ticker, copy, confirm_col)
+        sizing["next2h_only"] = gate_only_param(defaults, model_key, ticker, copy)
 
     def sell():
         return sell_params(
@@ -721,8 +744,12 @@ def dayrange_params(
     sell_gain_k = float(rules["sell_gain_k"])
     gain = sell_gain_k or float(buy_k) - float(rules["sell_k"])
     # The breaker is in the levels' unit; a gain counted in another cannot be
-    # set beside it.
-    same_unit = not sell_gain_k or rules["sell_gain_unit"] in ("", level_unit)
+    # set beside it. Nor can the gap between the levels when buys skip the buy
+    # level: a target exit then pays whatever the fill leaves to the sell.
+    same_unit = (
+        rules["sell_gain_unit"] in ("", level_unit) if sell_gain_k
+        else not sizing.get("next2h_only")
+    )
     min_win_k, until_revised = min_win_param(
         ticker, gain if same_unit else None, unit_label, copy, float(defaults.min_win_k),
         config=defaults, rules=rules,
@@ -1628,7 +1655,7 @@ def orchestra_params(
     gated = [key for key in ranged if is_gated(key)]
     # The confirmation column goes when every pair has Next2h's entry instead.
     confirming = len(gated) < len(ranged)
-    widths = [1.9, 1, 1, 1] + [1] * (int(confirming) + int(bool(gated)) + int(split))
+    widths = [1.9, 1, 1, 1] + [1] * (int(confirming) + 2 * int(bool(gated)) + int(split))
     if ranged:
         head = st.columns(widths)
         head[0].caption("Pair")
@@ -1639,6 +1666,7 @@ def orchestra_params(
             head[4].caption("Confirm", help=copy.help.get("pair_confirmation_bars"))
         if gated:
             head[4 + confirming].caption("Next2h", help=copy.help.get("pair_gate_next2h_rr"))
+            head[5 + confirming].caption("Skip level", help=copy.help.get("pair_gate_next2h_only"))
         if split:
             head[-1].caption("Budget %", help=copy.help.get("pair_budget_pct"))
     for key in ranged:
@@ -1658,11 +1686,14 @@ def orchestra_params(
         start_stop = stop_for(ticker, model_key)
         start_confirm = confirmation_for(ticker, model_key)
         start_entry = gate_entry_for(ticker, model_key) if key in gated else None
+        start_only = key in gated and gate_only_for(ticker, model_key)
         if key in running:
             start_stop = float(running[key].stop_gain_fraction)
             start_confirm = int(running[key].momentum_confirmation_bars)
             if key in gated:
                 start_entry = float(running[key].next2h_rr)
+                # By name: a run started before a code save is the class as it was.
+                start_only = bool(getattr(running[key], "next2h_only", False))
         row = st.columns(widths, vertical_alignment="center")
         row[0].markdown(label(key))
         buy_k = row[1].number_input(
@@ -1689,6 +1720,10 @@ def orchestra_params(
                 key=copy.key(
                     f"next2h_rr_{model_key}_{ticker}{suffix}{gate_suffix(model_key, ticker)}"
                 ),
+                label_visibility="collapsed",
+            )), "next2h_only": bool(row[5 + confirming].checkbox(
+                f"{key} skip the buy level", value=start_only,
+                key=copy.key(f"next2h_only_{model_key}_{ticker}{suffix}"),
                 label_visibility="collapsed",
             ))}
         else:
@@ -1761,6 +1796,8 @@ def orchestra_params(
         weak = [
             racer_label(key) for key in ranged
             if min_win_k and min_win_k >= levels[key]["buy_k"] - levels[key]["sell_k"]
+            # Without a buy level the gap between the two is not what a trade pays.
+            and not levels[key].get("next2h_only")
         ]
         if weak:
             st.warning(
@@ -1921,7 +1958,7 @@ def room_pair_params(
 ) -> "dict[str, dict]":
     """Orchestra's Next2h pairs, one row each: the numbers Orchestra sets
     on them (`orchestra.ROOM_PAIR_FIELDS`) -- how much more room up than down a
-    buy needs, the take and the stop as multiples of the two, and the clock --
+    buy needs, the take and the stop as multiples of the two, the stop loss in ADRs, the clock --
     each opening on the pair's own configuration (`default_config`: its base,
     else the shipped rule for its stock), with the same limits as Apple
     Trader's form (`room_params`). Everything else a Next2h pair trades
@@ -1932,13 +1969,14 @@ def room_pair_params(
     by model and ticker, with the pair's base digest, so a new base re-seeds
     its row as it does the levels'."""
     section("Room", copy.sections.get("room_pairs"))
-    widths = [1.9, 1, 1, 1, 1] + ([1] if split else [])
+    widths = [1.9, 1, 1, 1, 1, 1] + ([1] if split else [])
     head = st.columns(widths)
     head[0].caption("Pair")
     head[1].caption("Entry", help=copy.help.get("pair_next2h_rr"))
     head[2].caption("Take", help=copy.help.get("pair_next2h_take_k"))
     head[3].caption("Stop", help=copy.help.get("pair_next2h_stop_k"))
-    head[4].caption("Out after", help=copy.help.get("pair_next2h_hold_minutes"))
+    head[4].caption("Stop loss", help=copy.help.get("pair_next2h_adr_stop_k"))
+    head[5].caption("Out after", help=copy.help.get("pair_next2h_hold_minutes"))
     if split:
         head[-1].caption("Budget %", help=copy.help.get("pair_budget_pct"))
     numbers: "dict[str, dict]" = {}
@@ -1964,7 +2002,13 @@ def room_pair_params(
                 step=0.25, format="%.2f", key=copy.key(f"next2h_stop_k_{model_key}_{ticker}{suffix}"),
                 label_visibility="collapsed",
             ),
-            "next2h_hold_minutes": row[4].number_input(
+            "next2h_adr_stop_k": row[4].number_input(
+                f"{key} stop loss", min_value=0.0, max_value=3.0, value=float(pair.next2h_adr_stop_k),
+                step=0.05, format="%.2f",
+                key=copy.key(f"next2h_adr_stop_k_{model_key}_{ticker}{suffix}"),
+                label_visibility="collapsed",
+            ),
+            "next2h_hold_minutes": row[5].number_input(
                 f"{key} out after", min_value=1, max_value=390, value=int(pair.next2h_hold_minutes),
                 step=5, key=copy.key(f"next2h_hold_minutes_{model_key}_{ticker}{suffix}"),
                 label_visibility="collapsed",

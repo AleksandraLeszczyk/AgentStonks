@@ -1924,6 +1924,11 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
             "pair's current configuration, else Next2h's on the symbol. Signed on each pair "
             "(`/rr0.9`)."
         ),
+        "pair_gate_next2h_only": (
+            "Per HiLo Next pair: no buy level — it buys at market on any bar where Next2h's entry "
+            "passes and the price is under its sell level. The buy distance then only sizes its "
+            "stop. Signed on the pair (`/rr0.9/anyprice`)."
+        ),
         "pair_gm_confirm_bars": (
             "Per pair: GoodMoments' momentum confirmation in bars (0 = off) — the buy waits "
             "for momentum, and a reached take is held while it is positive."
@@ -1972,7 +1977,11 @@ def _render_orchestra_setup(symbols: list[str], prefix: str) -> list:
         ),
         "pair_next2h_stop_k": (
             "Per pair: the stop in rooms down under the decision bar's close (0 = off). It "
-            "stands nothing down; the pair decides again on the same bar."
+            "sells only once the buy condition is off, and stands nothing down."
+        ),
+        "pair_next2h_adr_stop_k": (
+            "Per pair: the stop loss in ADRs under the fill (0 = off). It sells even while the "
+            "bar would still buy, and the pair then buys nothing for 15 bars. Signed `sl=0.5A`."
         ),
         "pair_next2h_hold_minutes": (
             "Per pair: sold this many minutes after the decision if neither the take nor the "

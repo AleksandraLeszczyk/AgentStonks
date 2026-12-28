@@ -2643,8 +2643,9 @@ class TestNext2hPairsRace:
         assert row["ratio"] == pytest.approx(1.2) and row["rr"] == 1.1
 
     def test_its_stop_stands_nothing_down(self, market_open, monkeypatch):
-        """A Next2h stop is a sale like any other: the pair decides again on
-        the same bar -- here it buys again -- and nothing is stood down."""
+        """A Next2h stop is a sale like any other: nothing is stood down, and
+        the pair may buy again from the next bar. On a bar that would still
+        buy, it does not sell at all."""
         tracker, tapes, rooms, state, race = self._setup(
             monkeypatch, racer("AAPL"), next2h_racer("AMD"),
         )
@@ -2654,10 +2655,43 @@ class TestNext2hPairsRace:
         # Through the stop (100.93), and the bar's own rooms call for a buy.
         rooms.next(tapes, "AMD", BUY_ROOMS)
         tapes.bar(AMD=(101.0, 100.5, 104.0))
+        assert race.run_cycle(state, tracker) == "hold"
+        assert race.holder == "AMD:next2h"
+        assert [f[:2] for f in fills(tracker)] == [("AMD", "buy")]
+        # Through the renewed stop (98.02), the rooms no longer calling for one.
+        rooms.next(tapes, "AMD", (0.0, 0.01))
+        tapes.bar(AMD=(98.0, 97.5, 101.0))
+        assert race.run_cycle(state, tracker) == "sold"
+        assert race.halt is None and race.holder is None
+        rooms.next(tapes, "AMD", BUY_ROOMS)
+        tapes.bar(AMD=98.0)
         assert race.run_cycle(state, tracker) == "bought"
-        assert race.halt is None and race.holder == "AMD:next2h"
         assert [f[:2] for f in fills(tracker)] == [("AMD", "buy"), ("AMD", "sell"), ("AMD", "buy")]
         assert not [e for e in state.agent_log if "sits out the rest of today" in e.get("text", "")]
+
+    def test_its_stop_loss_in_adrs_pauses_only_that_pair(self, market_open, monkeypatch):
+        """Under the fill, sold while the bar would still buy; then that pair
+        waits out the pause, on the board too, and nothing is stood down."""
+        pair = next2h_racer("AMD", next2h_adr_stop_k=0.5)
+        tracker, tapes, rooms, state, race = self._setup(monkeypatch, racer("AAPL"), pair)
+        rooms.next(tapes, "AMD", BUY_ROOMS)
+        tapes.bar(AMD=104.0)
+        race.run_cycle(state, tracker)
+        assert race.holder == "AMD:next2h"
+        loss = race.by_key["AMD:next2h"].trader._adr_stop()
+        assert loss < 104.0
+        rooms.next(tapes, "AMD", BUY_ROOMS)
+        tapes.bar(AMD=(loss, loss - 0.01, 104.0))
+        assert race.run_cycle(state, tracker) == "sold"
+        assert race.halt is None and race.holder is None
+        rooms.next(tapes, "AMD", BUY_ROOMS)
+        tapes.bar(AMD=loss)
+        race.run_cycle(state, tracker)
+        assert [f[:2] for f in fills(tracker)] == [("AMD", "buy"), ("AMD", "sell")]
+        board = {row["key"]: row for row in state.orchestra["board"]}
+        assert board["AMD:next2h"]["status"].startswith("paused after a stop, until ")
+        assert "stood down" not in board["AAPL:highlow"]["status"]
+        assert "a Next2h stop loss pauses only that pair, for 15 bars" in ar._signal_stop_terms([pair])
 
     def test_the_race_line_and_the_board_show_its_room_ratio(self, market_open, monkeypatch):
         tracker, tapes, rooms, state, race = self._setup(
@@ -2711,8 +2745,9 @@ class TestARaceOfOneNext2hPairIsASingleRun:
         (104.5, 104.3, 104.6, NO_ROOMS),
         (105.0, 104.8, 105.0, NO_ROOMS),     # take
         (104.0, 104.0, 104.0, BUY_ROOMS),    # buy again
-        (101.0, 100.5, 104.0, BUY_ROOMS),    # stop, and a buy on the same bar
+        (101.0, 100.5, 104.0, BUY_ROOMS),    # through the stop, but it would buy: kept
         (101.2, 101.1, 101.3, NO_ROOMS),
+        (98.0, 97.5, 98.2, NO_ROOMS),        # the renewed stop, 98.02
     ]
 
     def test_same_decisions_and_log(self, market_open, monkeypatch):
@@ -2744,7 +2779,7 @@ class TestARaceOfOneNext2hPairIsASingleRun:
 
         raced = run(as_race=True)
         assert raced == run(as_race=False)
-        assert [d[1] for d in raced[1]] == ["buy", "sell", "buy", "sell", "buy"]
+        assert [d[1] for d in raced[1]] == ["buy", "sell", "buy", "sell"]
 
 
 class TestNext2hPairsSplit:
@@ -2861,7 +2896,7 @@ class TestNext2hPairsConfig:
             "Each forecasts its own room up and down at the close of every bar from 09:34 to 13:59"
         )
         assert ar._signal_stop_terms([racer("AAPL"), next2h_racer("MU")]) == (
-            " (a Next2h stop pauses nothing: that pair decides again on the same bar)."
+            " (a Next2h stop pauses nothing: that pair may buy again from the next bar)."
         )
 
     def test_the_morning_pick_ranks_it_by_its_take_on_a_typical_first_forecast(self, monkeypatch):

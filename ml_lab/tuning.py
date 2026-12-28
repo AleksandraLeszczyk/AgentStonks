@@ -341,6 +341,12 @@ TUNABLES: "dict[str, Tunable]" = {
             "next2h_stop_k", "Stop (× the room down)", 0.0, 6.0, 0.25,
             (0.5, 3.0, 0.5),
         ),
+        # The app's own (2026-12-27): under ~0.2 it is inside the noise of a few minutes,
+        # over ~0.6 it hardly ever sells.
+        Tunable(
+            "next2h_adr_stop_k", "Stop loss (ADR under the fill, Next2h)", 0.0, 3.0, 0.05,
+            (0.2, 0.6, 0.1),
+        ),
         Tunable(
             "next2h_hold_minutes", "Out after (min from the decision, Next2h)", 1, 390, 5,
             (60, 120, 30), "%d", integer=True,
@@ -416,6 +422,14 @@ CHOICES: "dict[str, Choice]" = {
             {False: "Buys on the bar that moved it", True: "Waits for a dip"},
             short="Re-arm after update", ticks={False: "off", True: "on"},
         ),
+        # HiLo Next's two entries (2026-12-25): only a grid on that model
+        # offers it (`axes_for`).
+        Choice(
+            "next2h_only", "What a buy needs besides Next2h's entry",
+            (False, True),
+            {False: "The price at the buy level", True: "Nothing: the buy level is skipped"},
+            short="Skip the buy level", ticks={False: "off", True: "on"},
+        ),
     )
 }
 
@@ -455,7 +469,9 @@ SWEEPABLE: "tuple[str, ...]" = (
     "next2h_rr",
     "next2h_take_k",
     "next2h_stop_k",
+    "next2h_adr_stop_k",
     "next2h_hold_minutes",
+    "next2h_only",
 )
 
 
@@ -473,7 +489,8 @@ PROBABILITY_AXES: "tuple[str, ...]" = (
 )
 # Next2h's fields, for the same reason.
 ROOM_AXES: "tuple[str, ...]" = (
-    "next2h_rr", "next2h_take_k", "next2h_stop_k", "next2h_hold_minutes", "position_pct",
+    "next2h_rr", "next2h_take_k", "next2h_stop_k", "next2h_adr_stop_k", "next2h_hold_minutes",
+    "position_pct",
 )
 # A hybrid on GoodMoments' rules (`apple_models.levels_of`) reads those, plus
 # the buy level its second vote is made at and how a breach moves it.
@@ -503,7 +520,7 @@ def axes_for(model_key: "str | None", names) -> "list[str]":
     gated = apple_models.gate_of(model_key) is not None
     return [
         n for n in names
-        if (n == "next2h_rr" and gated) or not (
+        if (n in ("next2h_rr", "next2h_only") and gated) or not (
             n.startswith(("gm_", "gm5_", "next2h_"))
             or (n == "momentum_confirmation_bars" and gated)
         )

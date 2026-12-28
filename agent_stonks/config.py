@@ -1068,6 +1068,20 @@ APPLE_TRADER_NEXT2H_RR = 1.1
 APPLE_TRADER_NEXT2H_TAKE_K = 0.75
 APPLE_TRADER_NEXT2H_STOP_K = 3.0
 APPLE_TRADER_NEXT2H_HOLD_MINUTES = 120
+# The app's own stop loss (2026-12-27, not the notebook's): this many ADRs under the fill,
+# sold there even while the bar would still buy -- the notebook's stop is hung off every
+# decision's close and only sells once the buy condition is off (`Next2hTrader._renew`).
+# After it the pair buys nothing for the pause, as after GoodMoments' ADR stop. 0 is off,
+# the default: over 59 sessions to 24 December 2026 (current configurations, $100,000) no
+# size beat none by more than chance, and those under ~0.4 often did worse.
+#
+#   ADR under the fill     off      0.2      0.3      0.4      0.5      0.75
+#   AMD profit         +46,016  +46,910  +37,533  +41,942  +45,307  +46,520
+#       stops                0       36       24       12        4        1
+#   MU profit          +38,074  +36,055  +36,834  +36,567  +37,263  +37,555
+#       stops                0       16        9        6        3        2
+APPLE_TRADER_NEXT2H_ADR_STOP_K = 0.0
+APPLE_TRADER_NEXT2H_ADR_STOP_PAUSE_BARS = 15
 # Where a stock's notebook gives other room rules than AMD's (`apple_trader.gm_rules_for`),
 # what a new Next2h run on it starts from. MU (2026-12-18): MU notebook 5 picked rr 1.15
 # with kappa 1 and a 1.5 stop on both sides -- 415 of its 429 test trades short, -$5,009 --

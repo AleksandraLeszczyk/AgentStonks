@@ -541,7 +541,8 @@ def _hybrid_consumers(key: str, ticker: str) -> "tuple[str, ...]":
             continue
         if hybrid.gate_of is not None:
             if key == hybrid.gate_of:
-                out.append(f"Apple Trader — {hybrid.label} (allows its buys at HighLow's buy level)")
+                out.append(f"Apple Trader — {hybrid.label} (allows its buys at HighLow's buy level, "
+                           "or on its own)")
             elif key == hybrid.rules_of(ticker):
                 out.append(f"Apple Trader — {hybrid.label} (the day-range rules, Next2h allowing "
                            "the buys)")

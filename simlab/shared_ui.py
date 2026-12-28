@@ -409,6 +409,15 @@ APPLE_TRADER_COPY = dict(
             "- A grid axis on ML Lab's Tuning tab (`next2h_rr`), beside the buy distance.\n"
             "- Opens on Next2h's own current configuration on the symbol, else its shipped rule."
         ),
+        "gate_next2h_only": (
+            "Skips the buy level: flat, it buys at market on any bar where Next2h's entry passes "
+            "and the price is under the sell level (any price with the sell above the fill).\n\n"
+            "- The buy distance then only sizes the stop, as one end of the predicted gain; the "
+            "ladder's step counts from the last fill.\n"
+            "- In the signature as `buy=any` and `rr=0.9,anyprice`.\n"
+            "- A grid axis on ML Lab's Tuning tab (`next2h_only`), to set the two entries side "
+            "by side."
+        ),
         "model_goodmoments": (
             "Its own rules, not the day-range levels: a buy when the model's probability of a "
             "+0.2 ADR rise before the close is at least 2 points over the time-and-volatility "

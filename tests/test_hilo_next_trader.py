@@ -3,7 +3,8 @@
 The model is two others (`apple_models.gate_of`): HighLow's 9:35 forecast sets
 the levels, and a bar at the buy level is bought only while Next2h's forecast
 room up over the next two hours is at least `next2h_rr` times its room down --
-where HighLow's own runs read the momentum confirmation. These pin that one
+where HighLow's own runs read the momentum confirmation -- or, with
+`next2h_only`, on that alone (`TestTheEntryAlone`). These pin that one
 exchange on scripted forecasts (`tests.test_apple_trader.Tape` for the levels,
 `Rooms` for Next2h's): what it refuses and lets in, that no exit reads it, the
 configuration it opens on, its signature, and its wiring in the forms, the
@@ -163,6 +164,311 @@ class TestTheEntry:
         tape.append(BUY_LEVEL)
         trader.run_cycle(BUNDLE, state, tracker)
         assert not _buys(tracker)
+
+
+class TestTheEntryAlone:
+    """`next2h_only` (2026-12-25): no buy level -- flat, any bar Next2h's entry
+    passes on is bought at market, but one at or above the sell level."""
+
+    def _only(self, monkeypatch, ratio: float = 1.5, **kwargs):
+        return _setup(monkeypatch, ratio=ratio, next2h_only=True, **kwargs)
+
+    def _cycle(self, trader, tracker, tape, state, close, **bar):
+        tape.append(close, **bar)
+        return trader.run_cycle(BUNDLE, state, tracker)
+
+    def test_it_buys_above_the_buy_level_at_market(self, monkeypatch, state, market_open):
+        trader, tracker, tape, rooms = self._only(monkeypatch, limit_entry=True)
+        limits = []
+        real = trader.buy
+        monkeypatch.setattr(trader, "buy", lambda *a, **k: limits.append(k.get("limit_price")) or real(*a, **k))
+        assert self._cycle(trader, tracker, tape, state, 106.0) == "bought"
+        (buy,) = _buys(tracker)
+        assert buy.price == pytest.approx(106.0) and limits == [None]
+        assert "1.50 × as much room up as down" in buy.reasoning
+        assert "no buy level is waited for" in buy.reasoning
+        assert "traded down to" not in buy.reasoning
+
+    def test_the_same_tape_waits_for_the_level_without_it(self, monkeypatch, state, market_open):
+        trader, tracker, tape, rooms = _setup(monkeypatch)
+        assert self._cycle(trader, tracker, tape, state, 106.0) == "hold"
+        assert not _buys(tracker)
+
+    def test_the_entry_still_decides_and_quietly(self, monkeypatch, state, market_open):
+        """Even at what would be the buy level. The read line shows the ratio
+        every bar, so a bar refused is not a line of its own."""
+        trader, tracker, tape, rooms = self._only(monkeypatch, ratio=1.05)
+        for close in (106.0, BUY_LEVEL, 101.0):
+            self._cycle(trader, tracker, tape, state, close)
+        assert not _buys(tracker) and not _texts(state, "Not buying")
+        assert _texts(state, "ratio 1.05 (entry 1.1)")
+
+    def test_nothing_after_its_last_forecast(self, monkeypatch, state, market_open):
+        trader, tracker, tape, rooms = self._only(monkeypatch)
+        self._cycle(trader, tracker, tape, state, BUY_LEVEL, offset=LAST + 1)
+        assert not _buys(tracker) and _texts(state, "no new buys after 13:59")
+
+    @pytest.mark.parametrize("close, bought", [(SELL_LEVEL - 0.01, 1), (SELL_LEVEL, 0), (112.0, 0)])
+    def test_not_at_or_above_the_sell_level(self, monkeypatch, state, market_open, close, bought):
+        """The next bar would sell it straight back."""
+        trader, tracker, tape, rooms = self._only(monkeypatch)
+        self._cycle(trader, tracker, tape, state, close)
+        assert len(_buys(tracker)) == bought
+        assert bool(_texts(state, "at or above the sell level, so no buy")) == (not bought)
+
+    def test_with_the_sell_above_the_fill_any_price_does(self, monkeypatch, state, market_open):
+        trader, tracker, tape, rooms = self._only(monkeypatch, sell_gain_k=0.2)
+        self._cycle(trader, tracker, tape, state, 112.0)
+        assert len(_buys(tracker)) == 1
+        self._cycle(trader, tracker, tape, state, 113.9)
+        assert tracker.position_for("AAPL") > 0
+        self._cycle(trader, tracker, tape, state, 114.0)            # 0.2 x 10 over the fill
+        assert tracker.position_for("AAPL") == 0
+
+    def test_the_stop_hangs_under_the_fill(self, monkeypatch, state, market_open):
+        """Sized by the buy distance as before: 0.5 x (0.75 - 0.10) x 10."""
+        trader, tracker, tape, rooms = self._only(monkeypatch, stop_gain_fraction=0.5)
+        self._cycle(trader, tracker, tape, state, 106.0)
+        self._cycle(trader, tracker, tape, state, 102.8)
+        assert tracker.position_for("AAPL") > 0
+        self._cycle(trader, tracker, tape, state, 102.7)
+        assert tracker.position_for("AAPL") == 0
+        self._cycle(trader, tracker, tape, state, 106.0)            # stood down
+        assert len(_buys(tracker)) == 1
+
+    def test_it_buys_again_after_a_sale(self, monkeypatch, state, market_open):
+        trader, tracker, tape, rooms = self._only(monkeypatch)
+        self._cycle(trader, tracker, tape, state, 106.0)
+        self._cycle(trader, tracker, tape, state, SELL_LEVEL)
+        assert tracker.position_for("AAPL") == 0
+        self._cycle(trader, tracker, tape, state, 108.0)
+        assert len(_buys(tracker)) == 2
+
+    def test_buying_again_lower_is_one_step_under_the_last_fill(
+        self, monkeypatch, state, market_open,
+    ):
+        trader, tracker, tape, rooms = self._only(
+            monkeypatch, scale_in=True, position_pct=40.0, stop_gain_fraction=0.0, buy_step_k=0.1,
+        )
+        self._cycle(trader, tracker, tape, state, 106.0)
+        assert _texts(state, "Next buy at $105.00 (0.1 × ADR under the last fill)")
+        self._cycle(trader, tracker, tape, state, 105.5)            # passes, but not lower enough
+        assert len(_buys(tracker)) == 1
+        rooms.ratio = 0.9
+        self._cycle(trader, tracker, tape, state, 104.8)            # lower, but does not pass
+        assert len(_buys(tracker)) == 1
+        rooms.ratio = 1.5
+        self._cycle(trader, tracker, tape, state, 104.8)
+        assert len(_buys(tracker)) == 2
+        assert _texts(state, "Next buy at $103.80")                 # under this fill, not the first
+
+    def test_a_falling_negative_gamma_day_refuses_once_a_stretch(
+        self, monkeypatch, state, market_open,
+    ):
+        trader, tracker, tape, rooms = self._only(monkeypatch)
+        why = {"now": "the day is down and net gamma is negative"}
+        monkeypatch.setattr(type(trader), "_down_negative_gamma", lambda self, *a: why["now"])
+        for _ in range(3):
+            self._cycle(trader, tracker, tape, state, 106.0)
+        assert not _buys(tracker)
+        (said,) = _texts(state, "Not buying yet")
+        assert said.startswith("Next2h's entry passes at the")
+        why["now"] = None
+        self._cycle(trader, tracker, tape, state, 106.0)
+        assert len(_buys(tracker)) == 1
+
+    @pytest.mark.parametrize("kwargs, flat, held", [
+        ({}, {"sell"}, {"sell"}),
+        ({"sell_gain_k": 0.2}, set(), {"sell"}),
+        ({"scale_in": True, "position_pct": 40.0, "stop_gain_fraction": 0.0, "buy_step_k": 0.1},
+         {"sell"}, {"buy", "sell"}),
+    ])
+    def test_only_levels_that_rest_are_recorded(
+        self, monkeypatch, state, market_open, kwargs, flat, held,
+    ):
+        """What the chart draws and the read line quotes."""
+        trader, tracker, tape, rooms = self._only(monkeypatch, ratio=0.5, **kwargs)
+
+        def rest():
+            row = trader.plan["history"][-1]
+            said = [e["text"] for e in state.agent_log if e.get("type") == "analysis"][-1]
+            resting = {side for side in ("buy", "sell") if row[side] is not None}
+            assert {side for side in ("buy", "sell") if f"· {side} $" in said} == resting
+            return resting
+
+        self._cycle(trader, tracker, tape, state, 106.0)
+        assert rest() == flat
+        rooms.ratio = 1.5
+        self._cycle(trader, tracker, tape, state, 106.0)
+        assert len(_buys(tracker)) == 1
+        self._cycle(trader, tracker, tape, state, 105.9)
+        assert rest() == held
+
+    def test_a_restart_continues_the_ladder(self, monkeypatch, state, market_open):
+        trader, tracker, tape, rooms = self._only(
+            monkeypatch, scale_in=True, position_pct=40.0, stop_gain_fraction=0.0, buy_step_k=0.1,
+        )
+        self._cycle(trader, tracker, tape, state, 106.0)
+        trader.publish_memory(state)
+        again = at.build_trader(trader.config, BUNDLE)
+        self._cycle(again, tracker, tape, state, 105.5)
+        assert again.plan["buy_level"] == pytest.approx(105.0)
+        self._cycle(again, tracker, tape, state, 104.8)
+        assert len(_buys(tracker)) == 2
+
+    def test_only_a_gated_model_has_it(self):
+        assert config(next2h_only=True).next2h_only
+        plain = dayrange_config(next2h_only=True)
+        assert plain.next2h_only is False
+        assert config_signature(plain) == config_signature(dayrange_config())
+
+    def test_the_signature_says_so_and_drops_what_is_not_read(self):
+        off, on = config(), config(next2h_only=True)
+        assert "anyprice" not in config_signature(off) and "(buy=H-0.75A," in config_signature(off)
+        signed = config_signature(on)
+        assert "(buy=any,gain=0.65A," in signed and ",rr=1.1,anyprice" in signed
+        # The buy distance is one end of the gain the stop is a share of ...
+        assert signed != config_signature(replace(on, buy_k=0.8))
+        # ... and nothing at all with no stop, or with the sell above the fill.
+        for rest in ({"stop_gain_fraction": 0.0}, {"sell_gain_k": 0.3}):
+            a, b = replace(on, **rest), replace(on, **rest, buy_k=0.8)
+            assert config_signature(a) == config_signature(b) and not a.reads_buy_k
+        rearm = {"breach_update": "brownian", "breach_rearm": True}
+        assert ",rearm" in config_signature(replace(off, **rearm))
+        assert ",rearm" not in config_signature(replace(on, **rearm))
+
+    def test_the_settings_name_it(self):
+        def rows(c):
+            return {setting: value for _, setting, value in at.config_settings(c)}
+
+        off, on = rows(config(limit_entry=True)), rows(config(limit_entry=True, next2h_only=True))
+        assert (off[at.NEXT2H_ONLY_LABEL], on[at.NEXT2H_ONLY_LABEL]) == ("no", "yes")
+        assert on["Buy distance"] == "no buy level; 0.75 × ADR only sizes the stop"
+        assert (off["Buy order"], on["Buy order"]) == ("limit at the buy level", "market")
+        assert at.NEXT2H_ONLY_LABEL not in rows(dayrange_config())
+
+    @pytest.mark.parametrize("kwargs", [{}, {"sell_gain_k": 0.2}])
+    def test_no_line_quotes_a_buy_level(self, monkeypatch, state, market_open, kwargs):
+        """The opening line, the forecast's, and a breach's: none of them names
+        a level nothing buys at."""
+        trader, tracker, tape, rooms = self._only(
+            monkeypatch, ratio=0.5, breach_update="shift", **kwargs,
+        )
+        self._cycle(trader, tracker, tape, state, 106.0)
+        self._cycle(trader, tracker, tape, state, 113.0)            # through the predicted high
+        armed = at._armed_summary(trader.config, apple_models.get(KEY), BUNDLE)
+        lines = [e["text"] for e in state.agent_log] + [armed]
+        assert _texts(state, "forecast updated at")
+        assert not [t for t in lines if "buy $" in t or "Buy at $" in t or "both levels" in t]
+        assert "It waits for no price" in armed and "rests a sell" in armed
+
+    def test_it_comes_with_a_switch_of_model_and_with_its_configuration(
+        self, monkeypatch, state, market_open,
+    ):
+        highlow = dayrange_config(momentum_confirmation_bars=3, negative_momentum_bars=0)
+        trader = TestSwitchingModel()._switch(monkeypatch, state, highlow, config(next2h_only=True))
+        assert trader.config.next2h_only
+        assert _texts(state, "and nothing else: the buy level is skipped")
+        trader = TestSwitchingModel()._switch(monkeypatch, state, config(next2h_only=True), highlow)
+        assert (trader.config.model_key, trader.config.next2h_only) == (HIGHLOW, False)
+
+        assert at.gate_only_for("MU", KEY) is False
+        base_configs.set_base(asdict(AppleTraderConfig(ticker="MU", model_key=KEY, next2h_only=True)))
+        assert at.gate_only_for("MU", KEY) and at.default_config("MU", KEY).next2h_only
+        assert not at.gate_only_for("MU", HIGHLOW)
+
+    def test_a_record_from_before_it_reads_as_off(self):
+        from simlab.rule_agents import _apple_from_record
+
+        record = {k: v for k, v in asdict(config()).items() if k != "next2h_only"}
+        assert _apple_from_record(record) == config()
+
+    def test_the_form_has_a_box_for_it(self, form):
+        app = TestForm()._pick(form)
+        box = app.checkbox(key=f"t_next2h_only_{KEY}_AAPL")
+        assert box.label == at.NEXT2H_ONLY_LABEL and box.value is False
+        app.number_input(key=f"t_buy_k_{KEY}_AAPL").set_value(0.8).run()
+        app.checkbox(key=f"t_next2h_only_{KEY}_AAPL").check().run()
+        assert not app.exception, app.exception
+        out = app.session_state["out"]
+        assert (out.next2h_only, out.buy_k) == (True, 0.8)          # the distance is kept
+        app.selectbox(key="t_model_AAPL").select(HIGHLOW).run()
+        assert not [c for c in app.checkbox if c.label == at.NEXT2H_ONLY_LABEL]
+        assert app.session_state["out"].next2h_only is False
+
+    def test_orchestra_sets_it_per_pair(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        pairs = [f"MU:{KEY}", f"AMD:{KEY}", "AAPL:highlow"]
+        app = AppTest.from_function(_orchestra_form, default_timeout=30)
+        app.session_state["o_pairs"] = pairs
+        app.run()
+        app.checkbox(key=f"o_next2h_only_{KEY}_MU").check().run()
+        assert not app.exception, app.exception
+        race = app.session_state["out"]
+        racers = {r.ticker: r for r in race.racers}
+        assert {t: r.next2h_only for t, r in racers.items()} == {
+            "MU": True, "AMD": False, "AAPL": False,
+        }
+        signed, rules = orchestra.orchestra_signature(race).split("](")
+        assert signed.count("/anyprice") == 1 and "anyprice" not in rules
+        assert orchestra.racer_terms(racers["MU"]).startswith("no buy level, sell")
+        assert "any price under" in orchestra._how_pairs_read(race.racers)
+
+        Rooms(monkeypatch)
+        runner = orchestra.build_orchestra(race, {key: BUNDLE for key in pairs})
+        trader = runner.by_key[pairs[0]].trader
+        trader.gate, trader.gate_minute, trader.last_close = {"ratio": 0.91}, 100, 101.0
+        trader.plan = {"buy_level": 100.0, "sell_level": 105.0, "level_unit": 2.0,
+                       "unrested": ("buy",)}
+        row = next(r for r in runner.board() if r["ticker"] == "MU")
+        assert (row["buy"], row["to_buy"], row["sell"], row["ratio"]) == (None, None, 105.0, 0.91)
+        trader.last_close = 105.0
+        assert next(r for r in runner.board() if r["ticker"] == "MU")["status"] == (
+            "at or above its sell level"
+        )
+
+    def test_a_race_offers_its_buy_like_any_other(self, monkeypatch, state, market_open):
+        """The race line names its ratio, since it has no level to be near."""
+        said = []
+        monkeypatch.setattr(orchestra, "_log", lambda state, entry: said.append(entry["text"]))
+        Rooms(monkeypatch)
+        race = orchestra.build_orchestra_config(
+            [f"MU:{KEY}"], AppleTraderConfig(), {f"MU:{KEY}": {"next2h_only": True}},
+        )
+        runner = orchestra.build_orchestra(race, {f"MU:{KEY}": BUNDLE})
+        trader = runner.by_key[f"MU:{KEY}"].trader
+        trader.gate, trader.gate_minute, trader.last_close = {"ratio": 0.91}, 100, 101.0
+        trader.last_bar_ts = Tape.OPEN
+        trader.plan = {"buy_level": 100.0, "sell_level": 105.0, "level_unit": 2.0,
+                       "unrested": ("buy",)}
+        runner._race_line(state)
+        assert said and "MU · HiLo Next ratio 0.910 vs entry 0.933" in said[-1]
+        assert "vs buy" not in said[-1]
+
+    def test_the_chart_draws_the_sell_alone(self):
+        when = [Tape.OPEN + at.timedelta(minutes=m) for m in range(3)]
+        rows = [{"t": t, "buy": None, "sell": 109.0} for t in when]
+        how = mo._resting_how(config(next2h_only=True))
+        (sell,) = mo._resting_items(rows, how, when[0], when[-1])
+        assert (sell["kind"], sell["label"], sell["value"]) == ("level", "Sell level", 109.0)
+        assert "no buy level" in sell["note"]
+        rows[1]["buy"] = 105.0                                      # an add's, while it can be made
+        buy, sell = mo._resting_items(rows, how, when[0], when[-1])
+        assert (buy["kind"], buy["label"]) == ("path", "Buy level")
+        assert [v == v for v in buy["values"]] == [False, True, False]
+
+    def test_tuning_can_sweep_it(self):
+        assert "next2h_only" in tuning.axes_for(KEY, tuning.SWEEPABLE)
+        assert "next2h_only" not in tuning.axes_for(HIGHLOW, tuning.SWEEPABLE)
+        assert "next2h_only" not in tuning.axes_for(NEXT2H, tuning.SWEEPABLE)
+        found, refused = tuning.expand(
+            config(stop_gain_fraction=0.0),
+            [{"name": "buy_k", "values": [0.6, 0.7]}, {"name": "next2h_only", "values": [False, True]}],
+        )
+        assert not refused
+        # Two buy levels, and one entry without: the distance does nothing there.
+        assert [(c.buy_k, c.next2h_only) for c in found] == [(0.6, False), (0.6, True), (0.7, False)]
 
 
 class TestTheExits:

@@ -312,6 +312,10 @@ _APPLE_LEGACY = {
     "breach_reach_k": 1.0,
     "breach_decay": False,
     "breach_rearm": False,
+    # And HiLo Next bought only at its buy level (before 2026-12-25).
+    "next2h_only": False,
+    # And Next2h had no stop loss under the fill (before 2026-12-27).
+    "next2h_adr_stop_k": 0.0,
 }
 
 

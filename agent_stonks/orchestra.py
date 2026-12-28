@@ -54,7 +54,9 @@ cash:
   does: the live loop stops the agent and only ▶ Start re-arms it. A
   GoodMoments stop does not stand anything down -- its own rules pause that
   pair's entries for 15 bars, as they do on Apple Trader -- and neither does a
-  Next2h one: that pair decides again on the same bar.
+  Next2h one: that pair decides again on the next bar (a stop on a bar that
+  would still buy does not sell at all, `Next2hTrader._renew`). Its stop loss
+  in ADRs, when it has one, pauses that pair for 15 bars too.
 
   Until 2026-10-27 any pair's stop-out ended the whole run, and in a replay
   closed every pair's entries for the rest of that session
@@ -79,8 +81,8 @@ its pair's base, or the shipped defaults -- and Orchestra sets only the
 numbers that matter most (`SIGNAL_PAIR_FIELDS`): the edge a buy needs, the
 take, the stop and its momentum confirmation, and on the hybrid HighLow's
 buy distance. A Next2h pair likewise keeps its own configuration, and
-Orchestra sets all four of its rule's numbers (`ROOM_PAIR_FIELDS`): how much
-more room up than down a buy needs, the take, the stop and the clock. Its
+Orchestra sets all five of its rule's numbers (`ROOM_PAIR_FIELDS`): how much
+more room up than down a buy needs, the take, the stop, the stop loss and the clock. Its
 clock is its own, so it ignores Orchestra's time limit.
 
 Split: every pair at once, each on its own share
@@ -139,6 +141,7 @@ from .apple_trader import AppleTraderConfig, TraderSlot
 from .config import (
     APPLE_TRADER_CYCLE_SEC,
     APPLE_TRADER_GM_COOLDOWN_BARS,
+    APPLE_TRADER_NEXT2H_ADR_STOP_PAUSE_BARS,
     APPLE_TRADER_GM_LAST_ENTRY_MINUTE,
     APPLE_TRADER_TUNED_LEVELS,
     LEVEL_UNIT_TOKENS,
@@ -176,14 +179,17 @@ STRATEGIES = (
 DAYRANGE_PAIR_FIELDS = ("buy_k", "sell_k", "stop_gain_fraction", "momentum_confirmation_bars")
 # The same on a day-range racer whose buys Next2h allows (`apple_models.gate_of`,
 # HiLo Next): its entry in place of the momentum confirmation, which it has not.
-GATED_PAIR_FIELDS = ("buy_k", "sell_k", "stop_gain_fraction", "next2h_rr")
+# and whether that entry is all a buy needs, with no buy level.
+GATED_PAIR_FIELDS = ("buy_k", "sell_k", "stop_gain_fraction", "next2h_rr", "next2h_only")
 # The fields a day-range racer need not share with the others. Orchestra is
 # one rule set over several instruments, not several rule sets: the pair
 # (ticker, model) and its own numbers are the racer's, and everything else is
 # Orchestra's. The circuit breaker is one setting for every pair since
 # 2026-10-26 (the user's request), but a record from before it has one per
 # pair, which still replays.
-PER_RACER_FIELDS = ("ticker", "model_key", "min_win_k", "next2h_rr") + DAYRANGE_PAIR_FIELDS
+PER_RACER_FIELDS = (
+    "ticker", "model_key", "min_win_k", "next2h_rr", "next2h_only"
+) + DAYRANGE_PAIR_FIELDS
 # The fields every racer must share, whatever its rule set: Orchestra's sizing,
 # its closing flatten, its time limit (one for every pair, the user's request
 # of 2026-11-02), the sessions it sits out, the no-buy rule on a falling,
@@ -201,12 +207,17 @@ SIGNAL_PAIR_FIELDS = ("gm_enter", "gm_take_k", "gm_stop_k", "gm_confirm_bars")
 HYBRID_PAIR_FIELDS = SIGNAL_PAIR_FIELDS + ("buy_k",)
 # What Orchestra sets on a Next2h racer, over its pair's own
 # configuration: its whole rule -- the room up a buy needs as a multiple of the
-# room down, the take and the stop as multiples of the two, and the clock.
-ROOM_PAIR_FIELDS = ("next2h_rr", "next2h_take_k", "next2h_stop_k", "next2h_hold_minutes")
+# room down, the take and the stop as multiples of the two, the stop loss in ADRs and
+# the clock.
+ROOM_PAIR_FIELDS = (
+    "next2h_rr", "next2h_take_k", "next2h_stop_k", "next2h_adr_stop_k", "next2h_hold_minutes",
+)
 # GoodMoments5 uses two absolute probabilities and two distances in ADR.
 BARRIER_PAIR_FIELDS = ("gm5_enter", "gm5_exit", "gm5_take_k", "gm5_stop_k")
 # The pair numbers counted in whole bars or minutes rather than in units.
 _WHOLE_FIELDS = ("momentum_confirmation_bars", "gm_confirm_bars", "next2h_hold_minutes")
+# And the one that is a switch.
+_SWITCH_FIELDS = ("next2h_only",)
 
 
 def _strategy_of(config_or_key) -> "str | None":
@@ -262,7 +273,10 @@ def pair_fields(model_key: str) -> "tuple[str, ...]":
 def _pair_numbers(model_key: str, numbers: "dict | None") -> dict:
     """The pair numbers in `numbers` this model's racer is given, typed."""
     return {
-        name: int(value) if name in _WHOLE_FIELDS else float(value)
+        name: (
+            bool(value) if name in _SWITCH_FIELDS
+            else int(value) if name in _WHOLE_FIELDS else float(value)
+        )
         for name, value in (numbers or {}).items() if name in pair_fields(model_key)
     }
 
@@ -632,6 +646,7 @@ def build_orchestra_config(
         }
         if is_gated(key):
             own["next2h_rr"] = at.gate_entry_for(ticker, model_key)
+            own["next2h_only"] = at.gate_only_for(ticker, model_key)
         own.update(_pair_numbers(model_key, levels.get(key)))
         racers.append(replace(base, ticker=ticker, model_key=model_key, **own))
     return OrchestraConfig(
@@ -656,7 +671,8 @@ def orchestra_signature(race: OrchestraConfig) -> str:
     the shared rules (`confirm=3b`, `stop=E-0.5G`) while every pair has the
     same one -- every record from before they were set per pair -- and
     otherwise on each pair that has one ("/conf3b", "/stop0.5G"). Next2h's
-    entry is always signed on the HiLo Next pair it is for ("/rr0.9"). The rules
+    entry is always signed on the HiLo Next pair it is for ("/rr0.9", and
+    "/rr0.9/anyprice" where it is all a buy needs). The rules
     are then read off the first pair that has the ones that differ, so what
     they drive -- the take, the stop under the fill on a ladder -- is in them.
 
@@ -689,6 +705,7 @@ def orchestra_signature(race: OrchestraConfig) -> str:
                     if own_confirmation and r.momentum_confirmation_bars else ""
                 )
                 + (f"/rr{r.next2h_rr:g}" if is_gated(r) else "")
+                + ("/anyprice" if r.next2h_only else "")
                 + (_stop_token(r) if own_stop else "")
             )
         return token + (f"={race.budget_pct[racer_key(r)]:g}%" if race.split else "")
@@ -701,14 +718,16 @@ def orchestra_signature(race: OrchestraConfig) -> str:
     # but a GoodMoments pair does.
     first = max(
         ranged,
+        # One with a buy level before one without, whose signature leaves out
+        # what only a buy level reads.
         key=lambda r: (own_confirmation and bool(r.momentum_confirmation_bars))
-        + (own_stop and r.has_stop),
+        + (own_stop and r.has_stop) + (not r.next2h_only),
         default=next((r for r in race.racers if r.strategy == apple_models.STRATEGY_PROBABILITY), race.racers[0]),
     )
     single = at.config_signature(first)
     rules = single[single.index("size="):-1]
     rules = re.sub(r",min_win=[^,)]*", "", rules)
-    rules = re.sub(r",rr=[^,)]*", "", rules)
+    rules = re.sub(r",rr=[^,)]*(,anyprice)?", "", rules)
     if own_confirmation:
         rules = re.sub(r",confirm=\d+b", "", rules)
     if own_stop:
@@ -736,13 +755,20 @@ def racer_terms(config: AppleTraderConfig) -> str:
     """A racer's own numbers, as the log's opening line lists them."""
     if not is_signal(config):
         return (
-            f"buy {config.buy_k:g} / sell {config.sell_k:g} × {config.unit_phrase}, "
+            (
+                f"no buy level, sell {config.sell_k:g} × {config.unit_phrase}, "
+                if config.next2h_only
+                else f"buy {config.buy_k:g} / sell {config.sell_k:g} × {config.unit_phrase}, "
+            )
             + (
-                f"stop {config.stop_gain_fraction:g} × the predicted gain"
-                if config.stop_gain_fraction else "no stop"
+                "no stop" if not config.stop_gain_fraction
+                else f"stop {round(config.stop_gain_fraction * config.target_gain_k, 3):g} × "
+                f"{config.unit_phrase}" if config.next2h_only
+                else f"stop {config.stop_gain_fraction:g} × the predicted gain"
             )
             + ", " + (
-                f"buys need Next2h's room up at least {config.next2h_rr:g} × the room down"
+                f"buys need {'only ' if config.next2h_only else ''}Next2h's room up at least "
+                f"{config.next2h_rr:g} × the room down"
                 if is_gated(config) else _confirmation_terms(config.momentum_confirmation_bars)
             )
         )
@@ -757,6 +783,8 @@ def racer_terms(config: AppleTraderConfig) -> str:
             + (f"{config.next2h_take_k:g} × the room up" if config.next2h_take_k else "off")
             + " / stop "
             + (f"{config.next2h_stop_k:g} × the room down" if config.next2h_stop_k else "off")
+            + (f", stop loss {config.next2h_adr_stop_k:g} ADR under the fill"
+               if config.next2h_adr_stop_k else "")
             + f", out after {config.next2h_hold_minutes} min"
         )
     take = f"{config.gm_take_k:g}" if config.gm_take_k else "off"
@@ -1502,7 +1530,9 @@ class Orchestra:
                     rr = float(racer.config.next2h_rr)
             close = trader.last_close
             unit = float(plan.get("level_unit") or 0.0)
-            buy = plan.get("buy_level")
+            unrested = plan.get("unrested") or ()
+            buy = None if "buy" in unrested else plan.get("buy_level")
+            sell = None if signal or "sell" in unrested else plan.get("sell_level")
             rows.append({
                 "key": racer.key,
                 "label": racer.label,
@@ -1513,7 +1543,7 @@ class Orchestra:
                 "status": self._status(racer),
                 "close": close,
                 "buy": None if buy is None else float(buy),
-                "sell": None if plan.get("sell_level") is None or signal else float(plan["sell_level"]),
+                "sell": None if sell is None else float(sell),
                 "to_buy": (
                     (close - float(buy)) / unit
                     if close is not None and buy is not None and unit > 0 else None
@@ -1572,6 +1602,14 @@ class Orchestra:
             last = at._next2h().LAST_DECISION if is_gated(racer.config) else None
             if last is not None and (getattr(trader, "gate_minute", None) or 0) > last:
                 return f"no new entries after {at._session_clock(last)}"
+            if (
+                getattr(racer.config, "next2h_only", False)
+                and not racer.config.sells_above_fill
+                and trader.last_close is not None
+                and trader.last_close >= float(plan["sell_level"])
+            ):
+                # Its buys wait for no price but this one (`_over_the_sell`).
+                return "at or above its sell level"
         waits = self._waits_on(racer.key)
         if waits is not None:
             kind, what = waits
@@ -1615,8 +1653,12 @@ class Orchestra:
             (row for row in racing if row["kind"] == "signal" and row["edge"] is not None),
             key=lambda row: row["entry"] - row["edge"],
         )
+        # A HiLo Next pair with no buy level waits on its ratio alone, like a
+        # Next2h one.
         rooms = sorted(
-            (row for row in racing if row["kind"] == "room" and row["ratio"] is not None),
+            (row for row in racing if row["ratio"] is not None and (
+                row["kind"] == "room" or (row["kind"] == "levels" and row["buy"] is None)
+            )),
             key=lambda row: row["rr"] - row["ratio"],
         )
         parts = []
@@ -1887,7 +1929,8 @@ def _how_pairs_read(kept: "list[AppleTraderConfig]", split: bool = False) -> str
     asking Next2h too), each GoodMoments pair's edge at every bar, each Next2h pair's rooms at every bar to 13:59."""
     kinds = {
         "day-range": [c for c in kept if not is_signal(c) and not is_gated(c)],
-        "HiLo Next": [c for c in kept if is_gated(c)],
+        "HiLo Next": [c for c in kept if is_gated(c) and not c.next2h_only],
+        "HiLo Next (no buy level)": [c for c in kept if c.next2h_only],
         "GoodMoments": [c for c in kept if c.strategy == apple_models.STRATEGY_PROBABILITY],
         "GoodMoments5": [c for c in kept if is_barrier(c)],
         "Next2h": [c for c in kept if is_room(c)],
@@ -1897,6 +1940,10 @@ def _how_pairs_read(kept: "list[AppleTraderConfig]", split: bool = False) -> str
         "HiLo Next": (
             "forecasts its own session at 9:35, rests its own levels and buys there only while "
             "Next2h sees enough room up"
+        ),
+        "HiLo Next (no buy level)": (
+            "forecasts its own session at 9:35 for its sell level, and buys at any price under "
+            "it once Next2h sees enough room up"
         ),
         "GoodMoments": "reads its own edge at the close of every bar",
         "GoodMoments5": "reads its barrier probability for one entry per day",
@@ -1927,7 +1974,12 @@ def _signal_stop_terms(kept: "list[AppleTraderConfig]") -> str:
             f"a GoodMoments stop pauses only that pair, for {APPLE_TRADER_GM_COOLDOWN_BARS} bars"
         )
     if any(is_room(c) for c in kept):
-        notes.append("a Next2h stop pauses nothing: that pair decides again on the same bar")
+        notes.append("a Next2h stop pauses nothing: that pair may buy again from the next bar")
+    if any(is_room(c) and c.next2h_adr_stop_k for c in kept):
+        notes.append(
+            "a Next2h stop loss pauses only that pair, for "
+            f"{APPLE_TRADER_NEXT2H_ADR_STOP_PAUSE_BARS} bars"
+        )
     return f" ({'; '.join(notes)})." if notes else "."
 
 

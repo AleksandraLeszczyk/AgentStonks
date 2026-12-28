@@ -135,6 +135,9 @@ class TestSweepVocabulary:
             for option in choice.options:
                 # The legacy zone trigger always carried its length.
                 extra = {"zone_min_bars": 20} if name == "take_trigger" else {}
+                # Only a model judged on Next2h's entry can skip its buy level.
+                if name == "next2h_only":
+                    extra = {"model_key": "hilo_next"}
                 assert getattr(AppleTraderConfig(**{name: option}, **extra), name) == option
 
     def test_every_option_has_a_label(self):

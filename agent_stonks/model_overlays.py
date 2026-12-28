@@ -1392,6 +1392,12 @@ def _trader_levels_items(
             "forecast yet, so there is nothing resting."
         )
 
+    if all(row["buy"] is None and row["sell"] is None for row in [*levels, *(after or [])]):
+        return [], (
+            f"{overlay.label}: this configuration buys on Next2h's entry alone and sells above "
+            "the fill, so nothing rests until it buys."
+        )
+
     how = _resting_how(config)
     # Only while a position is open: the stop hangs under the actual fill, so
     # before a buy there is none, and a walk (which fills nothing) never has one.
@@ -1423,6 +1429,12 @@ def _resting_how(config) -> str:
     model = (
         f" ({_HIGHLOW_NAMES[config.model_key]})" if config.model_key in _HIGHLOW_NAMES else ""
     )
+    if getattr(config, "next2h_only", False):
+        return "no buy level (buys go by Next2h's entry alone), sell " + (
+            f"{config.sell_gain_k:g} × the {config.sell_unit_phrase} above the fill"
+            if config.sell_gain_k
+            else f"{config.sell_k:g} × the {config.unit_phrase} under the predicted high{model}"
+        )
     if getattr(config, "sell_gain_k", 0.0):
         return (
             f"buy {config.buy_k:g} × the {config.unit_phrase} under the predicted high{model}, "
@@ -1445,10 +1457,25 @@ def _resting_items(
     neither moves, a stepped band when they do (`_trader_levels_items`).
     `idle` draws them gray, as what the agent would rest -- it is not running.
     `since` and `until` say in the band's note when its first and last rows
-    were."""
+    were. A side with no price on some bar (None: a run with no buy level has
+    one only for its next add) is drawn on its own, over the bars it has one."""
     buys = [row["buy"] for row in rows]
     sells = [row["sell"] for row in rows]
     color = MODEL_OVERLAY_COLORS["trader_idle" if idle else TRADER_LEVELS_KEY]
+    if None in buys or None in sells:
+        items = []
+        for name, prices, dash in (("Buy level", buys, "dash"), ("Sell level", sells, "dashdot")):
+            rested = [v for v in prices if v is not None]
+            if not rested:
+                continue
+            note = ("not running, so where it would rest it: " if idle else "") + how
+            items.append(
+                _level(TRADER_LEVELS_KEY, name, rested[0], color, dash=dash, note=note, x0=x0, x1=x1)
+                if len(rested) == len(prices) and min(rested) == max(rested)
+                else _path(TRADER_LEVELS_KEY, name, [row["t"] for row in rows], prices, color,
+                           dash=dash, step=True, note=note)
+            )
+        return items
     if min(buys) == max(buys) and min(sells) == max(sells):
         whose = "where Apple Trader would rest its {} — it is not running" if idle \
             else "Apple Trader's resting {}"
@@ -1599,6 +1626,16 @@ def _signal_trader_items(
             TRADER_LEVELS_KEY, "Stop level", stamps, stops,
             MODEL_OVERLAY_COLORS["trader_stop"], step=True,
             note=f"{stop_note}, while a position is open",
+        ))
+    losses = [row.get("adr_stop") for row in rows]  # Next2h's stop loss
+    if any(v is not None for v in losses):
+        items.append(_path(
+            TRADER_LEVELS_KEY, "Stop loss", stamps, losses,
+            MODEL_OVERLAY_COLORS["trader_stop"], dash="dash", step=True,
+            note=(
+                f"Apple Trader's stop loss, {getattr(config, 'next2h_adr_stop_k', 0):g} ADR under "
+                "the fill: it sells whatever the forecast says"
+            ),
         ))
     return items, ""
 
@@ -1856,7 +1893,8 @@ def _next2h_range_items(result: dict) -> "tuple[list[dict], str]":
     """The next two hours' forecast high and low from each bar's price, and a ▲ at
     the first bar of each run where the room up is at least the entry's multiple
     of the room down -- where a flat run on Next2h buys (a held one waits for its
-    exit), and one on HiLo Next may, if the price is at its buy level."""
+    exit), and one on HiLo Next may, if the price is at its buy level -- or
+    anywhere under its sell level, when it has none (`next2h_only`)."""
     overlay = OVERLAYS[NEXT2H_RANGE_KEY]
     if result["problem"]:
         return [], f"{overlay.label}: {result['problem']}"

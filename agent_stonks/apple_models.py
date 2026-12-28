@@ -77,7 +77,8 @@ named X" and never branch on which one they got.
                      stop, the takes and every breaker are HighLow's; a buy at
                      the buy level also needs Next2h's room up to be at least
                      `next2h_rr` times the room down at that bar's close
-                     (`AppleModel.gate_of`). Its bundle is HighLow's with
+                     (`AppleModel.gate_of`) -- or, with `next2h_only`, is made
+                     on that alone, at market, with no buy level. Its bundle is HighLow's with
                      Next2h's under `NEXT2H_KEY`, and `DayRangeTrader` trades
                      it, reading the gate where the momentum table was.
 

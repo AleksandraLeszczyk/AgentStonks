@@ -718,6 +718,7 @@ _SHORT_FIELD_LABELS = {
     "breach_reach_k": "reach",
     "breach_decay": "decay",
     "breach_rearm": "rearm",
+    "next2h_only": "skip buy level",
     "level_unit": "unit",
     "contain_range": "contain",
     "breach_exit": "breach exit",

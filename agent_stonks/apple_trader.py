@@ -93,6 +93,8 @@ from .config import (
     APPLE_TRADER_NEXT2H_RULES_BY_TICKER,
     APPLE_TRADER_NEXT2H_RR,
     APPLE_TRADER_NEXT2H_STOP_K,
+    APPLE_TRADER_NEXT2H_ADR_STOP_K,
+    APPLE_TRADER_NEXT2H_ADR_STOP_PAUSE_BARS,
     APPLE_TRADER_NEXT2H_TAKE_K,
     APPLE_TRADER_FLATTEN_BEFORE_CLOSE_MIN,
     APPLE_TRADER_HOLD_MIN_GAIN_K,
@@ -406,6 +408,15 @@ def gate_entry_for(ticker: str, model_key: "str | None" = None) -> float:
     symbol = (ticker or DEFAULT_TICKER).strip().upper()
     entry = _base_number(model_key, symbol, "next2h_rr")
     return _gate_model_entry(symbol, str(model_key or APPLE_TRADER_MODEL)) if entry is None else entry
+
+
+def gate_only_for(ticker: str, model_key: "str | None" = None) -> bool:
+    """Whether a run of a gated day-range model (HiLo Next) starts out buying on
+    that entry alone, with no buy level (`AppleTraderConfig.next2h_only`): only
+    where the pair's own current configuration says so."""
+    symbol = (ticker or DEFAULT_TICKER).strip().upper()
+    record, _ = base_record(model_key, symbol)
+    return bool((record or {}).get("next2h_only")) and apple_models.gate_of(model_key) is not None
 
 
 def _tuned(table: dict, model_key: "str | None", symbol: str):
@@ -954,10 +965,22 @@ class AppleTraderConfig:
     # The entry: the forecast room up (log of the next two hours' high over the
     # close) at least this many times the room down.
     next2h_rr: float = APPLE_TRADER_NEXT2H_RR
+    # HiLo Next without the buy level (2026-12-25): flat, any bar Next2h's entry
+    # passes on is bought, at market, wherever the price is under the sell
+    # level (`DayRangeTrader._may_buy`). An add still has to be lower -- one
+    # `buy_step_k` under the last fill -- and `buy_k` is left sizing the stop.
+    # False on every other model, whatever a shared form handed over, and what
+    # every record made before it replays as.
+    next2h_only: bool = False
     # The take over the decision bar's close, as a share of the room up, and
     # the stop under it, in multiples of the room down. 0 switches either off.
     next2h_take_k: float = APPLE_TRADER_NEXT2H_TAKE_K
     next2h_stop_k: float = APPLE_TRADER_NEXT2H_STOP_K
+    # The stop loss: this many ADRs under the fill, whatever the forecast says -- it
+    # sells while the buy condition is still on, which the stop above does not
+    # (`Next2hTrader._adr_stop`). 0 is off, and what every record made before it
+    # (2026-12-27) replays as.
+    next2h_adr_stop_k: float = APPLE_TRADER_NEXT2H_ADR_STOP_K
     # Out this many minutes after the decision when neither level closed it:
     # the forecasts' own horizon, 120.
     next2h_hold_minutes: int = APPLE_TRADER_NEXT2H_HOLD_MINUTES
@@ -990,6 +1013,9 @@ class AppleTraderConfig:
                     f"replays under and cannot be set on {self.model_key}, whose entries "
                     "Next2h decides"
                 )
+        else:
+            self.next2h_only = False
+        self.next2h_only = bool(self.next2h_only)
         for name in (
             "stop_k", "stop_gain_fraction", "momentum_drop", "momentum_fade_bars",
             "negative_momentum_bars", "hold_min_gain_k", "min_win_k", "max_fall_k",
@@ -1234,6 +1260,12 @@ class AppleTraderConfig:
                     f"{name} {getattr(self, name)!r} is a multiple of a forecast distance and "
                     "cannot be negative (0 switches it off)"
                 )
+        self.next2h_adr_stop_k = float(self.next2h_adr_stop_k)
+        if not (math.isfinite(self.next2h_adr_stop_k) and self.next2h_adr_stop_k >= 0):
+            raise ValueError(
+                f"next2h_adr_stop_k {self.next2h_adr_stop_k!r} is a distance under the fill in "
+                "ADRs and cannot be negative (0 switches it off)"
+            )
         if (float(self.next2h_hold_minutes) != int(self.next2h_hold_minutes)
                 or not 1 <= int(self.next2h_hold_minutes) <= 390):
             raise ValueError(
@@ -1344,9 +1376,27 @@ class AppleTraderConfig:
         """Whether there is anywhere lower for an add to rest.
 
         Always under a fixed step. Under the half-way rule only while `buy_k`
-        is above the bottom of the range, since every rung is half-way to it.
+        is above the bottom of the range, since every rung is half-way to it --
+        and never without a buy level (`next2h_only`), which has no first rung
+        to halve from.
         """
-        return bool(self.buy_step_k) or float(self.buy_k) < 1.0
+        return bool(self.buy_step_k) or (float(self.buy_k) < 1.0 and not self.next2h_only)
+
+    @property
+    def rearms(self) -> bool:
+        """Whether `breach_rearm` means anything here: something moves the
+        range, and there is a buy level for it to move onto the price."""
+        return self.breach_rearm and self.range_can_move and not self.next2h_only
+
+    @property
+    def reads_buy_k(self) -> bool:
+        """Whether the buy distance decides anything. Without a buy level
+        (`next2h_only`) it is only one end of the predicted gain, which the
+        stop is a share of -- and not even that with the sell above the fill."""
+        return not self.next2h_only or bool(
+            not self.sells_above_fill
+            and (self.stop_gain_fraction or self.take_min_gain_fraction)
+        )
 
     @property
     def fall_bars(self) -> int:
@@ -1549,7 +1599,8 @@ def _entry_rule_change(old: "AppleTraderConfig", new: "AppleTraderConfig") -> st
     if apple_models.gate_of(new.model_key) is not None:
         return (
             f" Buys now need Next2h's room up at least {new.next2h_rr:g} × the room down, in "
-            "place of the momentum confirmation."
+            "place of the momentum confirmation"
+            + (", and nothing else: the buy level is skipped." if new.next2h_only else ".")
         )
     return " Next2h no longer decides on buys; " + (
         f"the momentum confirmation over {new.momentum_confirmation_bars} bars does."
@@ -1563,6 +1614,13 @@ def _distance_change(old: AppleTraderConfig, new: AppleTraderConfig) -> str:
     sell stays in the same form, both forms spelled out when it switches."""
     unit = new.unit_phrase
     text = f"buy {old.buy_k:g} → {new.buy_k:g} × {unit} under the predicted high, sell "
+    if new.next2h_only:
+        # No buy level: what a new distance changes is the next buy's stop.
+        text = (
+            f"buy distance {old.buy_k:g} → {new.buy_k:g} × {unit} ("
+            + ("it only sizes the next buy's stop" if new.reads_buy_k else "nothing reads it")
+            + "), sell "
+        )
     if old.sells_above_fill != new.sells_above_fill or old.sell_unit != new.sell_unit:
         return text + f"{sell_phrase(old)} → {sell_phrase(new)}"
     if new.sells_above_fill:
@@ -1741,6 +1799,10 @@ def config_signature(config: "AppleTraderConfig | None" = None) -> str:
     # Next2h's entry, in its own signature's token, on a model that asks it.
     if apple_models.gate_of(c.model_key) is not None:
         adds += f",rr={c.next2h_rr:g}"
+        # Only while on, so every record written before it existed keeps the
+        # signature it was filed under.
+        if c.next2h_only:
+            adds += ",anyprice"
     adds += _down_gamma_token(c) + _spy_fall_token(c) + _spy_drop_token(c)
     breach = "" if c.breach_update == BREACH_OFF else f",breach={c.breach_update}"
     breach += _held_token(c) + _reach_token(c)
@@ -1761,7 +1823,7 @@ def config_signature(config: "AppleTraderConfig | None" = None) -> str:
     # Only while on, and only where something can move the levels onto the
     # price, so every record from before it (which replays with it off) keeps
     # the signature it was filed under.
-    if c.breach_rearm and c.range_can_move:
+    if c.rearms:
         breach += ",rearm"
     # Only while some day is sat out, so every record written before the rule
     # existed (which replays with none) keeps the signature it was filed under.
@@ -1773,8 +1835,13 @@ def config_signature(config: "AppleTraderConfig | None" = None) -> str:
     # `sell_gain_unit` names another.
     sell = f"E+{c.sell_gain_k:g}" if c.sells_above_fill else f"H-{c.sell_k:g}"
     sell += LEVEL_UNIT_TOKENS[c.sell_unit]
+    # Without a buy level the distance is written only while the stop is still
+    # a share of the gain it makes (`reads_buy_k`), as that gain.
+    buy = f"buy=H-{c.buy_k:g}{unit}"
+    if c.next2h_only:
+        buy = f"buy=any,gain={round(c.target_gain_k, 3):g}{unit}" if c.reads_buy_k else "buy=any"
     return (
-        f"{c.model_key}_{c.ticker}(buy=H-{c.buy_k:g}{unit},sell={sell},"
+        f"{c.model_key}_{c.ticker}({buy},sell={sell},"
         f"size={c.position_pct:g}%{adds}{exits}{breach})"
     )
 
@@ -1813,12 +1880,14 @@ def _room_signature(c: AppleTraderConfig) -> str:
 
     `rr=1.1` is how many times the room down the room up must be, `take=0.75U`
     the take as a share of the room **U**p, `stop=3D` the stop in rooms
-    **D**own (`off` at 0), `hold=120m` the clock from the decision."""
+    **D**own (`off` at 0), `sl=0.5A` the stop loss in **A**DRs under the fill (left out
+    while off), `hold=120m` the clock from the decision."""
     take = f"{c.next2h_take_k:g}U" if c.next2h_take_k else "off"
     stop = f"{c.next2h_stop_k:g}D" if c.next2h_stop_k else "off"
+    loss = f",sl={c.next2h_adr_stop_k:g}A" if c.next2h_adr_stop_k else ""
     skip = ",skip=" + "+".join(event_days.TOKENS[e] for e in c.skip_events) if c.skip_events else ""
     return (
-        f"{c.model_key}_{c.ticker}(rr={c.next2h_rr:g},take={take},stop={stop},"
+        f"{c.model_key}_{c.ticker}(rr={c.next2h_rr:g},take={take},stop={stop}{loss},"
         f"hold={c.next2h_hold_minutes}m,size={c.position_pct:g}%"
         f"{_down_gamma_token(c)}{_spy_fall_token(c)}{_spy_drop_token(c)}{skip})"
     )
@@ -2016,6 +2085,8 @@ def config_settings(config: "AppleTraderConfig | None" = None) -> "list[tuple[st
 # The rule's name wherever it is shown: the form's box, the settings table.
 DOWN_GAMMA_LABEL = "No buys while the day is down and net gamma is negative"
 SPY_FALL_LABEL = "Stand down when SPY falls"
+# HiLo Next's box: `AppleTraderConfig.next2h_only`.
+NEXT2H_ONLY_LABEL = "Buy on the Next2h entry alone (skip the buy level)"
 SPY_DROP_LABEL = "Rapid SPY drop: sell"
 
 
@@ -2030,19 +2101,28 @@ def _dayrange_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
     levels = "Enter"
     rows = [
         (levels, "Distances counted in", unit),
-        (levels, "Buy distance", f"{c.buy_k:g} × {unit} below the predicted high"),
+        (levels, "Buy distance", (
+            f"{c.buy_k:g} × {unit} below the predicted high" if not c.next2h_only
+            else f"no buy level; {c.buy_k:g} × {unit} only sizes the stop" if c.reads_buy_k
+            else "no buy level"
+        )),
         (levels, "Position size", f"{c.position_pct:g}% of cash"),
-        (levels, "Buy order", "limit at the buy level" if c.limit_entry else "market"),
+        (levels, "Buy order",
+         "limit at the buy level" if c.limit_entry and not c.next2h_only else "market"),
         (levels, "Entry: Next2h's room up at least", f"{c.next2h_rr:g} × the room down")
         if apple_models.gate_of(c.model_key) is not None
         else (levels, "Momentum confirmation period",
               f"{c.momentum_confirmation_bars} bars" if c.momentum_confirmation_bars else "off"),
     ]
+    if apple_models.gate_of(c.model_key) is not None:
+        rows.append((levels, NEXT2H_ONLY_LABEL, _yes(c.next2h_only)))
     if c.position_pct < 100:
         rows.append((levels, "Buy again lower while cash allows", _yes(c.scale_in)))
     if c.can_scale_in:
         rows.append((levels, "Next buy", (
-            f"{c.buy_step_k:g} × {unit} lower per buy" if c.buy_step_k
+            f"{c.buy_step_k:g} × {unit} "
+            + ("under the last fill" if c.next2h_only else "lower per buy") if c.buy_step_k
+            else "none" if c.next2h_only
             else "half-way to the bottom of the range"
         )))
         rows.append((levels, "Add only under the last fill", _yes(c.add_under_fill)))
@@ -2063,7 +2143,7 @@ def _dayrange_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
         rows.append((breach, "Keep the range's width", _yes(c.keep_width)))
     rows.append((breach, "Forecast must contain the session so far", _yes(c.contain_range)))
     rows.append((breach, "A breach of the predicted high sells", _yes(c.breach_exit)))
-    if c.range_can_move:
+    if c.range_can_move and not c.next2h_only:
         rows.append((breach, "A buy level moved onto the price waits for a dip",
                      _yes(c.breach_rearm)))
 
@@ -2150,6 +2230,9 @@ def _room_settings(c: AppleTraderConfig) -> "list[tuple[str, str, str]]":
         (signal, "Stop", (
             f"{c.next2h_stop_k:g} × the room down under the decision bar's close" if c.next2h_stop_k
             else "off"
+        )),
+        (signal, "Stop loss", (
+            f"{c.next2h_adr_stop_k:g} ADR under the fill" if c.next2h_adr_stop_k else "off"
         )),
         (signal, "Out after", f"{c.next2h_hold_minutes} min"),
         (signal, SPY_DROP_LABEL, _spy_drop_words(c)),
@@ -2940,7 +3023,9 @@ class DayRangeTrader(
 
     HiLo Next runs on these same rules with one exchange: where the momentum
     confirmation would judge a buy at the buy level, Next2h's forecast at that
-    bar's close does (`_gate_on_next2h`).
+    bar's close does (`_gate_on_next2h`). With `next2h_only` that forecast is
+    the whole entry: there is no buy level, and a flat run buys at market on the
+    first bar it passes on (`_may_buy`). The exits stay these rules'.
 
     Against the notebook
     --------------------
@@ -3010,6 +3095,10 @@ class DayRangeTrader(
         self.gate_minute: "int | None" = None
         # The day it was last said that Next2h forecasts nothing more today.
         self._gate_over_noted = None
+        # Whether the last bar Next2h's entry passed on was refused as a
+        # falling, negative-gamma one: without a buy level that can be every
+        # bar, so it is said once a stretch (`_refuse_on_market`).
+        self._market_noted = False
         # Why this bar did not sell at the sell level, for `run_cycle` to log
         # (`_exit` only returns what to sell).
         self._held_note: "str | None" = None
@@ -3240,11 +3329,7 @@ class DayRangeTrader(
         if self._stopped_by_hand(state, today):
             return "hold"
 
-        if (
-            fresh_bar
-            and float(last["low"]) <= self.plan["buy_level"]
-            and not self.plan.get("disarmed")
-        ):
+        if fresh_bar and self._may_buy(last):
             if self.entry_refused(state, ts):
                 return "hold"
             if self.closing_soon():
@@ -3253,7 +3338,7 @@ class DayRangeTrader(
                     {
                         "type": "status",
                         "text": (
-                            f"The {ts:%H:%M} bar traded down to the buy level, but the session "
+                            f"{self._reached(ts, price=False)}, but the session "
                             f"is inside its last {self.config.flatten_before_close_min} min and "
                             "any position would be flattened straight back out. Standing down."
                         ),
@@ -3264,6 +3349,35 @@ class DayRangeTrader(
                 return "hold"
             return "bought" if self._buy(state, tracker, last) else "hold"
         return "hold"
+
+    def _may_buy(self, bar) -> bool:
+        """Whether a flat run may buy on this bar, before anything else is asked.
+
+        A bar whose low reached the buy level, unless the level was moved onto
+        the price (`_track_arming`). Without a buy level (`next2h_only`), any
+        bar Next2h's entry passes on -- but not at or above a sell level that
+        rests under the predicted high (`_over_the_sell`).
+        """
+        if self.config.next2h_only:
+            return next2h_wants_long(self.config, self.gate) and not self._over_the_sell(bar)
+        return float(bar["low"]) <= self.plan["buy_level"] and not self.plan.get("disarmed")
+
+    def _over_the_sell(self, bar) -> bool:
+        """Whether a buy at this bar's close would be at or above the sell
+        level, and so sold straight back on the next bar. Never with the sell
+        above the fill, which hangs off the price paid."""
+        return (
+            not self.config.sells_above_fill
+            and float(bar["close"]) >= float(self.plan["sell_level"])
+        )
+
+    def _reached(self, ts, price: bool = True) -> str:
+        """What this bar did to bring a buy up, to open a line that says why it
+        was not made. An add is always at a level, whatever let the first in."""
+        if self.config.next2h_only and self.entry is None:
+            return f"Next2h's entry passes at the {ts:%H:%M} bar's close"
+        level = f"the ${self.plan['buy_level']:,.2f} buy level" if price else "the buy level"
+        return f"The {ts:%H:%M} bar traded down to {level}"
 
     def _prewarm(self, bundle: dict, state: AppState) -> None:
         """Fill Next2h's caches ahead, on a model whose buys need its forecast.
@@ -3493,7 +3607,7 @@ class DayRangeTrader(
                         f"{start:%H:%M}. The forecast was revised at the bars that traded "
                         f"outside it ({times(revised)}); predicted range is now "
                         f"${float(plan['pred_low']):,.2f} – ${float(plan['pred_high']):,.2f}, "
-                        f"buy ${plan['buy_level']:,.2f}, sell ${plan['sell_level']:,.2f}."
+                        f"{self._levels_words()}."
                         + (
                             f" The update at {pd.Timestamp(disarmed['at']):%H:%M} moved the buy "
                             "level onto the price, and no bar has traded wholly above it since, "
@@ -3622,9 +3736,8 @@ class DayRangeTrader(
             _log(state, {"type": "analysis", "text": text})
             return False
         text += (
-            f" Re-forecast from the opening window: buy ${self.plan['buy_level']:,.2f} "
-            f"(was ${before[0]:,.2f}), sell ${self.plan['sell_level']:,.2f} "
-            f"(was ${before[1]:,.2f}), before this bar moves the range."
+            f" Re-forecast from the opening window: {self._levels_words(before)}, before this "
+            "bar moves the range."
         )
         if self.entry is not None:
             text += " The open position keeps its fill and its stop."
@@ -3642,6 +3755,7 @@ class DayRangeTrader(
         return {
             "momentum_confirmation_bars": int(form.momentum_confirmation_bars),
             "next2h_rr": float(getattr(form, "next2h_rr", self.config.next2h_rr)),
+            "next2h_only": bool(getattr(form, "next2h_only", False)),
         }
 
     def _adopt_form_levels(self, state: AppState, ts) -> None:
@@ -3721,10 +3835,8 @@ class DayRangeTrader(
         if self.plan is not None:
             was = (float(self.plan["buy_level"]), float(self.plan["sell_level"]))
             self._set_levels(ts)
-            text += (
-                f" Buy ${self.plan['buy_level']:,.2f} (was ${was[0]:,.2f}), sell "
-                f"${self.plan['sell_level']:,.2f} (was ${was[1]:,.2f})."
-            )
+            words = self._levels_words(was)
+            text += f" {words[0].upper()}{words[1:]}."
         if self.entry is not None:
             text += " The open position keeps the stop it was filled with."
         _log(state, {"type": "analysis", "text": text})
@@ -3860,7 +3972,7 @@ class DayRangeTrader(
         # A buy level the earlier run saw moved onto the price still waits for
         # a bar above it -- under this run's rule, if it has one.
         disarmed = memory.get("disarmed")
-        if disarmed and self.config.breach_rearm:
+        if disarmed and self.config.breach_rearm and not self.config.next2h_only:
             self.plan["disarmed"] = dict(disarmed)
         entry = memory.get("entry")
         if entry and self.entry is None:
@@ -3905,8 +4017,17 @@ class DayRangeTrader(
         reference = self._reference(ts)
         plan["reference"] = reference
         plan["level_unit"] = unit
-        plan["buy_level"] = reference - self._buy_k() * unit
+        plan["buy_level"] = self._buy_level(reference, unit)
         plan["sell_level"] = self._sell_level(reference, unit)
+        # Which of the two rest nowhere on this bar, for whatever shows them:
+        # without a buy level only an add has one, and a sell above the fill
+        # waits for the fill.
+        plan["unrested"] = () if not config.next2h_only else tuple(
+            side for side, rests in (
+                ("buy", self._can_add()),
+                ("sell", not config.sells_above_fill or self.entry is not None),
+            ) if not rests
+        )
 
     def _sell_level(self, reference: float, unit: float) -> float:
         """Where the sell rests on this bar, in dollars.
@@ -3934,6 +4055,41 @@ class DayRangeTrader(
         return reference - self._buy_k() * unit + config.sell_gain_k * sell_unit
 
     # --- adding to a position on the way down --------------------------------
+
+    def _buy_level(self, reference: float, unit: float) -> float:
+        """Where the next buy rests on this bar, in dollars: `_buy_k` units
+        under the reference. Without a buy level (`next2h_only`) an add is one
+        step under the last fill instead (`_rung`); while flat the number is
+        what the level would be, and nothing buys at it or shows it
+        (`plan["unrested"]`)."""
+        if self.config.next2h_only and self._can_add():
+            return self._rung(reference, unit)
+        return reference - self._buy_k() * unit
+
+    def _rung(self, reference: float, unit: float) -> float:
+        """Where the buy after the open position's last one rests, in dollars:
+        `_rung_k` units under the reference, counted from the buy distance --
+        or, when the first buy was not made at that distance (`next2h_only`),
+        one `buy_step_k` under the last fill."""
+        if self.config.next2h_only:
+            return float(self.entry["last_fill"]) - float(self.config.buy_step_k) * unit
+        return reference - self._rung_k(int(self.entry["fills"])) * unit
+
+    def _rung_words(self) -> str:
+        """How far down the next rung is, in the units it was written in."""
+        config = self.config
+        if config.next2h_only:
+            return f"{config.buy_step_k:g} × {config.unit_phrase} under the last fill"
+        where = (
+            f"{config.buy_step_k:g} lower than the last buy's" if config.buy_step_k
+            else "half-way to the "
+            f"${float(self.plan['reference']) - level_unit(config, self.plan):,.2f} bottom "
+            "of the range"
+        )
+        return (
+            f"{self._rung_k(int(self.entry['fills'])):g} × {config.unit_phrase} under the "
+            f"predicted high, {where}"
+        )
 
     def _buy_k(self) -> float:
         """How far under the reference the buy level rests on this bar, in units.
@@ -4115,17 +4271,23 @@ class DayRangeTrader(
 
     def _refuse_on_market(self, state: AppState, frame, ts) -> bool:
         """Log and refuse a buy at the buy level on a falling, negative-gamma
-        day (`_down_negative_gamma`). This bar only, like the confirmation."""
+        day (`_down_negative_gamma`). This bar only, like the confirmation.
+        Without a buy level it is said once per stretch of refused bars, since
+        every bar Next2h's entry passes on is one."""
         why = self._down_negative_gamma(state, frame)
         if why is None:
+            self._market_noted = False
             return False
+        if self.config.next2h_only and self.entry is None:
+            if self._market_noted:
+                return True
+            self._market_noted = True
         _log(
             state,
             {
                 "type": "status",
                 "text": (
-                    f"The {ts:%H:%M} bar traded down to the "
-                    f"${self.plan['buy_level']:,.2f} buy level, but {why}. Not buying "
+                    f"{self._reached(ts)}, but {why}. Not buying "
                     "yet; the next bar is judged again."
                 ),
             },
@@ -4236,8 +4398,7 @@ class DayRangeTrader(
         ts = bar.name
         risk = self._risk()
         fill = float(entry["last_fill"])
-        rung_k = self._rung_k(int(entry["fills"]))
-        rung = float(plan["reference"]) - rung_k * level_unit(config, plan)
+        rung = self._rung(float(plan["reference"]), level_unit(config, plan))
         cash = float(tracker.snapshot()["cash"])
         shares = rule_agent.order_quantity(cash, rung, config.position_pct)
         affordable = bool(
@@ -4274,22 +4435,16 @@ class DayRangeTrader(
                     f" The stop sits {stop_phrase(config)} (${risk:,.2f}) under the "
                     f"${fill:,.2f} fill, at ${entry['stop']:,.2f}, below the next buy."
                 )
-            if config.buy_step_k:
-                where = f"{config.buy_step_k:g} lower than the last buy's"
-            else:
-                where = (
-                    f"half-way to the "
-                    f"${float(plan['reference']) - level_unit(config, plan):,.2f} bottom "
-                    "of the range"
-                )
             text = (
-                f"{held} Next buy at ${plan['buy_level']:,.2f} ({rung_k:g} × "
-                f"{config.unit_phrase} under the predicted high, {where}): ${cash:,.2f} "
+                f"{held} Next buy at ${plan['buy_level']:,.2f} ({self._rung_words()}): ${cash:,.2f} "
                 f"cash pays for {shares:g} more share(s).{stop}"
             )
         else:
             if not config.ladder_has_room:
-                why = "the buy distance leaves nowhere lower to go"
+                why = (
+                    "there is no step to buy lower by" if config.next2h_only
+                    else "the buy distance leaves nowhere lower to go"
+                )
             elif not affordable:
                 why = f"${cash:,.2f} cash buys no share at the ${rung:,.2f} next rung"
             else:
@@ -4318,15 +4473,16 @@ class DayRangeTrader(
         the position has banked and how many bars it has been open carry over.
         """
         before = dict(self.entry)
-        rung_k = self._buy_k()
-        if self.config.buy_step_k:
-            where = f"{self.config.buy_step_k:g} lower than the last buy's"
+        if self.config.next2h_only:
+            where = self._rung_words()
         else:
-            where = "half-way from the last buy to the bottom of the range"
+            where = f"{self._buy_k():g} × the {self.config.unit_phrase} below the predicted high, " + (
+                f"{self.config.buy_step_k:g} lower than the last buy's" if self.config.buy_step_k
+                else "half-way from the last buy to the bottom of the range"
+            )
         reasoning = (
             f"The bar traded down to ${float(bar['low']):,.2f}, at or through the "
-            f"${self.plan['buy_level']:,.2f} next buy level — {rung_k:g} × the "
-            f"{self.config.unit_phrase} below the predicted high, {where}.{self._gate_sentence()} "
+            f"${self.plan['buy_level']:,.2f} next buy level — {where}.{self._gate_sentence()} "
             f"Adding to the {position:g} sh bought at an average ${float(before['price']):,.2f}."
         )
         if not self.buy(
@@ -4381,7 +4537,7 @@ class DayRangeTrader(
         off nothing is kept. `state` None (the catch-up's walk) says nothing.
         """
         plan = self.plan
-        if not self.config.breach_rearm:
+        if not self.config.breach_rearm or self.config.next2h_only:
             plan.pop("disarmed", None)
             return
         low, buy = float(bar["low"]), float(plan["buy_level"])
@@ -4849,9 +5005,37 @@ class DayRangeTrader(
             out += ", shrinking with the time left from here"
         return out
 
+    def _levels_words(self, was: "tuple[float, float] | None" = None) -> str:
+        """The levels resting on this bar, "buy $1.00, sell $2.00" -- each with
+        what it was in `was` (buy, sell) -- leaving out one that rests nowhere
+        (`plan["unrested"]`)."""
+        plan, parts = self.plan, []
+        for i, side in enumerate(("buy", "sell")):
+            if side in (plan.get("unrested") or ()):
+                continue
+            parts.append(
+                f"{side} ${plan[f'{side}_level']:,.2f}"
+                + (f" (was ${was[i]:,.2f})" if was is not None else "")
+            )
+        return ", ".join(parts) or "no level rests until a buy"
+
     def _levels_moved(self, before: dict) -> str:
         """What a moved forecast did to the two levels, from the levels themselves."""
         plan, config = self.plan, self.config
+        if config.next2h_only:
+            # No buy level to move, and an add's hangs off the last fill.
+            if config.sells_above_fill:
+                return (
+                    f"No level is built from it: buys go by Next2h alone, and the sell rests "
+                    f"{sell_phrase(config)}."
+                )
+            return (
+                f"The sell level is built from the predicted high: ${plan['sell_level']:,.2f}"
+                + (
+                    "." if plan["sell_level"] == before["sell_level"]
+                    else f" (was ${before['sell_level']:,.2f})."
+                )
+            )
         if config.sells_above_fill and self.entry is not None:
             # The sell hangs off the open position, which no forecast moves.
             return (
@@ -5308,7 +5492,9 @@ class DayRangeTrader(
     def _buy(self, state: AppState, tracker: DecisionTracker, bar) -> bool:
         bought = self.buy(
             state, tracker, float(bar["close"]), self._entry_reasoning(bar),
-            limit_price=self._buy_limit(),
+            # Without a buy level there is no price to hold the order to, so it
+            # goes in at market, as Next2h's own do.
+            limit_price=None if self.config.next2h_only else self._buy_limit(),
         )
         if not bought:
             self._note_limit_miss(state, "buy level")
@@ -5396,6 +5582,12 @@ class DayRangeTrader(
                 f"a sale on the first bar in profit {config.time_limit_minutes} min after "
                 "the buy if it has not got there"
             )
+        if config.next2h_only:
+            return (
+                f"{self._gate_sentence().strip()} That is the whole entry — no buy level is "
+                f"waited for — so it buys at market; the exit is {', '.join(exits)}, or the "
+                "closing bell."
+            )
         return (
             f"The bar traded down to ${float(bar['low']):,.2f}, at or through the "
             f"${plan['buy_level']:,.2f} buy level — {config.buy_k:g} × the "
@@ -5479,6 +5671,8 @@ class DayRangeTrader(
         """
         config, plan = self.config, self.plan
         if not config.take_under_buy_stands_down or plan.get("stand_down") or plan.get("paused"):
+            return
+        if config.next2h_only:  # no buy level for the take to be under
             return
         level = float(plan["reference"]) - float(config.buy_k) * level_unit(config, plan)
         close = float(bar["close"])
@@ -5665,21 +5859,25 @@ class DayRangeTrader(
     def _plan_summary(self) -> str:
         plan, config = self.plan, self.config
         # The sell above the fill hangs off the position, so only the buy
-        # level rests under the forecast.
-        above = config.sells_above_fill
+        # level rests under the forecast -- and without a buy level
+        # (`next2h_only`) only the sell does, or neither.
+        above, only = config.sells_above_fill, config.next2h_only
+        one = "sell level" if only else "buy level"
         held = (
-            ("It is held all day." if above else "Both are held all day.")
+            ("It is held all day." if above or only else "Both are held all day.")
             if config.breach_update == BREACH_OFF
             else (
                 f"If the session trades outside that range it moves {_breach_side(config)} "
                 f"({BREACH_LABELS[config.breach_update].lower()}) and "
-                + ("the buy level follows it." if above else "both levels follow it.")
+                + (f"the {one} follows it." if above or only else "both levels follow it.")
             )
         )
         rests = (
-            f"The {'buy level rests' if above else 'levels rest'} under the predicted high, "
-            "which is flat all session."
+            f"The {f'{one} rests' if above or only else 'levels rest'} under the predicted "
+            "high, which is flat all session."
         )
+        if above and only:
+            rests, held = "No level rests under it.", ""
         # A forecast of the range after the opening window (HighLow2's rest
         # head) is not the session's, and says so; it also carries the whole
         # day's pair, which nothing here trades on.
@@ -5692,8 +5890,8 @@ class DayRangeTrader(
             if plan.get("day_high") is not None and plan.get("day_low") is not None else ""
         )
         sell = (
-            f"sell {sell_phrase(config)} (${plan['sell_level']:,.2f} on a fill at the "
-            "buy level)"
+            f"sell {sell_phrase(config)}"
+            + ("" if only else f" (${plan['sell_level']:,.2f} on a fill at the buy level)")
             if above
             else f"sell at ${plan['sell_level']:,.2f} (ref − {config.sell_k:g} × "
             f"{config.unit_phrase})"
@@ -5712,7 +5910,17 @@ class DayRangeTrader(
                 "minutes' high and low."
             )
         gate = ""
-        if apple_models.gate_of(config.model_key) is not None:
+        buy = (
+            f"Buy at ${plan['buy_level']:,.2f} (ref − {config.buy_k:g} × {config.unit_phrase})"
+        )
+        if only:
+            buy = (
+                "Buy at market, wherever the price is"
+                + ("" if above else " under the sell level")
+                + ", on the first bar whose Next2h forecast, made from 09:34 to 13:59, has the "
+                f"room up over the next two hours at least {config.next2h_rr:g} × the room down"
+            )
+        elif apple_models.gate_of(config.model_key) is not None:
             gate = (
                 f" A buy there also needs Next2h's forecast at that bar's close, made from 09:34 "
                 f"to 13:59: the room up over the next two hours at least {config.next2h_rr:g} × "
@@ -5722,9 +5930,8 @@ class DayRangeTrader(
             f"{self.ticker} forecast for {span}, from the bars through "
             f"{plan['opening_end']:%H:%M} ET — high ${plan['pred_high']:,.2f}, low "
             f"${plan['pred_low']:,.2f}{day} (yesterday's average ${plan['prev_avg']:,.2f}, "
-            f"14-day average range ${plan['adr14_abs']:,.2f}). {rests} Buy at "
-            f"${plan['buy_level']:,.2f} (ref − {config.buy_k:g} × {config.unit_phrase}), "
-            f"{sell}. {held}{gate}{source}"
+            f"14-day average range ${plan['adr14_abs']:,.2f}). {rests} {buy}, "
+            f"{sell}. {held}{gate}{source}".rstrip()
         )
 
     def _read_summary(self, bar, ts, position: float, frame=None) -> str:
@@ -5732,8 +5939,10 @@ class DayRangeTrader(
         plan = self.plan
         parts = [
             f"{self.ticker} {ts:%H:%M} ${price:,.2f}",
-            f"buy ${plan['buy_level']:,.2f} ({price - plan['buy_level']:+.2f})",
-            f"sell ${plan['sell_level']:,.2f} ({price - plan['sell_level']:+.2f})",
+            *(
+                f"{side} ${plan[f'{side}_level']:,.2f} ({price - plan[f'{side}_level']:+.2f})"
+                for side in ("buy", "sell") if side not in (plan.get("unrested") or ())
+            ),
         ]
         updates = int(plan.get("range_updates") or 0)
         if updates:
@@ -5756,6 +5965,11 @@ class DayRangeTrader(
                     f"{self.gate['D'] * 1e4:.0f} bps, ratio {self.gate['ratio']:.2f} "
                     f"(entry {self.config.next2h_rr:g})"
                 )
+                if (
+                    self.config.next2h_only and position <= 0
+                    and next2h_wants_long(self.config, self.gate) and self._over_the_sell(bar)
+                ):
+                    parts.append("at or above the sell level, so no buy")
             elif (self.gate_minute or 0) > _next2h().LAST_DECISION:
                 parts.append("no new buys after 13:59")
             else:
@@ -5859,16 +6073,19 @@ def _levels_row(config: AppleTraderConfig, plan: dict, ts) -> dict:
 
     `stop` is None: a stop hangs under the actual fill, so before a buy there
     is none to draw. `_record_levels` fills it in while a position is open.
+    `buy` and `sell` are None on a bar they rest nowhere (`plan["unrested"]`):
+    a run that buys on Next2h's entry alone has no buy level, but for an add's.
     `model_key` is the model the levels hang off, which a run can switch
     mid-session (`_adopt_form_model`). `held`, only while "conditional" is
     counting a breach towards its extension, is that count
     (`DayRangeTrader._held_breaches`), so a restart from this row goes on
     counting."""
+    unrested = plan.get("unrested") or ()
     row = {
         "t": ts,
         "model_key": config.model_key,
-        "buy": float(plan["buy_level"]),
-        "sell": float(plan["sell_level"]),
+        "buy": None if "buy" in unrested else float(plan["buy_level"]),
+        "sell": None if "sell" in unrested else float(plan["sell_level"]),
         "stop": None,
         "reference": float(plan["reference"]),
         "pred_high": float(plan["pred_high"]),
@@ -7214,11 +7431,25 @@ class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
     * **out after** `next2h_hold_minutes` (120): sold at the close of the bar that many
       minutes after the decision, the end of the window the forecasts were about.
 
-    After a sale the same bar's forecast can buy again, as the notebook decides again at
-    the exit bar's close.
+    None of the three sells while the bar would buy again (`_would_buy`, the user's rule,
+    2026-12-27): the position is **renewed** instead (`_renew`) -- kept, with its take, stop
+    and clock hung off this bar's forecast as a new buy's would be. The notebook decides
+    again at the exit bar's close, so it sold and bought the same shares back in the same
+    minute; a renewal is that decision without the two orders. Keeping the *old* take, stop
+    and clock while the buy condition holds is another rule, and a worse one: over 59
+    sessions to 24 December 2026 it made $7,595 less on AMD and $3,040 less on MU than
+    selling and buying back, where renewing made $428 and $231 more (the fees; $100,000,
+    fills without a spread).
+
+    The **stop loss** (`next2h_adr_stop_k`, off by default) is the exception: this many ADRs
+    under the fill, it sells whatever the forecast says, and nothing is bought for
+    `APPLE_TRADER_NEXT2H_ADR_STOP_PAUSE_BARS` bars after it -- without the pause it would be
+    bought back a minute later. It hangs off the fill, so a renewal does not lower it.
 
     Against the notebook
     --------------------
+    * **Not in the notebook either**: the stop loss.
+    * **Renewals.** The notebook counts one held through three renewals as four trades.
     * **The tape.** The notebook reads SIP at the bar's close; a basic plan has SIP 15
       minutes late, so the session so far is SIP to 15 bars back and IEX since, and the
       forecasts differ a little (`next2h_model`, as GoodMoments does).
@@ -7238,6 +7469,11 @@ class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
 
     #: Which rule closed a position -- carried on the log entry.
     EXIT_TIME = "time"
+    EXIT_ADR_STOP = "adr_stop"
+
+    #: Whether an exit on a bar that would buy again renews the position instead of
+    #: selling it. Off only to replay the notebook's own trades, order for order.
+    RENEWS = True
 
     def __init__(self, config: "AppleTraderConfig | None" = None) -> None:
         super().__init__(config or AppleTraderConfig(model_key=apple_models.NEXT2H_KEY))
@@ -7310,38 +7546,21 @@ class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
         if drop is not None:
             self._trip_spy(state, drop.headline, drop.why)
 
-        # 1. The position against this bar (`trading._run`'s inner loop): the stop first,
-        # then the take, then the clock.
+        # 1. The position against this bar (`trading._run`'s inner loop) -- renewed rather
+        # than sold where step 3 would buy it straight back.
         sold = False
-        if position > 0 and int(self.entry.get("decided", -1)) < minute:
-            stop, take = self.entry.get("stop"), self.entry.get("take")
-            if stop is not None and float(last["low"]) <= float(stop):
-                self._sell(state, tracker, position, self.EXIT_STOP, (
-                    f"The {ts:%H:%M} bar traded down to ${float(last['low']):,.2f}, through the "
-                    f"${float(stop):,.2f} stop ({self.config.next2h_stop_k:g} × the room down "
-                    "under the decision bar's close)."
-                ))
-                sold = True
-            elif take is not None and float(last["high"]) >= float(take):
-                self._sell(state, tracker, position, self.EXIT_TAKE, (
-                    f"The {ts:%H:%M} bar traded up to ${float(last['high']):,.2f}, through the "
-                    f"${float(take):,.2f} take ({self.config.next2h_take_k:g} × the room up over the "
-                    "decision bar's close)."
-                ))
-                sold = True
-            elif minute >= int(self.entry.get("due") or 10**6):
-                fill = float(self.entry.get("price") or 0.0)
-                pnl = f" ({(float(last['close']) / fill - 1) * 100:+.2f}%)" if fill else ""
-                self._sell(state, tracker, position, self.EXIT_TIME, (
-                    f"{self.config.next2h_hold_minutes} min since the {_session_clock(self.entry['decided'])} "
-                    f"decision without the take or the stop: the window the forecasts were about "
-                    f"is over. Selling at ${float(last['close']):,.2f}{pnl}."
-                ))
-                sold = True
-            if sold:
-                position = tracker.position_for(self.ticker)
-                if position > 0:
-                    return rule_agent.SOLD
+        exit_ = self._exit_called(last, ts, minute) if position > 0 else None
+        loss = exit_ is not None and exit_[0] == self.EXIT_ADR_STOP
+        if loss:  # before the sale: a part left unsold is not renewed either
+            self.session["cool_until"] = minute + APPLE_TRADER_NEXT2H_ADR_STOP_PAUSE_BARS
+        if exit_ is not None and self.RENEWS and self._would_buy(state, frame, ts, today):
+            self._renew(state, last, ts, minute, position, exit_[1])
+        elif exit_ is not None:
+            self._sell(state, tracker, position, *exit_)
+            sold = True
+            position = tracker.position_for(self.ticker)
+            if position > 0:
+                return rule_agent.SOLD
         done = rule_agent.SOLD if sold else rule_agent.HOLD
         if drop is not None and position > 0:
             self._sell(state, tracker, position, self.EXIT_SPY_DROP, drop.reasoning)
@@ -7357,18 +7576,103 @@ class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
             return done
         if position > 0:
             return rule_agent.HOLD
-        # 3. Flat: the bar's own forecast, as the notebook decides again at an exit bar.
-        if self._stopped_by_hand(state, today):
-            return done
-        if not next2h_wants_long(self.config, self.forecast):
-            return done
-        if self._refuse_on_gamma(state, frame, ts):
-            return done
-        if self._refuse_on_spy(state, ts):
-            return done
-        if self.entry_refused(state, ts):
+        # 3. Flat: the bar's own forecast.
+        if not self._would_buy(state, frame, ts, today):
             return done
         return rule_agent.BOUGHT if self._buy(state, tracker, last, ts, minute) else done
+
+    def _would_buy(self, state: AppState, frame, ts, today) -> bool:
+        """Whether this bar buys: the forecast calls for it and nothing refuses it. The
+        same answer flat (step 3) and held, where it renews the position (step 1) -- so a
+        pair stopped by hand, stood down by a breaker or paused after its stop loss is sold
+        by its exits."""
+        return (
+            not self._stopped_by_hand(state, today)
+            and self.last_minute >= int(self.session.get("cool_until") or 0)
+            and next2h_wants_long(self.config, self.forecast)
+            and not self._refuse_on_gamma(state, frame, ts)
+            and not self._refuse_on_spy(state, ts)
+            and not self.entry_refused(state, ts)
+        )
+
+    def _exit_called(self, bar, ts, minute: int) -> "tuple[str, str] | None":
+        """The exit this bar calls for and why, or None: the stop loss first, then the stop,
+        the take and the clock; none on the decision bar itself."""
+        if int(self.entry.get("decided", -1)) >= minute:
+            return None
+        loss = self._adr_stop()
+        if loss is not None and float(bar["low"]) <= loss:
+            return self.EXIT_ADR_STOP, (
+                f"Stop loss: the {ts:%H:%M} bar traded down to ${float(bar['low']):,.2f}, through "
+                f"${loss:,.2f}, {self.config.next2h_adr_stop_k:g} ADR under the "
+                f"${float(self.entry['price']):,.2f} fill. No new entry for "
+                f"{APPLE_TRADER_NEXT2H_ADR_STOP_PAUSE_BARS} bars."
+            )
+        stop, take = self.entry.get("stop"), self.entry.get("take")
+        if stop is not None and float(bar["low"]) <= float(stop):
+            return self.EXIT_STOP, (
+                f"The {ts:%H:%M} bar traded down to ${float(bar['low']):,.2f}, through the "
+                f"${float(stop):,.2f} stop ({self.config.next2h_stop_k:g} × the room down "
+                "under the decision bar's close)."
+            )
+        if take is not None and float(bar["high"]) >= float(take):
+            return self.EXIT_TAKE, (
+                f"The {ts:%H:%M} bar traded up to ${float(bar['high']):,.2f}, through the "
+                f"${float(take):,.2f} take ({self.config.next2h_take_k:g} × the room up over the "
+                "decision bar's close)."
+            )
+        if minute >= int(self.entry.get("due") or 10**6):
+            fill = float(self.entry.get("price") or 0.0)
+            pnl = f" ({(float(bar['close']) / fill - 1) * 100:+.2f}%)" if fill else ""
+            return self.EXIT_TIME, (
+                f"{self.config.next2h_hold_minutes} min since the {_session_clock(self.entry['decided'])} "
+                "decision without the take or the stop: the window the forecasts were about "
+                f"is over, at ${float(bar['close']):,.2f}{pnl}."
+            )
+        return None
+
+    def _adr_stop(self) -> "float | None":
+        """The open position's stop loss, in price: `next2h_adr_stop_k` ADRs under its fill, in
+        log terms like GoodMoments' (`gm_exits`). None while flat or switched off. Worked out
+        rather than remembered, so a renewal and a restart leave it where it was."""
+        k, fill = self.config.next2h_adr_stop_k, float((self.entry or {}).get("price") or 0.0)
+        return fill * math.exp(-k * self.session["adr"]) if k and fill > 0 else None
+
+    # --- a restart --------------------------------------------------------
+
+    def _resume(self, state: AppState, memory: "dict | None") -> None:
+        super()._resume(state, memory)
+        self.session["cool_until"] = int((memory or {}).get("cool_until") or 0)
+
+    def memory(self) -> dict:
+        return {**super().memory(), "cool_until": int((self.session or {}).get("cool_until") or 0)}
+
+    # --- a renewal --------------------------------------------------------
+
+    def _renew(self, state: AppState, bar, ts, minute: int, position: float, why: str) -> None:
+        """Keep the position an exit would sell and this bar would buy back: its take, stop
+        and clock start again from this bar, as a buy's do. The fill stays the one it was
+        bought at."""
+        fc = self.forecast
+        close = float(bar["close"])
+        self.entry.update(self._plan(close, minute))
+        self._record(state, ts, bar)
+        levels = [f"{name} ${self.entry[name]:,.2f}" for name in ("take", "stop") if self.entry[name]]
+        levels.append(f"out at {_session_clock(self.entry['due'])}")
+        _log(state, {"type": "analysis", "text": (
+            f"{self.ticker}: {why} The buy condition still holds — "
+            f"{fc['U'] / fc['D']:.2f} × as much room up as down, at or above the "
+            f"{self.config.next2h_rr:g} entry — so the {position:g} sh are kept rather than sold "
+            f"and bought back, on new levels from the ${close:,.2f} close: {', '.join(levels)}."
+        )})
+
+    def _plan(self, close: float, minute: int) -> dict:
+        """What a position decided on this bar carries: its clock, its rooms, its levels."""
+        up, down = float(self.forecast["U"]), float(self.forecast["D"])
+        return {
+            "decided": minute, "due": minute + self.config.next2h_hold_minutes,
+            "U": up, "D": down, **next2h_exits(self.config, close, up, down),
+        }
 
     def _plan_session(self, bundle: dict, state: AppState, today) -> bool:
         """The session's ADR, once. False -- and the session blocked, reported once --
@@ -7409,6 +7713,11 @@ class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
             exits.append(f"a take {self.config.next2h_take_k:g} × the room up over the decision bar's close")
         if self.config.next2h_stop_k:
             exits.append(f"a stop {self.config.next2h_stop_k:g} × the room down under it")
+        if self.config.next2h_adr_stop_k:
+            exits.append(
+                f"a stop loss {self.config.next2h_adr_stop_k:g} ADR "
+                f"({1 - math.exp(-self.config.next2h_adr_stop_k * adr):.2%}) under the fill"
+            )
         exits.append(f"out {self.config.next2h_hold_minutes} min after the decision")
         _log(state, {"type": "analysis", "text": (
             f"{self.ticker} today: ADR {adr:.2%} (the 14-session mean high-to-low range). From "
@@ -7424,14 +7733,15 @@ class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
     def _buy(self, state: AppState, tracker: DecisionTracker, bar, ts, minute: int) -> bool:
         fc = self.forecast
         close = float(bar["close"])
-        levels = next2h_exits(self.config, close, fc["U"], fc["D"])
+        plan = self._plan(close, minute)
         exits = []
-        if levels["take"] is not None:
-            exits.append(f"a take at ${levels['take']:,.2f}")
-        if levels["stop"] is not None:
-            exits.append(f"a stop at ${levels['stop']:,.2f}")
-        exits.append(f"a sale at {_session_clock(minute + self.config.next2h_hold_minutes)} "
-                     "if neither comes")
+        if plan["take"] is not None:
+            exits.append(f"a take at ${plan['take']:,.2f}")
+        if plan["stop"] is not None:
+            exits.append(f"a stop at ${plan['stop']:,.2f}")
+        if self.config.next2h_adr_stop_k:
+            exits.append(f"a stop loss {self.config.next2h_adr_stop_k:g} ADR under the fill")
+        exits.append(f"a sale at {_session_clock(plan['due'])} if none of them comes")
         reasoning = (
             f"Over the next two hours the model sees {self.ticker} reaching "
             f"${fc['pred_high']:,.2f} ({math.exp(fc['U']) - 1:+.2%}) and "
@@ -7441,10 +7751,7 @@ class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
         )
         bought = self.buy(state, tracker, close, reasoning)
         if bought:
-            self.entry.update({
-                "ts": ts, "decided": minute, "due": minute + self.config.next2h_hold_minutes,
-                "U": float(fc["U"]), "D": float(fc["D"]), **levels,
-            })
+            self.entry.update({"ts": ts, **plan})
             self._record(state, ts, bar)
         return bought
 
@@ -7465,6 +7772,7 @@ class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
             "rr": self.config.next2h_rr,
             "take": entry.get("take"),
             "stop": entry.get("stop"),
+            "adr_stop": self._adr_stop(),
             "due": entry.get("due"),
         }
 
@@ -7491,8 +7799,14 @@ class Next2hTrader(_Next2hForecasts, _MinutePositionTrader):
             for name in ("take", "stop"):
                 if self.entry.get(name):
                     parts.append(f"{name} ${float(self.entry[name]):,.2f}")
+            if self._adr_stop() is not None:
+                parts.append(f"stop loss ${self._adr_stop():,.2f}")
             if self.entry.get("due") is not None:
                 parts.append(f"out at {_session_clock(int(self.entry['due']))}")
+        elif self.session and minute < int(self.session.get("cool_until") or 0):
+            parts.append(
+                f"stopped out — no entry until {_session_clock(self.session['cool_until'])}"
+            )
         return " · ".join(parts)
 
 
@@ -7911,7 +8225,13 @@ def _room_armed_summary(config: AppleTraderConfig, model, bundle: dict) -> str:
         f"{quality}): at the close of every bar from 09:34 to 13:59 it forecasts how far "
         f"{config.ticker} reaches up and down over the next two hours, and while flat buys when "
         f"the room up is at least {config.next2h_rr:g} × the room down. It sells "
-        f"{', '.join(exits[:-1])}, or {exits[-1]}; after a sale it decides again on the same bar."
+        f"{', '.join(exits[:-1])}, or {exits[-1]}; while the bar would still buy, it keeps the "
+        "position instead and starts the take, the stop and the clock again from that bar."
+        + (
+            f" A stop loss {config.next2h_adr_stop_k:g} ADR under the fill sells whatever the forecast "
+            f"says, and nothing is bought for {APPLE_TRADER_NEXT2H_ADR_STOP_PAUSE_BARS} bars after it."
+            if config.next2h_adr_stop_k else ""
+        )
         + _down_gamma_sentence(config) + _spy_fall_sentence(config) + _spy_drop_sentence(config)
     )
 
@@ -7983,7 +8303,15 @@ def _armed_summary(
             "its fill"
         )
     managed = f" The exit adds {'; and '.join(exits)}." if exits else ""
-    if apple_models.gate_of(config.model_key) is not None:
+    if config.next2h_only:
+        no_fall = (
+            f" It waits for no price: flat, it buys at market on any bar"
+            + ("" if config.sells_above_fill else " under the sell level")
+            + " where Next2h's forecast has the room up over the next two hours at least "
+            f"{config.next2h_rr:g} × the room down; Next2h forecasts from 09:34 to 13:59, so "
+            "nothing is bought after that."
+        )
+    elif apple_models.gate_of(config.model_key) is not None:
         no_fall = (
             " A bar that reaches the buy level is bought only if Next2h's forecast at its close "
             f"has the room up over the next two hours at least {config.next2h_rr:g} × the room "
@@ -8017,9 +8345,15 @@ def _armed_summary(
         else (
             f" A session that trades outside the forecast moves {_breach_side(config)} "
             f"({BREACH_LABELS[config.breach_update].lower()}) and "
-            + ("the buy level" if config.sells_above_fill else "both levels") + " with it."
+            + (
+                "the sell level" if config.next2h_only
+                else "the buy level" if config.sells_above_fill else "both levels"
+            )
+            + " with it."
         )
     )
+    if config.next2h_only and config.sells_above_fill:
+        breach = ""  # nothing it trades on hangs off the forecast
     reference = "the predicted high"
     # When the forecast is made, and of what: the window the bundle reads, and
     # the whole day's extremes or (a HighLow2 bundle with a rest head) those
@@ -8033,11 +8367,17 @@ def _armed_summary(
     return (
         f"Apple Trader armed on {model.label} (fitted "
         f"{bundle.get('trained_at', 'unknown')}{quality}): at 9:{made:02d} it forecasts where "
-        f"{extremes} will land, then rests a buy "
-        f"{config.buy_k:g} × the {config.unit_phrase} below {reference} and a sell "
+        f"{extremes} will land, then rests "
+        + (
+            "a sell " if config.next2h_only
+            else f"a buy {config.buy_k:g} × the {config.unit_phrase} below {reference} and a sell "
+        )
         + (
             f"{config.sell_gain_k:g} × the {config.sell_unit_phrase} above the price it fills at"
-            if config.sells_above_fill else f"{config.sell_k:g} below it"
+            if config.sells_above_fill
+            else f"{config.sell_k:g} × the {config.unit_phrase} below {reference}"
+            if config.next2h_only
+            else f"{config.sell_k:g} below it"
         )
         + f", until the closing flatten.{breach}{no_fall}{_down_gamma_sentence(config)}"
         f"{_spy_fall_sentence(config)}{_spy_drop_sentence(config)}"

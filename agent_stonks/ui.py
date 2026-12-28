@@ -4037,7 +4037,12 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "the room down.\n"
             "- **Sell** — at the take (a share of the room up over the decision bar's close), at "
             "the stop (a multiple of the room down under it), when the two hours are up, or at "
-            "the closing flatten. After a sale the same bar can buy again.\n\n"
+            "the closing flatten.\n"
+            "- **Keep** — while the bar would still buy, the take, the stop and the clock do not "
+            "sell: the shares are kept and all three start again from that bar's forecast. So "
+            "the stop only sells once the buy condition is off.\n"
+            "- **Stop loss** — off by default: ADRs under the fill, sold there whatever the "
+            "forecast says, and no new buy for 15 minutes.\n\n"
             "Notebook 5's pick, long only, chosen on July–December 2025 (48% of its 180 rule "
             "sets made money there). On 2026 to 16 October: 68 trades, 69% winners, +$1,049 at "
             "$10,000 a trade after 1 bp a side (Sharpe 1.52), beating 90% of placebos — "
@@ -4116,6 +4121,20 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- Higher buys less often, on more lopsided forecasts. Never swept beside HighLow's "
             "levels: sweep it on ML Lab's Tuning tab.\n"
             "- Gates buys only; no exit reads it. Read once, at ▶ Start."
+        ),
+        "gate_next2h_only": (
+            "Skips the buy level: whenever it is flat, the agent buys **at market** on the first "
+            "bar where Next2h's entry above passes, whatever the price.\n\n"
+            "- One price still counts: at or above the **sell level** it does not buy, since the "
+            "next bar would sell it straight back. With the sell set above the fill there is no "
+            "such limit.\n"
+            "- Buys come much earlier and more often — often on the first bar after 09:35 — and "
+            "again right after a sale while the entry still passes. Nothing after 13:59.\n"
+            "- The **buy distance** no longer decides a buy. It only sizes the stop, a share of "
+            "the gap between it and the sell.\n"
+            "- Every exit, breaker and day off is as before; *A buy level the update moved onto "
+            "the price waits for a dip* has nothing to read.\n"
+            "- Read once, at ▶ Start."
         ),
         "model_goodmoments": (
             "A different strategy from the range models: no levels, a forecast every minute.\n\n"
@@ -4261,6 +4280,19 @@ _APPLE_TRADER_COPY = apple_trader_ui.FormCopy(
             "- **3** is every notebook's pick, the widest of 0.5–3: it caught 3% of AMD's test "
             "trades (6% of MU's); without one AMD's test made about the same "
             "(+$1,108).\n"
+            "- **0** switches it off."
+        ),
+        "next2h_adr_stop_k": (
+            "Sell when a bar trades this many ADRs under the price you bought at — even while the "
+            "buy condition is still on, which the stop beside it does not do.\n\n"
+            "- The ADR is the last 14 sessions' average high-to-low range: with an ADR of 5%, "
+            "**0.5** sells about 2.5% under the fill.\n"
+            "- It stays where it is when the position is kept on new levels.\n"
+            "- After it, no new buy for **15 minutes**; without the pause the same forecast would "
+            "buy straight back.\n"
+            "- Over 59 sessions to 24 December 2026 no size clearly beat none. **0.5** sold 4 "
+            "times on AMD and 3 on MU, and made \\$700–800 less on each at \\$100,000; under about 0.4 "
+            "it often cost more.\n"
             "- **0** switches it off."
         ),
         "next2h_hold_minutes": (
@@ -4738,13 +4770,16 @@ _ORCHESTRA_COPY = dc_replace(
             "- **Entry** — the room up a buy needs, as a multiple of the room down.\n"
             "- **Take / Stop** — the take as a share of the room up over the decision bar's "
             "close, the stop as rooms down under it (0 = off).\n"
+            "- **Stop loss** — ADRs under the fill (0 = off): sold there even while the bar would "
+            "still buy, and the pair buys nothing for 15 minutes after it.\n"
             "- **Out after** — sold this many minutes after the decision if neither came.\n"
             "- Each starts from the pair's base configuration, else its stock's shipped rule.\n"
             "- **Budget %** (Split only) — the pair's share of the budget.\n"
             "- The position size, the days off, the negative-gamma rule and the SPY breakers "
             "below are Orchestra's. The time limit is not: the pair's own clock is Out after.\n"
-            "- A stop stands nothing down: the pair decides again on the same bar, as after "
-            "any sale.\n"
+            "- While the bar would still buy, none of the three sells: the shares are kept and "
+            "the take, the stop and the clock start again from it. A stop that does sell stands "
+            "nothing down: the pair may buy again from the next bar.\n"
             "- Read once, at ▶ Start."
         ),
     },
@@ -4802,6 +4837,13 @@ _ORCHESTRA_COPY = dc_replace(
             "down. Nothing is bought after 13:59, its last forecast. Starts from the pair's "
             "current configuration, else Next2h's on the symbol. A running Orchestra takes a "
             "change on ▶ Start."
+        ),
+        "pair_gate_next2h_only": (
+            "Per HiLo Next pair: ticked, it has no buy level and buys at market on any bar where "
+            "Next2h's entry passes and the price is under its sell level. The buy distance then "
+            "only sizes its stop, and *Buy again lower* counts its step from the last fill. "
+            "Starts from the pair's current configuration. A running Orchestra takes a change on "
+            "▶ Start."
         ),
         "pair_gm_confirm_bars": (
             "Per pair: HighLow's momentum confirmation on GoodMoments' rules, in bars — a "
@@ -4870,8 +4912,12 @@ _ORCHESTRA_COPY = dc_replace(
         ),
         "pair_next2h_stop_k": (
             "Per pair: sell when a bar trades this many forecast rooms down under the "
-            "decision bar's close. 0 switches it off. A stop stands nothing down: the pair "
-            "decides again on the same bar."
+            "decision bar's close. 0 switches it off. It sells only once the buy "
+            "condition is off, and stands nothing down: the pair may buy again from the next bar."
+        ),
+        "pair_next2h_adr_stop_k": (
+            "Per pair: sell when a bar trades this many ADRs under the fill, even while the bar "
+            "would still buy. The pair then buys nothing for 15 minutes. 0 switches it off."
         ),
         "pair_next2h_hold_minutes": (
             "Per pair: sold at the close of the bar this many minutes after the decision, "
