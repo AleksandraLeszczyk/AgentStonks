@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from .cash_orders import WorkingBuy, number
+from .cash_orders import OpenOrder, optional_amount
 from .config import (
     IBKR_CLIENT_ID_TRIES,
     IBKR_COMMISSION_WAIT_SEC,
@@ -406,7 +406,7 @@ class IbkrClient:
     #: Bumped whenever the public interface changes, so a client still running
     #: under the code from before a Streamlit reload is adopted only by code
     #: that calls it the same way (`client_for`).
-    PROTOCOL = 3
+    PROTOCOL = 4
 
     def __init__(
         self,
@@ -434,6 +434,8 @@ class IbkrClient:
         self.accounts: list[str] = []
         self.closed = False
         self._connect_lock = threading.Lock()
+        self._open_orders_lock = asyncio.Lock()
+        self._completed_orders_lock = asyncio.Lock()
         self._contracts: dict[str, object] = {}
         # order id -> Trade, for orders this client placed on this connection.
         self._trades: dict[int, object] = {}
@@ -689,27 +691,37 @@ class IbkrClient:
         }
 
     # --- orders -------------------------------------------------------------
-    def open_buys(self) -> list[WorkingBuy]:
+    def open_orders(self) -> list[OpenOrder]:
         """Include manual orders and orders entered through other client IDs."""
         self.connect()
-        return self._call(self._open_buys(), self._request_timeout)
+        return self._call(self._open_orders(), self._request_timeout)
 
-    async def _open_buys(self) -> list[WorkingBuy]:
-        trades = await self._require_ib().reqAllOpenOrdersAsync()
-        buys = []
+    async def _open_orders(self) -> list[OpenOrder]:
+        # ib_async uses a single callback key for all open order requests.
+        # A Portfolio refresh must not replace the preflight's pending request.
+        async with self._open_orders_lock:
+            trades = await self._require_ib().reqAllOpenOrdersAsync()
+        result = []
         for trade in trades:
             order, contract = trade.order, trade.contract
-            if order.action == "SELL" or (order.account and order.account != self.account):
+            if order.account and order.account != self.account:
                 continue
-            limit = _float(order.lmtPrice)
-            if (order.account != self.account or order.action != "BUY"
-                    or contract.secType != "STK" or contract.currency != "USD"
-                    or not contract.symbol or order.orderType not in ("LMT", "STP LMT")
-                    or not limit or limit <= 0):
-                raise IbkrError("Cannot bound the cost of an open order")
-            remaining = number(order.totalQuantity) - number(trade_report(trade)["filled"])
-            buys.append(WorkingBuy(app_symbol(contract.symbol), remaining, number(limit)))
-        return buys
+            if not order.account:
+                raise IbkrError("Cannot identify the account of an open order")
+            kind = {"LMT": "limit", "STP LMT": "stop_limit", "MKT": "market",
+                    "STP": "stop"}.get(order.orderType, order.orderType)
+            limit = _float(order.lmtPrice) if kind in ("limit", "stop_limit") else None
+            result.append(OpenOrder(
+                symbol=app_symbol(contract.symbol) if contract.symbol else "",
+                side=order.action.lower(), kind=kind, status=trade.orderStatus.status or "open",
+                quantity=optional_amount(_float(order.totalQuantity)),
+                filled=optional_amount(trade_report(trade)["filled"]),
+                limit=optional_amount(limit) if contract.currency == "USD" else None,
+                order_id=str(order.permId or order.orderId),
+                ref=str(order.orderRef or ""),
+                usd_stock=contract.secType == "STK" and contract.currency == "USD",
+            ))
+        return result
 
     def resolve_buy(self, ref: str):
         """Return a final quantity and price only for this account's exact buy."""
@@ -730,7 +742,8 @@ class IbkrClient:
                         return qty, report["avg_fill_price"]
         # After a reconnect the old order id can be reused. Completed-order
         # callbacks carry filledQuantity on Order, not on OrderStatus.
-        completed = await self._require_ib().reqCompletedOrdersAsync(False)
+        async with self._completed_orders_lock:
+            completed = await self._require_ib().reqCompletedOrdersAsync(False)
         for trade in completed:
             if matches(trade) and trade.orderStatus.status in ("Cancelled", "ApiCancelled", "Filled"):
                 qty = _float(trade.order.filledQuantity)

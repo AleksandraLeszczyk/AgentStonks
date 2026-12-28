@@ -136,7 +136,7 @@ class TestAlpacaBroker:
             "avg_cost": 120, "last": 121, "market_value": 1210,
             "open_pnl": 10.01, "open_pct": pytest.approx(0.834),
         }
-        assert len(requests_mock.request_history) == 4
+        assert len(requests_mock.request_history) == 6  # orders, account, positions per refresh
         _account(requests_mock, cash="1011")
         tracker.refresh_venue_value()
         assert tracker.snapshot()["positions"] == {}

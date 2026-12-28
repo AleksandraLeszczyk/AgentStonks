@@ -185,15 +185,30 @@ class DecisionTracker:
                 self._venue_refreshing = False
 
     @contextmanager
-    def _account_update(self):
+    def _account_update(self, *, after_order=False):
         """Read off the ledger lock, then publish the whole result and any
         associated decision together. Retain the last confirmed account even
         if a post-fill estimate has to be applied to the trading ledger."""
         with self._account_read_lock:
             started = time.time_ns()
+            orders = budget = None
+            guarded = getattr(self.broker, "guards_buys", False)
+            if guarded:
+                try:
+                    orders = self.broker.open_orders()
+                except Exception:
+                    # Losing the order feed must not lose a confirmed holding
+                    # or imply that all the account's cash is free.
+                    logger.warning("Cannot read %s orders", self.broker.venue, exc_info=True)
             snapshot = self.broker.account_snapshot()
-            if snapshot and snapshot.get("account_id") and getattr(self.broker, "guards_buys", False):
+            if snapshot and snapshot.get("account_id") and guarded:
                 cash_orders.observe(self.broker, snapshot, started)
+                try:
+                    budget = cash_orders.portfolio_budget(
+                        self.broker, snapshot, orders, recheck=not after_order,
+                    )
+                except Exception:
+                    logger.warning("Cannot verify %s buy budget", self.broker.venue, exc_info=True)
             with self.lock:
                 self._venue_checked_at = clock.monotonic()
                 self._venue_stale = snapshot is None
@@ -202,6 +217,7 @@ class DecisionTracker:
                     self.positions = dict(snapshot["positions"])
                     self._venue_account = {
                         **snapshot, "cash": snapshot.get("reported_cash", self.cash),
+                        "order_budget": budget,
                         "as_of": clock.now(),
                     }
                 yield snapshot
@@ -476,7 +492,7 @@ class DecisionTracker:
         `fee` is what the venue says the fill cost (IBKR's commission). It is
         recorded, not charged: the venue's cash already has it taken out.
         """
-        with self._account_update() as snapshot:
+        with self._account_update(after_order=True) as snapshot:
             if snapshot is None and filled_qty > 0:
                 signed = filled_qty if action == "buy" else -filled_qty
                 self.cash -= signed * price + fee
@@ -546,6 +562,7 @@ class DecisionTracker:
                 "venue_value": (self._venue_account or {}).get("equity"),
                 "venue_account": self._venue_account,
                 "venue_stale": self._venue_stale,
+                "buys_halted": self.buys_halted,
             }
 
     def trade_markers(self, symbol: "str | None" = None) -> list[dict]:

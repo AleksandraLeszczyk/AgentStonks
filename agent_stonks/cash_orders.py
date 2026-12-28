@@ -33,11 +33,45 @@ def number(value) -> Decimal:
     return result
 
 
+def optional_amount(value) -> Decimal | None:
+    """Keep an order visible even when the venue gives no usable size or price."""
+    if value is None:
+        return None
+    try:
+        return number(value)
+    except (ValueError, InvalidOperation):
+        return None
+
+
 @dataclass(frozen=True)
-class WorkingBuy:
+class OpenOrder:
+    """One broker-reported working order, including sells and unpriced buys."""
     symbol: str
-    remaining: Decimal
-    limit: Decimal
+    side: str
+    kind: str
+    status: str
+    quantity: Decimal | None
+    filled: Decimal | None
+    limit: Decimal | None
+    order_id: str
+    ref: str
+    usd_stock: bool
+
+    @property
+    def remaining(self) -> Decimal | None:
+        if self.quantity is None or self.filled is None or not 0 <= self.filled <= self.quantity:
+            return None
+        return self.quantity - self.filled
+
+    def reserve(self, broker) -> Decimal | None:
+        if self.side == "sell":
+            return Decimal(0)
+        qty = self.remaining
+        if (self.side != "buy" or not self.symbol or not self.usd_stock
+                or self.kind not in ("limit", "stop_limit") or not qty
+                or self.limit is None or self.limit <= 0):
+            return None
+        return qty * self.limit + _fee(broker, qty)
 
 
 def _fee(broker, qty: Decimal) -> Decimal:
@@ -109,18 +143,6 @@ def _settle(state, broker, qty, price, *, late: bool, commission=0, fees_final=F
         }
 
 
-def _reconcile(broker, state, snap):
-    """Never infer cancellation from a missing order or a timeout."""
-    pending = state.get("pending")
-    if pending:
-        result = broker.resolve_buy(pending["ref"])
-        if result is None:
-            raise ValueError(f"{pending['symbol']} buy {pending['ref']} is still unconfirmed")
-        qty, price = result
-        _settle(state, broker, qty, price, late=True)
-    return _available(state, snap)
-
-
 def _available(state, snap):
     pending = state.get("pending")
     if pending and snap["positions"].get(pending["symbol"], 0) > pending["position"]:
@@ -140,6 +162,58 @@ def _available(state, snap):
         else:
             cash = min(cash, number(state["ceiling"]))
     return cash
+
+
+def _budget(broker, snap, state, orders, *, recheck=True):
+    """One calculation for the Portfolio tab and the final pre-submit check.
+
+    Buying power may already include the broker's own reservations. Apply it
+    as a separate cap so the same order is never deducted twice.
+    """
+    pending = state.get("pending")
+    working = pending and any(o.side == "buy" and o.ref == pending["ref"] for o in orders)
+    if pending and not working and recheck:
+        # Even an empty open list cannot prove cancellation. The original
+        # reference must be confirmed terminal before releasing the hold.
+        try:
+            result = broker.resolve_buy(pending["ref"])
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, InvalidOperation):
+            result = None
+        if result is not None:
+            _settle(state, broker, *result, late=True)
+            pending = None
+    cash = _available(state, snap)
+    rows = [(order, order.reserve(broker)) for order in orders]
+    reserved = sum((amount for _, amount in rows if amount is not None), Decimal(0))
+    fees = _fee_hold(state)
+    power = number(snap["buying_power"])
+    reason = None
+    if any(amount is None for _, amount in rows):
+        reserved = None
+        reason = "The maximum cost of a pending buy is unknown."
+    if snap.get("blocked"):
+        reason = "The broker has restricted this account."
+    if pending:
+        reason = f"Awaiting confirmation of the {pending['symbol']} buy `{pending['ref']}`."
+        if not working:
+            reserved = None  # no reliable remaining quantity
+    available = Decimal(0) if reason else max(Decimal(0), min(cash - reserved - fees, power))
+    return {
+        "orders": rows, "reserved": reserved, "available": available,
+        "cash_limit": cash, "buying_power": power, "fee_hold": fees,
+        "blocked": reason, "restricted_symbols": sorted(state["late"]),
+    }
+
+
+def portfolio_budget(broker, snap, orders, *, recheck: bool = True) -> dict | None:
+    """Project the cash guard on a private journal copy. Never send, cancel,
+    clear a pending reference or take the submission lock for a display read.
+    """
+    if orders is None or not snap.get("account_id"):
+        return None
+    path = _journal(broker, snap)
+    state = json.loads(path.read_text()) if path.exists() else {"late": {}}
+    return _budget(broker, snap, state, orders, recheck=recheck)
 
 
 def observe(broker, snap, read_started_ns: int) -> None:
@@ -184,27 +258,23 @@ def buy(broker, symbol, quantity, price, limit_price=None, *, preview=False) -> 
         ORDER_DIR.mkdir(parents=True, exist_ok=True)
         # Reject a competing signal immediately instead of queuing a second buy.
         with FileLock(ORDER_DIR / f"{broker.venue}.lock", timeout=0):
-            open_buys = broker.open_buys()
+            orders = broker.open_orders()
             snap = broker.account_snapshot()
             if not snap or snap.get("blocked") or not snap.get("account_id"):
                 raise ValueError("Account blocked or cash and positions unavailable")
             path = _journal(broker, snap)
             previous = path.read_text() if path.exists() else None
             state = json.loads(previous) if previous is not None else {"late": {}}
-            cash = _reconcile(broker, state, snap)
+            budget = _budget(broker, snap, state, orders)
             if previous is not None and json.dumps(state) != previous:
                 _save(path, state)
             if symbol in state["late"]:
                 raise ValueError(f"Earlier {symbol} buy filled after timeout. Duplicate entry blocked")
-            reserved = _fee_hold(state)
-            for order in open_buys:
-                if order.symbol == symbol:
-                    raise ValueError(f"A {symbol} buy is already working")
-                if order.remaining <= 0 or order.limit <= 0:
-                    raise ValueError("Cannot price a pending buy")
-                reserved += order.remaining * order.limit + _fee(broker, order.remaining)
-            budget = min(cash - reserved, number(snap["buying_power"]))
-            maximum = _affordable(broker, budget, limit)
+            if budget["blocked"]:
+                raise ValueError(budget["blocked"])
+            if any(order.side == "buy" and order.symbol == symbol for order in orders):
+                raise ValueError(f"A {symbol} buy is already working")
+            maximum = _affordable(broker, budget["available"], limit)
             if preview:
                 return {"maximum": maximum}
             qty = min(int(number(quantity)), maximum)
@@ -212,7 +282,8 @@ def buy(broker, symbol, quantity, price, limit_price=None, *, preview=False) -> 
                 raise ValueError("No whole shares affordable with available cash after pending buys and fees")
             order_ref = f"agentstonks-{uuid.uuid4().hex[:20]}"
             state["pending"] = {
-                "ref": order_ref, "symbol": symbol, "qty": qty, "cash": str(cash), "limit": str(limit),
+                "ref": order_ref, "symbol": symbol, "qty": qty,
+                "cash": str(budget["cash_limit"]), "limit": str(limit),
                 "position": snap["positions"].get(symbol, 0),
             }
             _save(path, state)

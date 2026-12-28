@@ -129,7 +129,9 @@ def test_account_metrics_and_table_use_one_broker_snapshot(monkeypatch, requests
     state.trading_mode = "alpaca_paper"
     state.starting_budget = 900
     state.decision_tracker = DecisionTracker(broker=AlpacaBroker(creds))
+    requests_mock.get(creds.base_url + "/v2/orders", json=[])
     requests_mock.get(creds.base_url + "/v2/account", json={
+        "id": "test", "buying_power": "1000",
         "cash": "-100", "equity": "900", "long_market_value": "1000", "short_market_value": "0",
     })
     # A quote changed between /account and /positions.
@@ -149,12 +151,16 @@ def test_account_metrics_and_table_use_one_broker_snapshot(monkeypatch, requests
     assert app.dataframe[0].value.loc[0, "Avg cost"] == 95
     assert app.dataframe[0].value.loc[0, "Market value"] == 1001
     assert any("$1.00" in note.value for note in app.caption)
-    assert len(requests_mock.request_history) == 2
+    assert len(requests_mock.request_history) == 3
     requests_mock.get(creds.base_url + "/v2/positions", status_code=503)
     assert not state.decision_tracker.sync_from_broker()
     app.run()
     assert app.warning and "last" in app.warning[0].value.lower()
-    assert {m.label: m.value for m in app.metric} == metrics
+    stale = {m.label: m.value for m in app.metric}
+    for label in ("Pending orders", "Reserved for buys", "Available for new buys"):
+        assert stale.pop(label) == "—"
+        metrics.pop(label)
+    assert stale == metrics
 
 
 def test_unavailable_account_does_not_display_local_figures_or_sample_them(monkeypatch):
@@ -180,7 +186,10 @@ def test_restored_paper_ledger_reads_broker_without_enabling_order_routing(monke
     tracker = state.decision_tracker = DecisionTracker(starting_cash=700)
     tracker.positions = {"OLD": 3}
     url = "https://paper-api.alpaca.markets/v2"
-    requests_mock.get(url + "/account", json={"cash": "500", "equity": "500"})
+    requests_mock.get(url + "/account", json={
+        "id": "test", "cash": "500", "equity": "500", "buying_power": "1000",
+    })
+    requests_mock.get(url + "/orders", json=[])
     requests_mock.get(url + "/positions", json=[])
     snap = ui._portfolio_snapshot(state)
     deadline = time.monotonic() + 2
@@ -189,7 +198,8 @@ def test_restored_paper_ledger_reads_broker_without_enabling_order_routing(monke
         snap = ui._portfolio_snapshot(state)
     assert (snap["cash"], snap["positions"], snap["venue_value"]) == (500, {}, 500)
     assert tracker.broker.is_simulated and tracker.positions == {"OLD": 3}
-    assert [r.method for r in requests_mock.request_history] == ["GET", "GET"]
+    assert [r.method for r in requests_mock.request_history] == ["GET", "GET", "GET"]
+    assert snap["order_budget"]["available"] == 500
     ui._record_live_equity_point(state, snap)
     ui._record_live_equity_point(state, snap)
     assert len(state.agent_equity_history) == 1

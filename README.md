@@ -248,6 +248,10 @@ Credentials can also be entered directly in the sidebar (Alpaca) or the Agent ta
 
 On an Alpaca or IBKR account, the app refreshes equity, cash, positions and open P&L together. A negative cash balance appears as reported by the broker. The account read time shows when the app last received the figures. If a refresh fails, the tab marks the last successful reading as stale. The value chart uses account readings only.
 
+**Pending orders** lists the selected account's open buys and sells, including orders entered outside the app. Each row shows the filled and remaining quantities, status, limit, cash reserved and broker identifiers. **Reserved for buys** uses the remaining quantity at each limit plus estimated fees. Pending sales release no cash.
+
+**Available for new buys** is the app's cash-only budget at the time of the read. It uses the same calculation as order execution, including recent fills awaiting a balance update, spendable USD cash, fees and broker buying power. A new order must cover its own fees within that amount. A dash means a figure could not be verified. If an order's cost or final status is unknown, the tab explains why new buys are paused.
+
 Alpaca provides account totals and individual positions separately. If prices move between those reads, the tab shows the difference. For IBKR, the table covers USD stocks while net liquidation covers the full account.
 
 Closed P&L, fees and trade counts use fills recorded by the app. Orders can fill after the app stops waiting. If the app lacks a purchase cost for some shares sold, it leaves closed P&L and dependent totals blank.

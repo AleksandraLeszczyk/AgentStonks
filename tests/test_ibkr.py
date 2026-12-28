@@ -370,6 +370,50 @@ def _client(gw, **conn_kwargs) -> IbkrClient:
 
 
 class TestIbkrClient:
+    def test_read_only_portfolio_orders_match_gateway_and_buy_reserve(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        from agent_stonks import ui
+        from agent_stonks.state import AppState
+
+        gw = FakeGateway()
+        gw.values = _values(cash=1_000)
+        gw.values.append(AccountValue(PAPER_ACCT, "CashBalance", "800", "USD", ""))
+        buy = _trade(qty=10)
+        buy.order.account = PAPER_ACCT
+        buy.order.orderType = "LMT"
+        buy.order.orderRef = "agentstonks-123"
+        buy.order.lmtPrice = 80
+        buy.order.permId = 123
+        _add_fill(buy, 3, 79)
+        sale = _trade("SELL", qty=5, order_id=8, status="PendingCancel")
+        sale.order.account = PAPER_ACCT
+        sale.contract.symbol = "BRK B"
+        other = _trade(order_id=9)
+        other.order.account = LIVE_ACCT
+        gw.open_trades = [buy, sale, other]
+        state = AppState()
+        state.trading_mode = "ibkr_paper"
+        display = IbkrBroker(_client(gw, readonly=True))
+        state.decision_tracker = DecisionTracker(broker=display)
+        assert state.decision_tracker.sync_from_broker()
+        monkeypatch.setattr(ui, "_get_state", lambda: state)
+        app = AppTest.from_string("from agent_stonks.ui import _holdings_panel\n_holdings_panel()").run()
+        assert not app.exception
+        metrics = {m.label: m.value for m in app.metric}
+        assert metrics["IBKR paper cash"] == "$1,000.00"
+        assert metrics["Pending orders"] == "2"
+        assert metrics["Reserved for buys"] == "$561.07"
+        assert metrics["Available for new buys"] == "$238.93"
+        table = app.dataframe[0].value
+        assert table["Symbol"].tolist() == ["AAPL", "BRK.B"]
+        assert table["Reserved"].tolist() == [561.07, 0]
+        assert table["Remaining"].tolist() == [7, 5]
+        assert table["Order ID"].tolist() == ["123", "8"]
+        assert table["Status"].tolist() == ["Submitted", "PendingCancel"]
+        assert display.max_quantity("AMD", "buy", 100) == 2
+        assert not gw.placed and not gw.cancelled
+
     def test_cash_after_other_clients_working_buys_and_fees(self):
         gw = FakeGateway()
         gw.values = _values(cash=1_000)
@@ -380,7 +424,9 @@ class TestIbkrClient:
         _add_fill(order, 3, 79)
         other = _trade()
         other.order.account = LIVE_ACCT
-        gw.open_trades = [order, other, _trade("SELL")]
+        sale = _trade("SELL")
+        sale.order.account = PAPER_ACCT
+        gw.open_trades = [order, other, sale]
         broker = IbkrBroker(_client(gw))
         assert broker.max_quantity("AAPL", "buy", 100) == 0
         assert broker.max_quantity("AMD", "buy", 100) == 4
@@ -660,7 +706,7 @@ class StubClient:
             raise self.state
         return dict(self.state)
 
-    def open_buys(self):
+    def open_orders(self):
         return []
 
     def resolve_buy(self, ref):

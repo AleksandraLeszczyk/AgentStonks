@@ -25,7 +25,7 @@ import uuid
 import requests
 
 from . import cash_orders, ibkr_trading, trading_rest
-from .cash_orders import WorkingBuy, number
+from .cash_orders import OpenOrder, number, optional_amount
 from .config import ORDER_FILL_TIMEOUT_SEC
 from .ibkr_trading import IbkrError
 from .rest import fetch_latest_trade
@@ -268,20 +268,24 @@ class AlpacaBroker(CashBroker):
             return float(int(quantity))
         return round(quantity, 9)
 
-    def open_buys(self) -> list[WorkingBuy]:
+    def open_orders(self) -> list[OpenOrder]:
         result = []
         for order in trading_rest.open_orders(self.creds):
-            if order["side"] == "sell":
-                continue
-            if (order["side"] != "buy" or order.get("asset_class", "us_equity") != "us_equity"
-                    or order.get("type") not in ("limit", "stop_limit")):
-                raise TradingError("Cannot bound the cost of an open order")
-            qty = number(order["qty"])
-            filled = number(order.get("filled_qty") or 0)
-            if (filled < 0 or filled >= qty or not isinstance(order.get("symbol"), str)
-                    or not order["symbol"].strip()):
-                raise TradingError("Invalid open order quantity or symbol")
-            result.append(WorkingBuy(order["symbol"].strip().upper(), qty - filled, number(order["limit_price"])))
+            if not isinstance(order, dict):
+                raise TradingError("Invalid open order")
+            symbol = order.get("symbol")
+            result.append(OpenOrder(
+                symbol=symbol.strip().upper() if isinstance(symbol, str) else "",
+                side=str(order.get("side") or "").lower(),
+                kind=str(order.get("type") or order.get("order_type") or ""),
+                status=str(order.get("status") or "open"),
+                quantity=optional_amount(order.get("qty")),
+                filled=optional_amount(order.get("filled_qty", 0)),
+                limit=optional_amount(order.get("limit_price")),
+                order_id=str(order.get("id") or ""),
+                ref=str(order.get("client_order_id") or ""),
+                usd_stock=order.get("asset_class", "us_equity") == "us_equity",
+            ))
         return result
 
     def resolve_buy(self, ref: str):
@@ -494,8 +498,8 @@ class IbkrBroker(CashBroker):
         state = self._state()
         return None if state is None else float(state["equity"])
 
-    def open_buys(self) -> list[WorkingBuy]:
-        return self.client.open_buys()
+    def open_orders(self) -> list[OpenOrder]:
+        return self.client.open_orders()
 
     def resolve_buy(self, ref: str):
         return self.client.resolve_buy(ref)

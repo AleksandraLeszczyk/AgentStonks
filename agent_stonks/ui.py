@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, fields, replace as dc_replace
 from datetime import date, datetime, timedelta
+from decimal import ROUND_DOWN, Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
@@ -3031,16 +3032,21 @@ def _portfolio_snapshot(state: AppState) -> dict:
     mode = state.trading_mode
     if mode == "local":
         return snap
-    if tracker.broker.is_simulated or "venue_account" not in snap:
+    if tracker.broker.is_simulated or not hasattr(tracker.broker, "open_orders"):
         cached = getattr(state, "_portfolio_reader", None)
-        if not cached or cached[:2] != (tracker, mode):
+        if (not cached or cached[:2] != (tracker, mode)
+                or not hasattr(cached[2].broker, "open_orders")):
             if mode in ALPACA_MODES:
                 creds = getattr(tracker.broker, "creds", None) or credentials_for(mode)
                 broker = AlpacaBroker(creds)
             elif mode in IBKR_MODES:
-                conn = ibkr_connection_for(mode)
+                client = getattr(tracker.broker, "client", None)
+                conn = client.conn if client else ibkr_connection_for(mode)
                 # Leave trading client IDs free for Start and its order recovery.
-                conn = dc_replace(conn, readonly=True, client_id=conn.client_id + IBKR_CLIENT_ID_TRIES)
+                conn = dc_replace(
+                    conn, readonly=True, client_id=conn.client_id + IBKR_CLIENT_ID_TRIES,
+                    account=getattr(client, "account", "") or conn.account,
+                )
                 broker = IbkrBroker(ibkr_trading.client_for(conn))
             else:
                 raise ValueError(f"Unknown portfolio venue {mode}")
@@ -3058,6 +3064,8 @@ def _portfolio_snapshot(state: AppState) -> dict:
         "position_details": account.get("position_details", {}) if account else {},
         "invested": account.get("invested") if account else None,
         "venue_value": account["equity"] if account else None,
+        "order_budget": account.get("order_budget") if account and not snap["venue_stale"] else None,
+        "buys_halted": snap.get("buys_halted"),
         "as_of": account["as_of"] if account else None,
         "venue_stale": snap["venue_stale"],
     }
@@ -3266,6 +3274,72 @@ def _holding_total(held: list[dict], field: str) -> float | None:
     return sum(row[field] for row in held)
 
 
+def _pending_orders_panel(snap: dict) -> None:
+    """Show the account's working orders and the app's cash-only buy limit."""
+    budget = snap["order_budget"]
+    with st.container(border=True):
+        count, reserved, available = st.columns(3)
+        count.metric("Pending orders", len(budget["orders"]) if budget else "—")
+        amount = budget["reserved"] if budget else None
+        reserved.metric(
+            "Reserved for buys", "—" if amount is None else f"${amount:,.2f}",
+            help="Remaining shares at each buy limit plus estimated fees. Pending sales add no cash.",
+        )
+        spendable = budget["available"] if budget else None
+        if spendable is not None:
+            # Never round a fractional cent up into spendable cash.
+            spendable = Decimal(0) if snap["buys_halted"] else spendable.quantize(
+                Decimal("0.01"), rounding=ROUND_DOWN
+            )
+        available.metric(
+            "Available for new buys", "—" if spendable is None else f"${spendable:,.2f}",
+            help="The app's cash limit after reservations and broker restrictions. "
+            "A new order must also cover its own fees. Margin cannot increase this amount.",
+        )
+        if budget is None:
+            if not snap["venue_stale"]:
+                st.warning("Could not verify pending orders and available cash. Retrying automatically.")
+            return
+        if budget["blocked"]:
+            st.warning(f"{budget['blocked']} New buys are paused.")
+        if snap["buys_halted"]:
+            st.warning(f"New buys are paused. {snap['buys_halted']}")
+        if budget["restricted_symbols"]:
+            st.caption("Repeat buys blocked after a late fill in " + ", ".join(budget["restricted_symbols"]) + ".")
+
+        gap = Decimal(str(snap["cash"])) - budget["cash_limit"]
+        if gap > 0:
+            st.caption(f"${gap:,.2f} excluded for recent fills or limits on spendable USD cash.")
+        if budget["fee_hold"]:
+            st.caption(f"${budget['fee_hold']:,.2f} set aside for fees on earlier fills.")
+        if amount is not None and 0 <= budget["buying_power"] < budget["cash_limit"] - amount - budget["fee_hold"]:
+            st.caption(f"Broker buying power limits new buys to ${budget['buying_power']:,.2f}.")
+        if not budget["orders"]:
+            return
+
+        def numeric(value):
+            return float(value) if value is not None else None
+
+        st.dataframe(
+            pd.DataFrame([{
+                "Symbol": order.symbol or "—", "Side": order.side.title(),
+                "Status": order.status, "Type": order.kind.replace("_", " ").title(),
+                "Quantity": numeric(order.quantity), "Filled": numeric(order.filled),
+                "Remaining": numeric(order.remaining), "Limit": numeric(order.limit),
+                "Reserved": numeric(hold), "Order ID": order.order_id, "Reference": order.ref,
+            } for order, hold in budget["orders"]]),
+            hide_index=True, width="stretch",
+            column_config={
+                "Symbol": st.column_config.TextColumn(pinned=True),
+                "Quantity": st.column_config.NumberColumn(format="%g"),
+                "Filled": st.column_config.NumberColumn(format="%g"),
+                "Remaining": st.column_config.NumberColumn(format="%g"),
+                "Limit": st.column_config.NumberColumn(format="dollar"),
+                "Reserved": st.column_config.NumberColumn(format="dollar"),
+            },
+        )
+
+
 @st.fragment(run_every=AGENT_LOG_POLL_SEC)
 def _holdings_panel() -> None:
     """The basket by instrument: cash and what is invested, then per symbol
@@ -3357,9 +3431,10 @@ def _holdings_panel() -> None:
             st.caption("Closed P&L is unavailable because the app has no purchase cost for some shares sold.")
         else:
             st.caption("Closed P&L, fees and trade counts cover only fills recorded by the app.")
+        _pending_orders_panel(snap)
 
     if not rows:
-        st.caption("Nothing held or traded yet.")
+        st.caption("No holdings or recorded fills." if external else "Nothing held or traded yet.")
         _breaker_controls(state)
         return
     frame = pd.DataFrame(
