@@ -27,6 +27,7 @@ from . import historical
 from . import market_hours
 from . import observability as obs
 from . import scoring
+from . import session_start
 from . import technical_analysis as ta
 from .config import (
     AGENT_FINALIZE_ITERS,
@@ -1687,6 +1688,8 @@ def sell_everything_and_stop(state: "AppState") -> "tuple[list, list[str]]":
     positions are read from the account first, so "everything" is what the
     broker holds rather than what this session happened to open.
     """
+    # An agent waiting for the session's start is one more that must not buy.
+    session_start.cancel(state, "agent")
     stop_agent(state)
     tracker = state.decision_tracker
     if tracker is None:

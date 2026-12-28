@@ -204,6 +204,17 @@ def _notification_settings_in_tmp(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _session_start_by_hand(monkeypatch, tmp_path):
+    """Keep the planned start (`session_start`) out of the real
+    data/session_start.json, and start no thread for it: a test calls `_tick`
+    itself. One that tests the thread patches `_launch` back in."""
+    from agent_stonks import session_start
+
+    monkeypatch.setattr(session_start, "PLAN_PATH", tmp_path / "session_start.json")
+    monkeypatch.setattr(session_start, "_launch", lambda state: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_connectivity_probe(monkeypatch):
     """The sidebar's connection probe opens TCP connections to Alpaca; no
     test may, and a probe failing in the background must not leave the next

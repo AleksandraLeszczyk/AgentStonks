@@ -510,6 +510,12 @@ class AppState:
         # the last stream start failed, for its callers to tell a dropped
         # connection from a refusal.
         self.connection_waits: "dict[str, dict]" = {}
+        # The stream and the agent to start at the next session's start, what
+        # the sidebar says when that came to nothing, and how many times
+        # something of it happened off the page (see agent_stonks.session_start).
+        self.session_start: "dict | None" = None
+        self.session_start_note: str = ""
+        self.session_start_events: int = 0
         self.stream_change = threading.RLock()
         self.stream_generation = 0
         self.stream_start_error: "BaseException | None" = None

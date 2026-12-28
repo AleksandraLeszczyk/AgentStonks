@@ -28,6 +28,7 @@ from . import (
     model_overlays,
     notifications,
     replay,
+    session_start,
     session_store,
 )
 from . import apple_trader_ui, tab_state
@@ -432,7 +433,16 @@ def _get_state() -> AppState:
         adopted = (
             adopt_orphaned_session(session_id, _session_is_active) if session_id else None
         )
+        if adopted is None and session_id:
+            adopted = session_start.orphaned(_session_is_active)
+            if adopted is not None:
+                logging.getLogger(__name__).info(
+                    "Session %s took over a start planned for the session's start, whose "
+                    "browser had gone", session_id,
+                )
+                register_live_session(session_id, adopted)
         if adopted is not None:
+            session_start.shown_by(adopted, session_id)
             if not (adopted.recovery or {}).get("pending"):
                 adopted.recovery = {"kind": "reconnect", "at": time.time()}
             st.session_state["app_state"] = adopted
@@ -2649,9 +2659,14 @@ def _sidebar_status() -> None:
         laid_out = st.session_state.get(_LIVE_SYMBOLS_KEY)
         if laid_out is not None and _live_symbols() != laid_out:
             st.rerun(scope="app")
+        if session_start.events(state) != st.session_state.get(_SESSION_START_SEEN_KEY, 0):
+            # The stream or the agent was started off the page, which has yet
+            # to lay out what they bring.
+            st.rerun(scope="app")
         _redraw_live_chart(_chart_news(state))
         _queue_fragments(_walls_news())
     _connection_status(state)
+    _session_start_status(state)
     st.caption(f"Stream: {state.status}")
     if state.news_status not in ("Idle", state.status):
         st.caption(f"News: {state.news_status}")
@@ -2676,6 +2691,12 @@ def _session_timer() -> None:
 def _agent_status_text(state: AppState) -> str:
     """Running or idle, the venue, the symbols, and what the agent itself is
     doing."""
+    if not state.agent_running and session_start.waiting(state, "agent"):
+        plan = session_start.plan_of(state)
+        return (
+            f"⏰ starts {session_start.when(session_start.start_at(plan, 'agent'))}"
+            f" · {_venue_badge(plan['agent']['trading_mode'])}"
+        )
     status = "🟢 running" if state.agent_running else "⚪ idle"
     watching = (
         f" — watching {', '.join(state.symbols)}"
@@ -5873,12 +5894,16 @@ def _agent_panel(
         waiting = _connection_waits(state).get("agent")
         _cancel_connection_wait(state, "agent", "refresh")
         with feedback:
-            try:
-                _start_agent(state, start_syms, **start_kwargs)
-            except NoConnection as exc:
-                _wait_for_connection(
-                    state, "agent", str(exc), start_syms, start_kwargs, previous=waiting
-                )
+            if session_start.holds_agent(state):
+                _plan_agent_start(state, start_syms, start_kwargs)
+            else:
+                session_start.cancel(state, "agent")
+                try:
+                    _start_agent(state, start_syms, **start_kwargs)
+                except NoConnection as exc:
+                    _wait_for_connection(
+                        state, "agent", str(exc), start_syms, start_kwargs, previous=waiting
+                    )
         if _get_state() is not state:
             # ▶ Start Agent loaded a new replay (Dummy data): its state has not
             # had this page's settings drawn onto it yet, so draw it again.
@@ -5899,6 +5924,7 @@ def _agent_panel(
 
     if stop_clicked:
         _cancel_connection_wait(state, "agent", "refresh")
+        session_start.cancel(state, "agent")
         stop_agent(state)
         # At once, not at the next autosave: a crash right after a Stop must
         # not start the stopped run again.
@@ -6660,6 +6686,24 @@ def _trade_sound_control(state: AppState) -> None:
     )
 
 
+def _stream_buttons() -> "tuple[bool, bool, bool]":
+    """▶ Start, ⏰ Start at session start and ⏹ Stop, in the sidebar: whether
+    each was clicked this run. Never drawn disabled, as `_agent_buttons` says."""
+    start = st.button("▶ Start", type="primary", width="stretch", key="stream_start")
+    at_open = st.button(
+        "⏰ Start at session start",
+        width="stretch",
+        key="stream_start_at_open",
+        help="Starts the live stream 5 minutes before the next 09:30 ET open, on the "
+        "symbols and connection on screen now. **▶ Start Agent** pressed meanwhile "
+        "waits too, and starts the agent 2 minutes before the open. It happens in "
+        "the app, not in this tab, which may be closed; the computer has to be "
+        "awake. NYSE holidays are skipped. ⏹ Stop cancels both.",
+    )
+    stop = st.button("⏹ Stop", width="stretch", key="stream_stop")
+    return start, at_open, stop
+
+
 def _agent_buttons() -> "tuple[bool, bool, bool, bool]":
     """▶ Start Agent, ⏹ Stop Agent, 🔄 Refresh Agent and Sell everything and
     stop, in the sidebar: whether each was clicked this run. The Agent tab acts
@@ -6925,6 +6969,227 @@ def _connection_status(state: AppState) -> None:
         st.rerun(scope="app")
 
 
+# --- the start at the session's start (see session_start) -----------------------
+
+# How many off-page starts this page has drawn (`session_start.events`).
+_SESSION_START_SEEN_KEY = "_session_start_seen"
+
+
+def _start_keys(alpaca_key: str, alpaca_secret: str, finnhub_token: str) -> dict:
+    """The credentials a planned start is made with: the sidebar's, else the
+    environment's."""
+    return {
+        "key": alpaca_key.strip() or os.getenv("ALPACA_API_KEY", ""),
+        "secret": alpaca_secret.strip() or os.getenv("ALPACA_SECRET", ""),
+        "finnhub_token": finnhub_token,
+    }
+
+
+def _plan_stream_start(state: AppState, syms: "list[str]", keys: dict, connection: dict) -> None:
+    """What ⏰ Start at session start does: plan ▶ Start, on the settings on
+    screen now, for 5 minutes before the next open. What streams already goes
+    on until then."""
+    _cancel_connection_wait(state, "stream")
+    session_id = _session_id()
+    session_start.arm_stream(state, {"symbols": list(syms), **connection}, keys, session_id)
+    if session_id:
+        # So that a page opened after this one is gone finds the plan.
+        register_live_session(session_id, state)
+
+
+def _plan_agent_start(state: AppState, syms: "list[str]", start: dict) -> None:
+    """What ▶ Start Agent does while the stream is to be started at the
+    session's start: plan the agent for 2 minutes before the open. `start` is
+    `_start_agent`'s keywords. A setup that cannot start is refused now, not at
+    09:28 with nobody there."""
+    config = start["apple_config"]
+    refusal = _start_refusal(syms, start["personality"], start["provider"], config)
+    if refusal:
+        st.error(refusal)
+        return
+    plan = session_start.arm_agent(state, {
+        "personality": start["personality"],
+        "provider": start["provider"],
+        "model": start["model"],
+        "symbols": list(syms),
+        "trading_mode": start["trading_mode_choice"],
+        "starting_budget": float(start["starting_budget"]),
+        "apple_config": asdict(config) if config is not None else None,
+        "continue_today": bool(start["continue_today"]),
+    })
+    st.info(
+        _planned_line(plan, "agent")
+        + (" The agent running now goes on until then." if state.agent_running else "")
+        + " To start it now, press ▶ Start first.",
+        icon="⏰",
+    )
+
+
+def _agent_start_kwargs(
+    state: AppState, spec: dict, connection: dict, keys: dict, *, continue_today: bool,
+) -> dict:
+    """`_start_agent`'s keywords from a saved `run_spec`."""
+    return dict(
+        personality=spec.get("personality") or DEFAULT_PERSONALITY,
+        provider=spec.get("provider") or state.llm_provider,
+        model=spec.get("model") or "",
+        apple_config=_apple_config_from(spec.get("apple_config"), spec.get("personality")),
+        trading_mode_choice=spec.get("trading_mode") or DEFAULT_TRADING_MODE,
+        starting_budget=float(spec.get("starting_budget") or PAPER_STARTING_CASH),
+        continue_today=continue_today,
+        alpaca_key=keys["key"],
+        alpaca_secret=keys["secret"],
+        finnhub_token=keys["finnhub_token"],
+        **{k: connection[k] for k in ("feed", "data_source", "history_feed")},
+    )
+
+
+def run_session_start(state: AppState, part: str) -> None:
+    """Start the "stream" or the "agent" of `state`'s plan, now due.
+
+    Runs on `session_start`'s thread, with no page: nothing drawn here is seen.
+    What went wrong goes on the plan, for the sidebar, and what started into
+    the agent's log."""
+    plan = session_start.plan_of(state)
+    spec = plan[part]
+    if spec is None:
+        return
+    if part == "stream":
+        _run_planned_stream(state, plan, spec)
+    else:
+        _run_planned_agent(state, plan, spec)
+
+
+def _stream_start_failure(state: AppState) -> str:
+    exc = state.stream_start_error
+    if exc is None:
+        return "another start of the stream was under way"
+    return connectivity.describe(exc) if connectivity.is_connection_error(exc) else str(exc)
+
+
+def _run_planned_stream(state: AppState, plan: dict, spec: dict) -> None:
+    if plan["session"]:
+        # Again: a code save since the plan was made has emptied the registry.
+        register_live_session(plan["session"], state)
+    keys = plan["keys"]
+    started = _start_live_session(
+        state, list(spec["symbols"]), keys["key"], keys["secret"], spec["feed"],
+        spec["timeframe"], data_source=spec["data_source"],
+        finnhub_token=keys["finnhub_token"], history_feed=spec["history_feed"],
+    )
+    session_start.finish(
+        state, "stream", spec, "" if started else _stream_start_failure(state)
+    )
+
+
+def _run_planned_agent(state: AppState, plan: dict, spec: dict) -> None:
+    label = _personality_label(spec["personality"])
+    planned = session_start.when(session_start.start_at(plan, "agent"))
+    start = _agent_start_kwargs(
+        state, spec, plan["connection"], plan["keys"], continue_today=spec["continue_today"],
+    )
+    refusal = _start_refusal(
+        spec["symbols"], start["personality"], start["provider"], start["apple_config"]
+    )
+    if refusal:
+        # Asked again it would only refuse again.
+        if session_start.finish(state, "agent", spec):
+            session_start.give_up(state, f"{label} was not started at {planned}: {refusal}")
+        return
+    error = ""
+    try:
+        started = _start_agent(state, list(spec["symbols"]), **start)
+    except NoConnection as exc:
+        started, error = False, str(exc)
+    if not started and not error:
+        error = (
+            _stream_start_failure(state) if state.stream_start_error is not None
+            else "the agent running before it had not finished its cycle"
+        )
+    if not session_start.finish(state, "agent", spec, error):
+        # ⏹ Stop Agent, or a new ▶ Start Agent, while it was being started.
+        if started:
+            stop_agent(state)
+            append_agent_log(state, {"type": "status", "text": (
+                f"⏰ {label}'s start planned for {planned} was cancelled while it was "
+                "being made; the agent was stopped."
+            )})
+            session_store.save(state)
+        return
+    if started:
+        now = clock.now()
+        late = now - session_start.start_at(plan, "agent") > timedelta(minutes=1)
+        append_agent_log(state, {"type": "status", "text": (
+            f"⏰ {label} started at {session_start.when(now)}"
+            + (f", later than the {planned} planned" if late else ", as planned")
+            + "."
+        )})
+        session_store.save(state)
+
+
+def _planned_line(plan: dict, part: str) -> str:
+    """One planned start, as the sidebar and the button's answer say it."""
+    at = session_start.start_at(plan, part)
+    if part == "stream":
+        what = f"The live stream ({', '.join(plan['stream']['symbols'])})"
+        cancel = "⏹ Stop"
+    else:
+        what = _personality_label(plan["agent"]["personality"])
+        cancel = "⏹ Stop Agent"
+    if clock.now() < at:
+        time_text = session_start.when(at)
+    elif part == "agent" and plan["stream"] is not None:
+        time_text = "once the stream is up"
+    else:
+        time_text = "now"
+    venue = f" on {_venue_badge(plan['agent']['trading_mode'])}" if part == "agent" else ""
+    return f"{what} starts {time_text}{venue}; {cancel} cancels it."
+
+
+def _session_start_status(state: AppState) -> None:
+    """The sidebar's lines on the start at the session's start: what is
+    planned, why it has not happened yet, or that it did not at all."""
+    plan = session_start.plan_of(state)
+    if plan and session_start.waiting(state):
+        st.info("\n\n".join(
+            _planned_line(plan, part)
+            for part in session_start.PARTS if plan[part] is not None
+        ), icon="⏰")
+        if plan["error"]:
+            st.warning(
+                f"Not started yet: {plan['error']}. Tried again every "
+                f"{session_start.RETRY_SEC:.0f} s until the close.",
+                icon="⏰",
+            )
+    note = session_start.note_of(state)
+    if note:
+        st.warning(note, icon="⏰")
+
+
+def _rearm_session_start(state: AppState, keys: dict) -> None:
+    """Go on, after a restart, with the start at the session's start that was
+    planned before it -- unless "Resume automatically after a restart" is
+    unticked, which drops it."""
+    if _replaying():
+        return
+    record = session_start.saved()
+    if record is None:
+        return
+    if not st.session_state.get(AUTO_RESUME_KEY, True):
+        session_start.forget_saved()
+        return
+    session_id = _session_id()
+    session_start.rearm(state, record, keys, session_id)
+    if session_id:
+        register_live_session(session_id, state)
+    if not keys["key"] or not keys["secret"]:
+        session_start.give_up(state, (
+            "The start planned for the session's start was dropped by a restart of the "
+            "app: the Alpaca API key and secret are not in the environment "
+            "(ALPACA_API_KEY / ALPACA_SECRET)."
+        ))
+
+
 def _apple_config_from(
     raw: "dict | None", personality: "str | None" = None,
 ) -> "AppleTraderConfig | OrchestraConfig | PearTraderConfig | None":
@@ -7033,18 +7298,10 @@ def _resume_after_restart(
             return
     if agent:
         agent_syms = list(agent.get("symbols") or stream.get("symbols") or [])
-        agent_kwargs = dict(
-            personality=agent.get("personality") or DEFAULT_PERSONALITY,
-            provider=agent.get("provider") or state.llm_provider,
-            model=agent.get("model") or "",
-            apple_config=_apple_config_from(agent.get("apple_config"), agent.get("personality")),
-            trading_mode_choice=agent.get("trading_mode") or DEFAULT_TRADING_MODE,
-            starting_budget=float(agent.get("starting_budget") or PAPER_STARTING_CASH),
+        agent_kwargs = _agent_start_kwargs(
+            state, agent, connection,
+            {"key": key, "secret": secret, "finnhub_token": finnhub_token},
             continue_today=True,
-            alpaca_key=key,
-            alpaca_secret=secret,
-            finnhub_token=finnhub_token,
-            **connection,
         )
         try:
             started = _start_agent(state, agent_syms, **agent_kwargs)
@@ -7262,9 +7519,7 @@ def build_ui() -> None:
             help="One or more tickers, comma- or space-separated. All live plots, "
             "analyses, and the trading agent cover every listed symbol.",
         )
-        c1, c2 = st.columns(2)
-        start_clicked = c1.button("▶ Start", type="primary", width='stretch')
-        stop_clicked = c2.button("⏹ Stop", width='stretch')
+        start_clicked, at_open_clicked, stop_clicked = _stream_buttons()
         if _replaying():
             st.caption("🎬 Dummy data is on (Connection): Start loads a replay.")
         # Filled at the end of the run, after every Start/Stop below has acted,
@@ -7272,6 +7527,7 @@ def build_ui() -> None:
         status_slot = st.container()
         # The agent's run settings, ahead of the Agent tab that reads them.
         run_state = _get_state()
+        st.session_state[_SESSION_START_SEEN_KEY] = session_start.events(run_state)
         with timer_slot:
             _session_timer()
         _execution_controls()
@@ -7386,6 +7642,7 @@ def build_ui() -> None:
     state = _get_state()
     with _panel_guard("Restart recovery"):
         _resume_after_restart(state, api_key, api_secret, finnhub_token)
+        _rearm_session_start(state, _start_keys(api_key, api_secret, finnhub_token))
         _recovery_banner(state)
     with _panel_guard("Waiting for the connection"):
         _retry_connection_wait(state)
@@ -7460,6 +7717,8 @@ def build_ui() -> None:
                 )
                 waiting = _connection_waits(state).get("stream")
                 _cancel_connection_wait(state, "stream")
+                # It is started now instead. An agent planned with it keeps its time.
+                session_start.cancel(state, "stream")
                 if not _start_live_session(state, syms, **stream_kwargs) and (
                     connectivity.is_connection_error(state.stream_start_error)
                 ):
@@ -7470,11 +7729,34 @@ def build_ui() -> None:
                         syms, stream_kwargs, previous=waiting,
                     )
 
+        if at_open_clicked:
+            syms = _parse_symbols(symbols_input)
+            keys = _start_keys(api_key, api_secret, finnhub_token)
+            if _replaying():
+                st.info(
+                    "Dummy data is on (Connection): a replay has no session's start to "
+                    "wait for — ▶ Start loads it."
+                )
+            elif not syms:
+                st.error("Please enter at least one symbol.")
+            elif not keys["key"] or not keys["secret"]:
+                st.error("API key and secret are required.")
+            else:
+                _plan_stream_start(state, syms, keys, dict(
+                    feed=feed, timeframe=timeframe, data_source=data_source,
+                    history_feed=history_feed,
+                ))
+
         if stop_clicked:
             _cancel_connection_wait(state, "stream")
             if _replaying():
                 replay.stop_current("stopped")
             else:
+                if "agent" in session_start.cancel(state):
+                    st.info(
+                        "The agent's start planned for the session's start was cancelled "
+                        "with the stream's."
+                    )
                 stop_streams(state)
                 session_store.save(state)
 

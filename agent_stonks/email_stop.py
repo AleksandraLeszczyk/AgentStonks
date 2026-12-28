@@ -50,7 +50,7 @@ from email.message import EmailMessage
 from email.utils import parseaddr
 from pathlib import Path
 
-from . import notifications, session_store
+from . import notifications, session_start, session_store
 from .agent import sell_everything_and_stop
 from .clock import parse_iso
 from .market_hours import MARKET_TZ
@@ -276,6 +276,7 @@ def obey(state, from_addr: str, received: datetime, now: datetime) -> "tuple[str
                 "and selling every open position.",
     })
     was_running = bool(state.agent_running)
+    planned = session_start.waiting(state, "agent")
     sold, errors = sell_everything_and_stop(state)
     # At once, as the Sell all button does: a crash right after must not
     # resume the run this stopped.
@@ -288,6 +289,8 @@ def obey(state, from_addr: str, received: datetime, now: datetime) -> "tuple[str
         + ("stopped" if was_running else "was not running")
         + f" on {_venue(state)}."
     ]
+    if planned:
+        lines.append("Its start at the session's start was cancelled.")
     for d in filled:
         lines.append(f"Sold {_qty(d.filled_quantity)} {d.symbol} @ {_money(d.price or 0.0)}.")
     for d in refused:
@@ -379,7 +382,11 @@ class StopWatcher:
                 "The agent is unchanged; send stop again to stop it now.\n",
             )
             return
-        if state.decision_tracker is None and not state.agent_running:
+        if (
+            state.decision_tracker is None
+            and not state.agent_running
+            and not session_start.waiting(state, "agent")
+        ):
             logger.info("Stop email from %s: this session has no agent or ledger", from_addr)
             return
         subject, body = obey(state, from_addr, received, now)

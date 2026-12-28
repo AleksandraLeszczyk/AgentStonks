@@ -35,6 +35,7 @@ from . import bar_history
 from . import market_hours
 from . import finnhub_stream
 from . import scoring
+from . import session_start
 from . import stream_common
 from .datalog import log_fetch, log_fetch_failure
 from .news import (
@@ -834,7 +835,8 @@ def reap_dead_sessions(is_active, now: float | None = None) -> list[str]:
     them used to leave it holding a position on a tape that had stopped moving,
     with its stop never able to fire. It stays registered, so the next browser
     session adopts it (`adopt_orphaned_session`), and is reaped once its agent
-    stops if no browser has come back by then."""
+    stops if no browser has come back by then. Nor is one that still has a
+    start to make at the session's start (`session_start`)."""
     now = time.monotonic() if now is None else now
     reaped: list[tuple[str, AppState]] = []
     with _live_sessions_lock:
@@ -843,7 +845,11 @@ def reap_dead_sessions(is_active, now: float | None = None) -> list[str]:
                 _gone_since.pop(session_id, None)
                 continue
             since = _gone_since.setdefault(session_id, now)
-            if now - since >= SESSION_REAP_AFTER_SEC and not app.agent_running:
+            if (
+                now - since >= SESSION_REAP_AFTER_SEC
+                and not app.agent_running
+                and not session_start.waiting(app)
+            ):
                 reaped.append((session_id, app))
                 del _live_sessions[session_id]
                 del _gone_since[session_id]
@@ -865,7 +871,8 @@ def adopt_orphaned_session(session_id: str, is_active) -> "AppState | None":
     on one day. The new session takes over the old state instead, so the page
     opens on what is actually running.
 
-    Prefers a state whose agent is running, then the most recently registered.
+    Prefers a state whose agent is running, then one with a start planned for
+    the session's start, then the most recently registered.
     Only states none of whose sessions is still connected are taken: a second
     tab opened beside a live one keeps a state of its own."""
     with _live_sessions_lock:
@@ -882,7 +889,9 @@ def adopt_orphaned_session(session_id: str, is_active) -> "AppState | None":
         if not candidates:
             return None
         # Insertion order is registration order: the last one is the newest.
-        running = [c for c in candidates if c[1].agent_running]
+        running = [c for c in candidates if c[1].agent_running] or [
+            c for c in candidates if session_start.waiting(c[1])
+        ]
         _, app = (running or candidates)[-1]
         for sid in by_state[id(app)]:
             del _live_sessions[sid]

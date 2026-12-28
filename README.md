@@ -184,6 +184,15 @@ streamlit run ml_main.py    # ML Lab model tuning and drift
 
 Open http://localhost:8501. (`streamlit run main.py` still works; it just has nobody watching it.)
 
+## Starting at the session's start
+
+**⏰ Start at session start**, between ▶ Start and ⏹ Stop in the sidebar, starts the live stream **5 minutes before the next 09:30 ET open** (09:25 ET; weekends and NYSE holidays skipped), on the symbols and connection on screen when it is pressed. **▶ Start Agent** pressed while the stream is planned does not start anything there and then: the agent starts **2 minutes before the open** (09:28 ET), on the settings on screen when it was pressed. The sidebar shows both. A setup that cannot start is refused at the click.
+
+- ⏹ Stop cancels both, ⏹ Stop Agent only the agent; so do *Sell everything and stop* and a stop email. ▶ Start starts the stream now instead, and an agent already planned keeps its time.
+- It runs in the app (`agent_stonks/session_start.py`), not in the browser tab, which may be closed. **The computer has to be awake**: one that slept through 09:25 starts both when it wakes, unless the session has closed by then.
+- A start that fails is tried again every 30 s until the close, and the agent waits for the stream.
+- The plan is in `data/session_start.json`, without the API keys, so a restart of the app goes on with it once a tab is open — unless **Resume automatically after a restart** is unticked.
+
 ## Recovery from crashes and dropped connections
 
 The live app used to need a manual restart after a "Connection error". Four layers now handle it without one:
@@ -380,6 +389,8 @@ agent_stonks/
   report.py     — self-contained HTML report of an agent run
   ui.py         — Streamlit layout (Agent / Live / News / Pre-Market / Technical Analysis /
                   Put-Call Walls / ML Models tabs), event callbacks
+  session_start.py — ⏰ Start at session start: the stream 5 min before the next open, the
+                  agent 2 min before it, on a thread that outlives the page
   clock.py      — swappable time source: wall clock live, pinned to the replayed
                   moment under SimLab, or bound to a replay's own threads (agent path
                   reads time through here)

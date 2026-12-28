@@ -237,6 +237,7 @@ data/event_days/
 data/minute_momentum/
 data/net_gamma/
 data/sessions/
+data/session_start.json
 data/last_setup.json
 data/apple_trader_base.json*
 data/orchestra_pairs.json
