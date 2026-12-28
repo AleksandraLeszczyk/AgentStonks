@@ -10,6 +10,7 @@ shares the datasets; what both apps draw is in ``shared_ui``.
 from __future__ import annotations
 
 import json
+import math
 import os
 import textwrap
 import uuid
@@ -36,6 +37,7 @@ from agent_stonks.charts import (
     add_candle_patterns,
     add_model_overlays,
     add_session_markers,
+    build_symbol_pnl_chart,
     overlay_x_max,
     session_rangebreaks,
 )
@@ -49,6 +51,7 @@ from agent_stonks.orchestra import pairs_widget as orchestra_pairs_widget
 from agent_stonks import pear_model, pear_trader_ui
 from agent_stonks.pear_trader import PAIR as PEAR_PAIR
 from agent_stonks.pear_trader import PEAR_TRADER_KEY
+from agent_stonks.performance import compute_symbol_curves
 from agent_stonks.state import agent_log_text, collapse_held_statuses
 from ml_lab import tuning as sim_tuning
 
@@ -510,6 +513,203 @@ def _equity_chart(equity: list[dict], starting_cash: float) -> go.Figure:
     )
     fig.add_hline(y=starting_cash, line_dash="dot", line_color=PALETTE["muted"])
     return chart_layout(fig, height=300)
+
+
+def _usd(value: float, decimals: int = 2) -> str:
+    """A signed dollar amount: +$1,234.50, −$80.00."""
+    return f"{'−' if value < 0 else '+'}${abs(value):,.{decimals}f}"
+
+
+def _instrument_curves(record: dict, market: "SimMarket | None") -> dict:
+    """The run's profit and loss split by instrument, minute by minute
+    (`performance.compute_symbol_curves`, which the live Portfolio tab draws).
+
+    Each regular-session close counts from the moment its bar completed, as in
+    the engine, so the instruments add up to the portfolio value chart's line.
+    """
+    decisions = record.get("decisions") or []
+    # A fill counts once a price comes at or after it, so each brings its own:
+    # a run whose tape is gone, or short of a day, still shows every trade. The
+    # bar completed at that minute, later in the list, has the last word.
+    bars: "dict[str, list[dict]]" = {}
+    for d in decisions:
+        if d.get("status") == "filled" and d.get("action") in ("buy", "sell"):
+            bars.setdefault(d.get("symbol"), []).append({"t": d["ts"], "c": d["price"]})
+    for symbol, marks in bars.items():
+        series = market.series.get(symbol) if market is not None else None
+        if series is not None:
+            marks.extend(
+                {"t": (ts + timedelta(minutes=1)).isoformat(), "c": bar["c"]}
+                for bar, ts in zip(series.minute_bars, series.minute_ts)
+                if bar.get("c") is not None and is_market_open(ts)
+            )
+    return compute_symbol_curves(
+        bars, decisions, record.get("starting_cash") or 0.0,
+        datetime(2000, 1, 1, tzinfo=timezone.utc),  # the whole run
+    )
+
+
+def _instrument_pnl_chart(curves: dict) -> go.Figure:
+    """Each instrument's profit and loss through the run, on the price charts'
+    axis: the nights between sessions removed, each day's open marked."""
+    fig = build_symbol_pnl_chart(curves, "")
+    fig.update_layout(title_text="<b>Profit/loss per instrument</b>")
+    # The builder is the live chart's, whose hover has one day to tell.
+    for trace in fig.data:
+        if trace.hovertemplate:
+            trace.hovertemplate = trace.hovertemplate.replace("%{x|%H:%M}", "%{x|%a %d %b %H:%M}")
+    # The bars' starts as well as their ends: a session is marked at its bell.
+    stamps = [pd.Timestamp(p["ts"]) for p in curves["points"]]
+    minutes = {t for stamp in stamps for t in (stamp - timedelta(minutes=1), stamp)}
+    axis = [{"t": t.isoformat()} for t in sorted(minutes)]
+    fig.update_xaxes(rangebreaks=session_rangebreaks(axis))
+    fig.update_yaxes(tickprefix="", tickformat="$,.0f")  # −$1,000, not $−1000
+    # One rule through every panel, rather than one a panel: plotly re-reads
+    # all the shapes for each one added, which took most of a second.
+    marks = go.Figure()
+    add_session_markers(marks, axis)
+    if fig.layout.annotations:
+        # Panels (their titles are annotations): the days go above the first
+        # one, clear of its line. A single plot has its legend up there.
+        marks.update_annotations(yanchor="bottom")
+    fig.update_layout(
+        shapes=[
+            *fig.layout.shapes,
+            *(rule.update(yref="paper", y0=0, y1=1) for rule in marks.layout.shapes),
+        ],
+        annotations=[*fig.layout.annotations, *marks.layout.annotations],
+    )
+    return fig
+
+
+def _bin_width(values: list[float], bins: int = 16) -> float:
+    """A round histogram bar width that splits `values`, zero included, into
+    at most about `bins` bars."""
+    span = max(*values, 0.0) - min(*values, 0.0)
+    if span <= 0:
+        return 1.0
+    raw = span / bins
+    unit = 10.0 ** math.floor(math.log10(raw))
+    return next(step * unit for step in (1, 2, 2.5, 5, 10) if step * unit >= raw * (1 - 1e-9))
+
+
+def _pnl_histogram(trades: list[dict]) -> go.Figure:
+    """How many sells made or lost how much. Zero is always an edge between
+    two bars, so no bar mixes gains with losses."""
+    values = [t["pnl"] for t in trades]
+    width = _bin_width(values)
+    counts = pd.Series([math.floor(v / width) for v in values]).value_counts().sort_index()
+    fig = go.Figure()
+    for name, color, side in (
+        ("Loss", PALETTE["down"], counts[counts.index < 0]),
+        ("Gain", PALETTE["up"], counts[counts.index >= 0]),
+    ):
+        if side.empty:
+            continue
+        fig.add_trace(go.Bar(
+            x=[(i + 0.5) * width for i in side.index],
+            y=side.tolist(),
+            width=width * 0.94,
+            name=name,
+            marker_color=color,
+            customdata=[
+                (_usd(i * width, 0), _usd((i + 1) * width, 0)) for i in side.index
+            ],
+            hovertemplate="%{customdata[0]} to %{customdata[1]}<br>"
+                          "Sells: %{y}<extra></extra>",
+        ))
+    fig = chart_layout(fig, height=360)
+    fig.update_layout(
+        title=dict(text="<b>Sells by profit/loss</b>", font=dict(size=16), x=0.02),
+        margin=dict(t=50), barmode="overlay", barcornerradius=4,
+        legend=dict(orientation="h", y=1.1, x=1, xanchor="right", bgcolor="rgba(0,0,0,0)"),
+    )
+    fig.update_xaxes(tickformat="$,.0f", zeroline=True, zerolinecolor=PALETTE["muted"])
+    fig.update_yaxes(title_text="Sells", rangemode="tozero", tickformat="d")
+    if counts.max() < 5:
+        fig.update_yaxes(dtick=1)
+    return fig
+
+
+def _exit_box_chart(trades: list[dict]) -> go.Figure:
+    """Profit and loss of the sells behind each exit reason, best median on
+    top. Every sell is a dot too: a box over three of them is hardly a box."""
+    frame = pd.DataFrame(trades)
+    medians = frame.groupby("exit")["pnl"].median().sort_values(kind="stable")
+    fig = go.Figure()
+    for reason in medians.index:  # bottom to top
+        rows = frame[frame["exit"] == reason]
+        fig.add_trace(go.Box(
+            x=rows["pnl"],
+            name=f"{reason} ({len(rows)})",
+            orientation="h",
+            boxpoints="all", jitter=0.5, pointpos=0,
+            line=dict(color=PALETTE["accent"], width=1.5),
+            fillcolor="rgba(96, 165, 250, 0.15)",
+            marker=dict(color=PALETTE["accent"], size=7, opacity=0.75,
+                        line=dict(color=PALETTE["panel"], width=1)),
+            customdata=[
+                (
+                    escape(str(t.pair)), f"{pd.Timestamp(t.ts):%a %d %b %H:%M}", _usd(t.pnl),
+                    f"{t.pnl_pct:+.2f}%" if pd.notna(t.pnl_pct) else "—",
+                    f"{t.shares:,.4f}".rstrip("0").rstrip("."),
+                    f"${t.avg_cost:,.2f} → ${t.price:,.2f}",
+                )
+                for t in rows.itertuples()
+            ],
+            hovertemplate="<b>%{customdata[0]}</b> %{customdata[1]}<br>"
+                          "%{customdata[2]} (%{customdata[3]})<br>"
+                          "%{customdata[4]} sh, %{customdata[5]}<extra></extra>",
+        ))
+    fig = chart_layout(fig, height=max(360, 90 + 46 * len(medians)))
+    fig.update_layout(
+        title=dict(text="<b>Profit/loss by exit reason</b>", font=dict(size=16), x=0.02),
+        margin=dict(t=50), showlegend=False,
+    )
+    fig.update_xaxes(tickformat="$,.0f", zeroline=True, zerolinecolor=PALETTE["muted"])
+    fig.update_yaxes(automargin=True, showgrid=False)
+    return fig
+
+
+def _render_orchestra_pnl(record: dict, market: "SimMarket | None") -> None:
+    """Which of an Orchestra run's instruments made its result and when, how
+    its sells are spread, and what each exit reason brought in."""
+    curves = _instrument_curves(record, market)
+    if not curves["fills"]:
+        st.caption(":material/info: Nothing was traded, so there is no profit/loss to split.")
+        return
+    st.plotly_chart(_instrument_pnl_chart(curves))
+    final = curves["points"][-1]["pnl"]
+    line = " · ".join(
+        f"{symbol} {_usd(pnl)}" for symbol, pnl in sorted(final.items(), key=lambda kv: -kv[1])
+    )
+    idle = [
+        s for s in (record.get("config_summary") or {}).get("symbols") or [] if s not in final
+    ]
+    if idle:
+        line += f" · not traded: {', '.join(idle)}"
+    st.caption(line.replace("$", "\\$"))
+
+    trades = sim_results.closed_trades(record)
+    if not trades:
+        st.caption(":material/info: Nothing was sold, so there are no closed trades to chart.")
+        return
+    left, right = st.columns(2)
+    left.plotly_chart(_pnl_histogram(trades))
+    right.plotly_chart(_exit_box_chart(trades))
+    values = pd.Series([t["pnl"] for t in trades])
+    gains = int((values >= 0).sum())
+    st.caption(
+        f"{len(values)} sells: {gains} gained, {len(values) - gains} lost · "
+        f"average {_usd(values.mean())} · median {_usd(values.median())}".replace("$", "\\$")
+    )
+    agent_note(
+        "One sell is one trade in the histogram and the box plot: what it brought in over the "
+        "average cost of the shares it sold, the fees of both sides included. A position sold "
+        "in two pieces (a momentum take, then its runner) counts twice, once under each "
+        "exit reason. The exit reason is the rule the trader logged with the sale. Shares "
+        "still held when the run ended are only in the profit/loss per instrument."
+    )
 
 
 # The hover card's shape. Wide enough that a sentence is not shredded, short
@@ -1032,9 +1232,16 @@ def _render_run(record: dict) -> None:
     symbols = config.get("symbols") or []
     days = [date.fromisoformat(d) for d in config.get("days") or []]
     decisions = record.get("decisions") or []
+    market = None
     if symbols and days:
         try:
             market = SimMarket(symbols, days, feed)
+        except Exception as exc:
+            st.caption(f"Price charts unavailable ({exc}).")
+    if config.get("personality") == ORCHESTRA_KEY:
+        _render_orchestra_pnl(record, market)
+    if market is not None:
+        try:
             tabs = st.tabs(symbols)
             for tab, sym in zip(tabs, symbols):
                 with tab:

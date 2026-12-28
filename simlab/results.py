@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections import defaultdict, deque
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -420,6 +421,113 @@ def decision_trigger(decision: dict) -> str:
         if reason.startswith(marker) or marker in reason:
             return tag
     return ""
+
+
+# Which rule sold a position, by the kind the rule traders put on the sale's log
+# entry (`exit`, the EXIT_* names in `apple_trader` and `pear_trader`). One name
+# may serve several models: every model's "stop" is a stop loss.
+_EXIT_REASONS: dict[str, str] = {
+    "stop": "Stop loss",
+    "adr_stop": "ADR stop loss",
+    "target": "Sell level",
+    "take": "Take",
+    "momentum_take": "Momentum take",
+    "breakeven": "Breakeven",
+    "breach": "Breach exit",
+    "signal": "Signal gone",
+    "time": "Hold time over",
+    "time_limit": "Time limit",
+    "healed": "Pair healed",
+    "spy_drop": "Rapid SPY drop",
+    "flatten": "Flattened at the close",
+    "hand": "Sold by hand",
+}
+EXIT_NOT_RECORDED = "Not recorded"
+
+
+def exit_reason(sale: dict, kind: "str | None") -> str:
+    """Why a sale was made, in two or three words: the exit `kind` its trader
+    logged, else what its reasoning opens with (`decision_trigger`)."""
+    if not kind:
+        return decision_trigger(sale) or EXIT_NOT_RECORDED
+    if kind == "momentum_take" and str(sale.get("reasoning") or "").startswith("Zone take"):
+        # One rule, two triggers (`AppleTraderConfig.take_trigger`), one kind.
+        return "Zone take"
+    return _EXIT_REASONS.get(kind) or str(kind).replace("_", " ").capitalize()
+
+
+def _is_fill(entry: dict, quantity: str) -> bool:
+    return (
+        entry.get("status") == "filled"
+        and entry.get("action") in ("buy", "sell")
+        and entry.get("price") is not None
+        and float(entry.get(quantity) or 0.0) > 0
+    )
+
+
+def closed_trades(record: dict) -> list[dict]:
+    """One row per filled sell of a stored run, in the ledger's order: what it
+    made against the average cost of the shares it sold, and why it was sold.
+
+    `pnl` has both sides' fees in it, so the rows add up to the run's profit
+    whenever the run ended holding nothing. A position sold in two pieces (a
+    momentum take, then its runner) is two rows: each piece has its own reason.
+
+    The exit kind and the pair behind a fill are on the agent log's entry for
+    it, not on the decision, so the two are matched. The pair matters as well
+    as the symbol: in an Orchestra split two pairs may hold the same symbol at
+    different costs, and each sells only its own shares.
+    """
+    logged: "dict[tuple, deque]" = defaultdict(deque)
+    for entry in record.get("agent_log") or []:
+        if entry.get("type") == "decision" and _is_fill(entry, "quantity"):
+            logged[
+                (entry.get("ts"), entry.get("symbol"), entry["action"],
+                 entry["quantity"], entry["price"])
+            ].append(entry)
+
+    books: "dict[tuple, dict]" = {}
+    trades: list[dict] = []
+    for d in record.get("decisions") or []:
+        if not _is_fill(d, "filled_quantity"):
+            continue
+        shares, price = float(d["filled_quantity"]), float(d["price"])
+        fee = float(d.get("fee") or 0.0)
+        entries = logged.get(
+            (d.get("ts"), d.get("symbol"), d["action"], d["filled_quantity"], d["price"])
+        )
+        entry = entries.popleft() if entries else {}
+        key = (d.get("symbol"), entry.get("racer"))
+        book = books.setdefault(key, {"shares": 0.0, "cost": 0.0, "opened": None})
+        if d["action"] == "buy":
+            if not book["shares"]:
+                book["opened"] = d.get("ts")
+            book["shares"] += shares
+            book["cost"] += shares * price + fee
+            continue
+        # Shares no buy here paid for have no cost to compare with.
+        matched = min(shares, book["shares"])
+        if matched <= 0:
+            continue
+        cost = book["cost"] * matched / book["shares"]
+        pnl = matched * price - fee - cost
+        trades.append({
+            "ts": d.get("ts"),
+            "opened": book["opened"],
+            "symbol": d.get("symbol"),
+            "pair": entry.get("racer") or d.get("symbol"),
+            "shares": matched,
+            "avg_cost": cost / matched,
+            "price": price,
+            "pnl": pnl,
+            "pnl_pct": pnl / cost * 100.0 if cost else None,
+            "exit": exit_reason(d, entry.get("exit")),
+        })
+        book["shares"] -= matched
+        book["cost"] -= cost
+        if book["shares"] < 1e-9:
+            book.update(shares=0.0, cost=0.0, opened=None)
+    return trades
 
 
 BREAKDOWN_DIMENSIONS = ("model", "dataset", "agent", "instrument", "ml_model")
