@@ -2546,6 +2546,144 @@ class TestDroppingDays:
         assert read["dropped_days"] == ["2026-06-17"]
 
 
+class TestTradingCost:
+    """A job read with spread and slippage taken out of its stored replays
+    (`with_cost`, `with_trading_cost`): the Tuning tab's setting (2026-12-29).
+    A replay fills at a bar's close and pays only Alpaca's fees."""
+
+    DAYS = TestSittingOut.DAYS
+    cell = TestSittingOut.cell
+
+    def costed(self, cell, bps=1.0, pct=95.0, cash=100_000.0):
+        return tu.with_cost(cell, pct, cash, bps)
+
+    def day(self, buys, trips, **fields):
+        """A cell of one flat session with these fills."""
+        return {
+            **scored({"buy_k": 0.3}, 0.0, days=1, traded=1), "daily": {"2026-06-15": 0.0},
+            "round_trips": trips, "wins": 0, "trades": buys,
+            "day_counts": {"2026-06-15": {
+                "buys": buys, "sells": trips, "round_trips": trips, "wins": 0}},
+            **fields,
+        }
+
+    def test_a_round_trip_pays_both_sides_of_its_position(self):
+        """95% of $100,000 bought and sold again at 1 bp: $9.50 twice."""
+        assert self.costed(self.day(1, 1))["profit"] == pytest.approx(-19.0)
+        assert self.costed(self.day(3, 3))["profit"] == pytest.approx(-57.0)
+        assert self.costed(self.day(1, 1), bps=2.5)["profit"] == pytest.approx(-47.5)
+
+    def test_a_second_buy_spends_only_the_cash_the_first_left(self):
+        """Buying again lower takes the position size of what is left: 95% and
+        then 95% of the other 5%, not two whole positions."""
+        assert self.costed(self.day(2, 1))["profit"] == pytest.approx(-19.95)
+        assert self.costed(self.day(2, 1), pct=50.0)["profit"] == pytest.approx(-15.0)
+
+    def test_a_position_not_closed_that_day_still_pays(self):
+        assert self.costed(self.day(1, 0))["profit"] == pytest.approx(-19.0)
+
+    def test_each_session_pays_for_its_own_fills(self):
+        """The second session is sized off what the first left in the account."""
+        cell = self.cell([10_000.0, -500.0, 0.0], return_pct=9.5)
+        cell["day_counts"].pop("2026-06-17")
+        cell["day_counts"]["2026-06-15"]["buys"] = 1
+        out = self.costed(cell)
+        assert out["daily"] == pytest.approx(
+            {"2026-06-15": 9_981.0, "2026-06-16": -520.9, "2026-06-17": 0.0})
+        assert out["profit"] == pytest.approx(9_500.0 - 39.9)
+        assert out["return_pct"] == pytest.approx(9.5 - 0.0399)
+        assert (out["worst_day"], out["best_day"]) == (-520.9, 9_981.0)
+        assert (out["trades"], out["round_trips"], out["wins"]) == (4, 3, 2)
+
+    def test_a_session_it_turns_into_a_loss_is_counted_down(self):
+        out = self.costed(self.cell([15.0, 300.0, 0.0]))
+        assert (out["days_up"], out["days_down"]) == (1, 2)
+
+    def test_a_cell_without_day_counts_shares_its_fills_over_the_days_it_traded(self):
+        cell = self.cell([300.0, 0.0, 100.0], counts=False, trades=2, round_trips=2)
+        out = self.costed(cell)
+        assert out["daily"]["2026-06-15"] == pytest.approx(281.0)
+        assert out["daily"]["2026-06-16"] == 0.0
+        assert out["profit"] == pytest.approx(400.0 - 38.06, abs=0.01)
+
+    def test_nothing_to_charge_is_the_cell_itself(self):
+        cell = self.cell([300.0, -500.0, 100.0])
+        assert self.costed(cell, bps=0.0) is cell
+        idle = self.cell([0.0, 0.0, 0.0], counts=False, trades=0, round_trips=0)
+        assert self.costed(idle) is idle
+        refused = {"overrides": {}, "invalid": "no"}
+        assert self.costed(refused) is refused and self.costed(None) is None
+
+    def test_the_cell_itself_is_left_alone(self):
+        cell = self.cell([300.0, -500.0, 100.0])
+        before = json.dumps(cell)
+        self.costed(cell)
+        assert json.dumps(cell) == before
+
+    def busy_and_calm(self) -> dict:
+        """0.3 makes more over ten round trips, 0.5 a little less over one."""
+        busy = {**self.day(10, 10), "profit": 1_000.0, "daily": {"2026-06-15": 1_000.0}}
+        calm = {**self.day(1, 1), "profit": 900.0, "daily": {"2026-06-15": 900.0},
+                "overrides": {"buy_k": 0.5}}
+        record = job_record({"w1": [busy, calm]}, starting_cash=100_000.0)
+        record["spec"]["base"]["position_pct"] = 95.0
+        record["baseline"]["w1"] = self.day(1, 1)
+        return tu.refresh_pick(record)
+
+    def test_the_job_is_reread_with_the_pick(self):
+        record = self.busy_and_calm()
+        assert record["best"]["overrides"] == {"buy_k": 0.3}
+        read = tu.with_trading_cost(record, 1.0)
+        assert read["best"]["overrides"] == {"buy_k": 0.5}
+        assert tu.summed_cell(read, {"buy_k": 0.3})["profit"] == pytest.approx(810.0)
+        assert tu.summed_baseline(read)["profit"] == pytest.approx(-19.0)
+        # The stored record, and what the configuration trades, are as they were.
+        assert record["best"]["overrides"] == {"buy_k": 0.3}
+        assert record["cells"]["w1"][0]["profit"] == 1_000.0
+        assert read["spec"] == record["spec"]
+        assert tu.with_trading_cost(record, 0.0) is record
+
+    def test_a_swept_position_size_is_the_cells_own(self):
+        cells = [{**self.day(1, 1), "overrides": {"position_pct": pct}} for pct in (50.0, 95.0)]
+        record = job_record(
+            {"w1": cells}, axes=[{"name": "position_pct", "values": [50.0, 95.0]}],
+            starting_cash=100_000.0,
+        )
+        read = tu.with_trading_cost(record, 1.0)
+        assert [c["profit"] for c in read["cells"]["w1"]] == pytest.approx([-10.0, -19.0])
+
+    def test_a_session_sat_out_pays_nothing(self):
+        record = job_record(
+            {"w1": [self.cell([300.0, -500.0, 100.0])]}, starting_cash=100_000.0)
+        record["spec"]["base"]["position_pct"] = 95.0
+        read = tu.without_days(tu.with_trading_cost(record, 1.0), {"2026-06-16"})
+        [cell] = read["cells"]["w1"]
+        assert cell["daily"]["2026-06-16"] == 0.0
+        assert cell["profit"] == pytest.approx(cell["daily"]["2026-06-15"] + cell["daily"]["2026-06-17"])
+
+    def test_a_jobs_name_is_read_after_it(self):
+        record = self.busy_and_calm()
+        assert tu.headline(record)["profit"]["overrides"] == {"buy_k": 0.3}
+        after = tu.headline(record, bps=1.0)
+        assert after["profit"]["overrides"] == {"buy_k": 0.5}
+        assert after["profit"]["profit"] == pytest.approx(881.0)
+        assert tu.headline(record, {"2026-06-15"}, bps=1.0)["profit"]["profit"] == 0.0
+
+    def test_a_jobs_name_reads_what_its_results_open_on(self):
+        """The name is summed without building the views the results are read
+        through, so it has to come to the same combinations and numbers."""
+        cells = [
+            {**self.cell([300.0, -500.0, 100.0 * i]), "overrides": {"buy_k": k}}
+            for i, k in enumerate((0.3, 0.5))
+        ]
+        record = job_record({"w1": cells, "w2": cells}, starting_cash=100_000.0)
+        for days in ((), {"2026-06-16"}):
+            for bps in (0.0, 1.0):
+                results = tu.without_days(tu.with_trading_cost(record, bps), days)
+                name, shown = tu.headline(record, days, bps), tu.bests(results)
+                assert (name["profit"], name["sharpe"]) == (shown["profit"], shown["sharpe"])
+
+
 class TestBreachAxes:
     """The three breach settings of 2026-12-03 as tuning axes: how much of the
     Brownian reach an extension adds, whether it shrinks with the time left,
@@ -2754,6 +2892,19 @@ class TestKeptRecords:
         assert tu.without_days(job, {"2026-06-15"}, ["earnings"]) is not view
         # The old views went with the old record.
         assert tu.summed_cells(nested) is not tu.summed_cells(nested)
+
+    def test_a_view_after_trading_costs_is_kept_beside_its_record(self):
+        self.write()
+        job = self.listed()
+        view = tu.with_trading_cost(job, 1.0)
+        assert tu.with_trading_cost(job, 1.0) is view
+        assert tu.with_trading_cost(job, 2.0) is not view
+        days_out = tu.without_days(view, {"2026-06-15"}, ["cpi"])
+        assert tu.without_days(view, {"2026-06-15"}, ["cpi"]) is days_out
+        kept = list(tu._views)
+        named = tu.headline(job, bps=1.0)
+        assert tu.headline(job, bps=1.0) is named and tu._views == kept
+        assert tu.headline(job, bps=2.0) is not named
 
     def test_only_the_last_views_are_kept(self, monkeypatch):
         monkeypatch.setattr(tu, "_KEPT_VIEWS", 2)

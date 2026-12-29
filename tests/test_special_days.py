@@ -437,6 +437,9 @@ class TestJobName:
         monkeypatch.setattr(ml_app, "_tuning_special_sessions", lambda spec_json: self.ROWS)
         monkeypatch.setattr(ml_app, "_tuning_special_rows", lambda spec_json: (self.ROWS, {}))
         monkeypatch.setattr(ml_app, "_render_tuning_dataset_controls", lambda job: None)
+        # The days are what these are about: read as replayed, before any
+        # spread and slippage (`TestSpreadAndSlippage`).
+        monkeypatch.setattr(ml_app.sim_tuning, "COST_BPS", 0.0)
         return ml_app
 
     def skips(self, record, *kinds) -> None:
@@ -530,6 +533,74 @@ class TestJobName:
         assert f':color[{model}]{{foreground="{color}"}} · ' in ml_app._tuning_job_label(record)
         plain = ml_app._tuning_job_label(record, markdown=False)
         assert f" · {model} · " in plain and "foreground" not in plain
+
+
+def _results_app() -> None:
+    import streamlit as st
+
+    from ml_lab import app as ml_app
+
+    ml_app._render_tuning_results(st.session_state["jobs"])
+
+
+class TestSpreadAndSlippage:
+    """The setting over the results (2026-12-29, the user's): that many basis
+    points of every buy and sell come out of all that is read below it."""
+
+    @pytest.fixture
+    def app(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        from ml_lab import app as ml_app
+
+        monkeypatch.setattr(ml_app, "_tuning_special_sessions", lambda spec_json: [])
+        monkeypatch.setattr(ml_app, "_tuning_special_rows", lambda spec_json: ([], {}))
+        monkeypatch.setattr(ml_app, "_render_tuning_dataset_controls", lambda job: None)
+        record = job()
+        record["spec"]["base"]["position_pct"] = 95.0
+        # 0.3 makes a little more than 0.5 as replayed, over ten times the trades.
+        for cell_, made, trips in zip(record["cells"]["w1"], (400.0, 390.0), (20, 2)):
+            cell_.update(
+                profit=made, return_pct=made / 100.0, days_traded=2, trades=trips,
+                sells=trips, round_trips=trips, wins=trips // 2,
+                daily=dict(zip(DAYS, (0.6 * made, 0.4 * made))),
+                day_counts={day: {"buys": trips // 2, "sells": trips // 2,
+                                  "round_trips": trips // 2, "wins": trips // 4}
+                            for day in DAYS},
+            )
+        app = AppTest.from_function(_results_app, default_timeout=60)
+        app.session_state["jobs"] = [record]
+        app.run()
+        assert not app.exception, app.exception
+        return app
+
+    @staticmethod
+    def best(app) -> dict:
+        """The options table's best-profit row."""
+        table = next(d.value for d in app.dataframe if "option" in d.value)
+        return next(row for row in table.to_dict("records") if "profit" in str(row["option"]))
+
+    def test_it_starts_at_one_basis_point_and_says_so(self, app):
+        assert app.number_input(key="tune_cost_bps").value == 1.0
+        assert any("after 1 bp a side of spread and slippage" in c.value for c in app.caption)
+        # 0.5: $390 less a round trip of $9,500 a session, both sides at 1 bp.
+        assert self.best(app)["profit"] == pytest.approx(195.0 - 1.92, abs=0.02)
+        assert "+\\$193.0" in app.radio[0].options[0]
+
+    def test_none_of_it_is_the_job_as_replayed(self, app):
+        app.number_input(key="tune_cost_bps").set_value(0.0).run()
+        assert not app.exception, app.exception
+        assert self.best(app)["profit"] == pytest.approx(200.0)
+        assert "+\\$200.00/day" in app.radio[0].options[0]
+        assert not any("spread and slippage" in c.value for c in app.caption)
+
+    def test_more_of_it_costs_more_and_leaves_the_win_rate(self, app):
+        before = self.best(app)
+        app.number_input(key="tune_cost_bps").set_value(5.0).run()
+        assert not app.exception, app.exception
+        after = self.best(app)
+        assert after["profit"] == pytest.approx(195.0 - 9.61, abs=0.02)
+        assert after["sharpe"] != before["sharpe"] and after["win_rate"] == before["win_rate"]
 
 
 class TestForecastBreach:

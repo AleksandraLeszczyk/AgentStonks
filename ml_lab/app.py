@@ -775,14 +775,46 @@ def _derived_discriminators(jobs: list[dict]) -> dict[str, str]:
     return text
 
 
+_TUNE_COST_KEY = "tune_cost_bps"
+
+
+def _tuning_cost_bps() -> float:
+    """The Tuning tab's spread and slippage, in basis points a side: as set
+    under **Tuning results**, or what it starts at until that is drawn."""
+    value = st.session_state.get(_TUNE_COST_KEY)
+    return sim_tuning.COST_BPS if value is None else float(value)
+
+
+def _render_tuning_cost() -> float:
+    """The setting everything on the tab is read after (2026-12-29, the
+    user's): a replay fills at the bar's close and pays only Alpaca's fees, so
+    the spread and slippage come out of its stored profits here
+    (`tuning.with_trading_cost`), with nothing replayed."""
+    column, _ = st.columns([1, 2])
+    column.number_input(
+        "Spread and slippage (bp per side)", min_value=0.0, max_value=50.0,
+        value=sim_tuning.COST_BPS, step=0.5, format="%.1f", key=_TUNE_COST_KEY,
+        help="Taken out of every buy and every sell, in basis points of its value: 1 bp is "
+        "\\$1 on \\$10,000. Replays fill at the bar's closing price and pay only Alpaca's "
+        "fees (about 0.1 bp), so this is what crossing the spread and the price moving "
+        "under the order would cost on top. It changes the profits, returns, Sharpe "
+        "ratios, heatmaps and best options on this tab and replays nothing: the trades "
+        "stay the same, and win rates stay as replayed. 0 shows the results as replayed, "
+        "which is what Insights and SimLab show. The starting value is an assumption, not "
+        "a measured spread.",
+    )
+    return _tuning_cost_bps()
+
+
 def _tuning_headline_parts(job: dict, markdown: bool) -> list[str]:
     """The numbers in a job's name: what the options table under it opens on
     (`tuning.headline`) -- the special sessions its switches leave out sat out,
     the same best-profit and best-Sharpe combinations, which need not be one.
-    It follows those switches, as it does every dataset swept. Not the
+    It follows those switches, as it does every dataset swept and the spread
+    and slippage set above them (`_render_tuning_cost`). Not the
     breach-day ones: no configuration can trade only those sessions, so a
     profit over them is a way to read the job and not what it made."""
-    read = sim_tuning.headline(job, _tuning_days_out(job))
+    read = sim_tuning.headline(job, _tuning_days_out(job), _tuning_cost_bps())
     cell = read["profit"]
     if cell is None:
         return []
@@ -869,7 +901,8 @@ def render_tuning_tab() -> None:
         "which combinations made the most, the steadiest and the most often. Every cell "
         "is a full replay through the same engine and trader as "
         "SimLab's Simulate — market fills, the managed exit, the flatten — so a cell's number is "
-        "what a Simulate run of that configuration would show. A square shows its profit "
+        "what a Simulate run of that configuration would show, less the spread and slippage "
+        "set under Tuning results, which no replay pays. A square shows its profit "
         "a session, every session counted, traded or not, and under it (±) the standard "
         "deviation of its sessions' profits. A finished job takes a "
         "new dataset (a new week, say) with the same settings, and datasets can be "
@@ -1850,8 +1883,10 @@ def _render_tuning_prior(
         if stale else ""
     )
     base_key = sim_tuning.overrides_key({})
+    # After the same spread and slippage as the results below it.
+    charge = sim_tuning.cell_cost(spec, _tuning_cost_bps())
     swept = {
-        name: [cell for key, cell in found.items() if key != base_key]
+        name: [charge(cell) for key, cell in found.items() if key != base_key]
         for name, found in prior.items()
     }
     swept = {name: cells for name, cells in swept.items() if cells}
@@ -2703,7 +2738,8 @@ def _tuning_usd(value: float, cents: bool = False) -> str:
 
 
 _TUNING_WIN_RATE_HELP = (
-    "Share of round trips that made money, fees included. A round trip runs from the "
+    "Share of round trips that made money, fees included, before the spread and slippage "
+    "set above. A round trip runs from the "
     "buy that opens a flat book to the sell that flattens it, however many rungs and "
     "partial takes it had. Blank for a cell replayed before round trips were counted."
 )
@@ -3415,8 +3451,8 @@ def _render_tuning_special_days(job: dict) -> dict:
                     column: money(
                         f"{label} ($)", format="%+.2f",
                         help="What this option — a row of the table below — made on the "
-                        "session as replayed, a session left out too. — where it never "
-                        "traded the session or has not replayed it yet.",
+                        "session, a session left out too, after the spread and slippage set "
+                        "above. — where it never traded the session or has not replayed it yet.",
                     )
                     for column, label in labels.items()
                 },
@@ -3425,7 +3461,7 @@ def _render_tuning_special_days(job: dict) -> dict:
         )
         if impact:
             st.caption(
-                "As replayed, these sessions made — "
+                "These sessions made — "
                 + "; ".join(
                     f"{labels[column]}: "
                     + ", ".join(
@@ -3693,8 +3729,8 @@ def _render_tuning_breach_table(job: dict, read: dict, rows: "list[dict]", dropp
             **{
                 column: money(
                     f"{label} ($)", format="%+.2f",
-                    help="What this option — a row of the table below — made on the session "
-                    "as replayed, a dropped session too.",
+                    help="What this option — a row of the table below — made on the "
+                    "session, a dropped session too, after the spread and slippage set above.",
                 )
                 for column, label in labels.items()
             },
@@ -3714,7 +3750,7 @@ def _render_tuning_breach_table(job: dict, read: dict, rows: "list[dict]", dropp
             by_kind[column][kind] = by_kind[column].get(kind, 0.0) + (line[column] or 0.0)
     if by_kind:
         st.caption(
-            "As replayed — "
+            "These sessions made — "
             + "; ".join(
                 f"{labels[column]}: "
                 + ", ".join(
@@ -3997,8 +4033,8 @@ def _tuning_job_picker(
         "Tuning job",
         help="The win rate and the profit a session are the best-profit combination's; "
         "the Sharpe ratio is the best any combination has. Both are read over every "
-        "dataset swept, without the special days switched off below — the numbers the "
-        "job's own table opens on. A job alone in its pair is named by the parameters it "
+        "dataset swept, after the spread and slippage set above and without the special days "
+        "switched off below — the numbers the job's own table opens on. A job alone in its pair is named by the parameters it "
         "tunes; where an instrument and model have several jobs, each is named by what it "
         "does differently from the first, put into words by a language model.",
     )
@@ -4023,6 +4059,7 @@ def _tuning_job_picker(
 
 def _render_tuning_results(jobs: list[dict]) -> None:
     st.markdown("##### :material/grid_on: Tuning results")
+    bps = _render_tuning_cost()  # before the jobs' names, which are read after it
     wanted = st.session_state.get("tune_selected_job")
     if wanted and all(j["job_id"] != wanted for j in jobs):
         # Merged, as it finished, into the job whose ranges it continues.
@@ -4072,7 +4109,8 @@ def _render_tuning_results(jobs: list[dict]) -> None:
         "Best options read off "
         + (f"the sum of {len(names)} datasets" if len(names) > 1 else "the grid")
         + (f", among combinations trading on at least {share:.0%} of days" if share else "")
-        + f" · starting cash \\${float(spec['starting_cash']):,.0f} per dataset."
+        + f" · starting cash \\${float(spec['starting_cash']):,.0f} per dataset"
+        + (f" · after {bps:g} bp a side of spread and slippage." if bps else ".")
     )
     if job["status"] not in (sim_tuning.RUNNING, sim_tuning.DERIVED):
         _render_tuning_dataset_controls(job)
@@ -4085,7 +4123,10 @@ def _render_tuning_results(jobs: list[dict]) -> None:
     )
     names = sim_tuning.dataset_names(job["spec"], by_date=True)
     members = sim_tuning.grid_members(job["spec"])
-    # From here on the job is read without the special sessions switched off
+    # From here on every profit is after spread and slippage; first, so the
+    # sessions the switches below take out go with what they paid.
+    job = sim_tuning.with_trading_cost(job, bps)
+    # And the job is read without the special sessions switched off
     # there: the options, the heatmaps and the configuration.
     job = _render_tuning_special_days(job)
     # And without the sessions the breach-day switches leave out of the reading.
@@ -4280,8 +4321,8 @@ def _render_tuning_results(jobs: list[dict]) -> None:
             st.plotly_chart(histogram, key=f"tune_spread_{job_id}")
             st.caption(_tuning_spread_caption(job, chosen))
             agent_note(
-                "Fees included; every session counted, traded or not, and one that two "
-                "datasets share once for each — as the profit a session and the Sharpe ratio "
+                "After fees and the spread and slippage set above; every session counted, "
+                "traded or not, and one that two datasets share once for each — as the profit a session and the Sharpe ratio "
                 "count them."
             )
 

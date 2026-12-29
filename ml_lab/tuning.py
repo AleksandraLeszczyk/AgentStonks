@@ -57,6 +57,7 @@ shows the hole where it is.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -1595,12 +1596,13 @@ def _bests(spec: dict, summed: "list[dict]", names) -> "dict[str, dict | None]":
     }
 
 
-def headline(record: dict, days=()) -> dict:
+def headline(record: dict, days=(), bps: float = 0.0) -> dict:
     """What a job's name says of it: the combinations with the best total
     profit (`profit`) and the best Sharpe ratio (`sharpe`), as `bests` finds
     them, read over every dataset of the job with `days` sat out
-    (`without_days`) -- so a name says what the results under it open on --
-    and how many of the grid's `combos` every dataset has answered (`swept`).
+    (`without_days`) and `bps` basis points a side of spread and slippage
+    taken out (`with_trading_cost`) -- so a name says what the results under it
+    open on -- and how many of the grid's `combos` every dataset has answered (`swept`).
     While a dataset is being swept those are the only ones with a sum, so the
     bests are the best of them.
 
@@ -1611,14 +1613,21 @@ def headline(record: dict, days=()) -> dict:
     """
     days = frozenset(days)
 
+    cash = float(record["spec"].get("starting_cash") or 0.0)
+    charge = cell_cost(record["spec"], bps)
+
     def work() -> dict:
-        summed = _without_days(record, days)["_summed"] if days else summed_cells(record)
+        # What the two views would sum to, without a copy of the job for each.
+        summed = summed_cells(record) if not days and bps <= 0 else _summed_cells(
+            record, lambda cell: exclude_days(charge(cell), days, cash)
+        )
         return {
             **_bests(record["spec"], summed, ("profit", "sharpe")),
             "swept": len(summed), "combos": len(combos(record["spec"])),
         }
 
-    return kept_memo(record, "headline", work, depends=days)
+    # One kept for each setting tried, so going back to one is not worked out again.
+    return kept_memo(record, ("headline", max(float(bps), 0.0)), work, depends=days)
 
 
 def overlapping_days(first: "list[str]", second: "list[str]") -> "list[str]":
@@ -2016,6 +2025,128 @@ def combine(overrides: dict, parts: "list[dict | None]") -> "dict | None":
     }
 
 
+# --- spread and slippage, after the fact --------------------------------------
+#
+# A replay fills at a bar's close and pays Alpaca's pass-through fees
+# (`trading_costs`, about 0.1 bp of what is traded). It pays nothing for the
+# spread it would cross or for the price moving under the order, so every
+# stored profit is before them. The Tuning tab's "Spread and slippage" setting
+# takes them out of the stored cells as they are read: an estimate off each
+# session's fills, with no replay.
+
+# Basis points of a fill's value, on the buy and on the sell, that the tab
+# starts at. An assumption, not a spread measured on these tickers.
+COST_BPS = 1.0
+
+
+@functools.lru_cache(maxsize=4096)
+def _bought_share(buys: float, round_trips: "float | None", position: float) -> float:
+    """What `buys` over `round_trips` spent, in accounts: each buy takes
+    `position` (a fraction) of the cash that is left, so a second one inside a
+    round trip adds only its share of the rest, and the cash is whole again
+    once the trip is closed. A trip's buys are taken as the average one's."""
+    if buys <= 0:
+        return 0.0
+    trips = min(max(round_trips or 1, 1), buys) if buys >= 1 else buys
+    return trips * (1.0 - (1.0 - position) ** (buys / trips))
+
+
+def with_cost(
+    cell: "dict | None", position_pct: float, starting_cash: float, bps: float,
+) -> "dict | None":
+    """`cell` with `bps` basis points of every buy and every sell taken out of
+    its profits: each session's, and all that is read off them.
+
+    What a session traded is not kept, so it is worked out: its buys and round
+    trips (`day_counts`) at `position_pct` of the account as it stood that
+    morning, sold again for about what they cost. A cell scored before those
+    were kept has its buys and round trips shared out over the sessions it
+    traded.
+
+    The fills are the replay's: which trades are made, their sizes and the
+    round trips won stay as they were, since what one round trip made is not
+    kept either. A cell with nothing to charge, a refused or an errored one is
+    returned as it is.
+    """
+    if not is_scored(cell) or bps <= 0:
+        return cell
+    daily = cell.get("daily") or {}
+    counts = cell.get("day_counts")
+    if counts is not None:
+        fills = {day: (c["buys"], c["round_trips"]) for day, c in counts.items()}
+    else:
+        traded = sorted(traded_sessions(cell))
+        fills = {
+            day: ((cell.get("trades") or 0) / len(traded),
+                  (cell.get("round_trips") or 0) / len(traded))
+            for day in traded
+        }
+    if not fills:
+        return cell
+    position = min(max(float(position_pct) / 100.0, 0.0), 1.0)
+    account, charged, left = float(starting_cash), 0.0, {}
+    for day in sorted(daily):
+        profit = left[day] = float(daily[day])
+        if day in fills and account > 0:
+            # Bought, and sold again for about as much: both sides pay.
+            cost = round(2.0 * _bought_share(*fills[day], position) * account * bps / 10_000.0, 2)
+            charged += cost
+            left[day] = round(profit - cost, 2)
+        account += profit
+    if not charged:
+        return cell
+    profits = list(left.values())
+    return {
+        **cell,
+        "profit": round(float(cell["profit"]) - charged, 2),
+        "return_pct": round(
+            float(cell["return_pct"]) - (100.0 * charged / starting_cash if starting_cash else 0.0), 4
+        ),
+        "daily": left,
+        "days_up": sum(1 for p in profits if p > _FLAT_DAY_USD),
+        "days_down": sum(1 for p in profits if p < -_FLAT_DAY_USD),
+        "worst_day": min(profits),
+        "best_day": max(profits),
+    }
+
+
+def cell_cost(spec: dict, bps: float) -> "Callable[[dict | None], dict | None]":
+    """`with_cost` for the cells of a job or a grid with this `spec`: each at
+    its own position size where that is swept, else the base's."""
+    cash = float(spec.get("starting_cash") or 0.0)
+    pct = spec["base"].get("position_pct", AppleTraderConfig.position_pct)
+    return lambda cell: with_cost(
+        cell, ((cell or {}).get("overrides") or {}).get("position_pct", pct), cash, bps
+    )
+
+
+def with_trading_cost(record: dict, bps: float) -> dict:
+    """The job with `bps` basis points a side of spread and slippage taken out
+    of every cell and baseline (`with_cost`), and the pick re-read off the new
+    sum. The stored record is not touched; at 0 it comes back as it is."""
+    if bps <= 0:
+        return record
+    return _kept_view(
+        record, ("with_trading_cost", float(bps)), lambda: _with_trading_cost(record, bps)
+    )
+
+
+def _with_trading_cost(record: dict, bps: float) -> dict:
+    """`with_trading_cost` worked out afresh, with its summed grid as `_summed`."""
+    charge = cell_cost(record["spec"], bps)
+    out = {
+        **record,
+        "cells": {name: [charge(c) for c in found] for name, found in record["cells"].items()},
+        "baseline": {
+            name: charge(cell) for name, cell in (record.get("baseline") or {}).items()
+        },
+    }
+    summed = _summed_cells(out)
+    _pick_into(out, summed)
+    out["_summed"] = summed
+    return out
+
+
 # --- sessions sat out after the fact -----------------------------------------
 #
 # A job replayed with every special session traded (an empty days-off rule)
@@ -2161,13 +2292,17 @@ def summed_cells(record: dict) -> "list[dict]":
     return kept_memo(record, "summed_cells", lambda: _summed_cells(record))
 
 
-def _summed_cells(record: dict) -> "list[dict]":
+def _summed_cells(
+    record: dict, read: "Callable[[dict | None], dict | None] | None" = None,
+) -> "list[dict]":
+    """`summed_cells` worked out afresh, over each cell as `read` gives it."""
     names = dataset_names(record["spec"])
     by_name = [_cells_by_key(record, name) for name in names]
     out = []
     for overrides in combos(record["spec"]):
         key = overrides_key(overrides)
-        cell = combine(overrides, [cells.get(key) for cells in by_name])
+        parts = [cells.get(key) for cells in by_name]
+        cell = combine(overrides, parts if read is None else [read(p) for p in parts])
         if cell is not None:
             out.append(cell)
     return out
@@ -2430,9 +2565,9 @@ def get_job(job_id: str) -> "dict | None":
 #
 # What is worked out of a kept record is kept beside it (`kept_memo`): its
 # summed grid, its bests, its cells by combination, Insights' matches of
-# each stored base, and its views without some days (`without_days`, the
-# Tuning tab's special- and breach-day switches), which get the same
-# treatment. A memo holds (depends, value); a view is held under its own key. All of it goes when the file changes; views
+# each stored base, and its views after spread and slippage
+# (`with_trading_cost`) and without some days (`without_days`, the Tuning
+# tab's special- and breach-day switches), which get the same treatment. A memo holds (depends, value); a view is held under its own key. All of it goes when the file changes; views
 # beyond the last `_KEPT_VIEWS` go too, each a copy of its job's cells.
 #
 # A kept record, and everything kept beside it, is shared by every reader until
@@ -2445,7 +2580,7 @@ _parsed: "dict[Path, tuple[tuple, dict]]" = {}  # path -> (file version, record)
 # kept object it is a view of or None, its key in that one's memo)
 _kept: "dict[int, tuple[dict, dict, Path, int | None, object]]" = {}
 _views: "list[int]" = []  # kept views, least recently read first
-_KEPT_VIEWS = 6
+_KEPT_VIEWS = 8  # two jobs' worth: a job is read through up to four
 _parsed_lock = threading.RLock()
 _MISSING = object()
 
